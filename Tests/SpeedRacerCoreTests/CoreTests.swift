@@ -1,0 +1,383 @@
+import Foundation
+import Testing
+@testable import SpeedRacerCore
+
+private let gib = Int64(1) << 30
+
+/// A 36 GB M3 Pro, the Mac the estimates were first checked against.
+private let m3Pro = HardwareProfile(
+    chipName: "Apple M3 Pro", isAppleSilicon: true, totalMemoryBytes: 36 * gib,
+    performanceCores: 6, efficiencyCores: 6, gpuCores: 18, gpuWorkingSetBytes: 28 * gib)
+
+private let m1Air = HardwareProfile(
+    chipName: "Apple M1", isAppleSilicon: true, totalMemoryBytes: 8 * gib,
+    performanceCores: 4, efficiencyCores: 4, gpuCores: 8, gpuWorkingSetBytes: Int64(5.3 * Double(gib)))
+
+@Suite struct QuantizationTests {
+    @Test func parsesCommonNames() {
+        #expect(Quantization.parse(from: "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf")?.name == "Q4_K_M")
+        #expect(Quantization.parse(from: "model.q8_0.gguf")?.name == "Q8_0")
+        #expect(Quantization.parse(from: "3b-instruct-fp16")?.name == "F16")
+        #expect(Quantization.parse(from: "gemma-IQ3_XXS")?.name == "IQ3_XXS")
+        #expect(Quantization.parse(from: "qwen-Q6_K.gguf")?.name == "Q6_K")
+    }
+
+    @Test func doesNotMisreadLookalikes() {
+        // CPU-specific layouts are a different format from plain Q4_0.
+        #expect(Quantization.parse(from: "model-Q4_0_4_4.gguf") == nil)
+        #expect(Quantization.parse(from: "llama3.2:3b") == nil)
+    }
+
+    @Test func fileTypeCodes() {
+        #expect(Quantization.fileType(15)?.name == "Q4_K_M")
+        #expect(Quantization.fileType(7)?.name == "Q8_0")
+        #expect(Quantization.fileType(999) == nil)
+    }
+}
+
+@Suite struct ParameterCountTests {
+    @Test func parsesSizes() {
+        #expect(ParameterCount.parse(from: "Meta-Llama-3.1-8B-Instruct-GGUF")?.total == 8e9)
+        #expect(ParameterCount.parse(from: "Phi-3.5-mini-3.8b")?.total == 3.8e9)
+        #expect(ParameterCount.parse(from: "SmolLM2-135M-Instruct")?.total == 135e6)
+        #expect(ParameterCount.parse(from: "llama3.2:3b")?.total == 3e9)
+    }
+
+    @Test func ignoresQuantizationAndVersions() {
+        #expect(ParameterCount.parse(from: "mistral-v0.3-Q4_K_M") == nil)
+        #expect(ParameterCount.parse(from: "gpt2") == nil)
+    }
+
+    @Test func readsMixtureOfExperts() {
+        let parsed = ParameterCount.parse(from: "Qwen4-35B-A3B-GGUF")
+        #expect(parsed?.total == 35e9)
+        #expect(abs((parsed?.activeFraction ?? 0) - 3.0 / 35.0) < 1e-9)
+    }
+
+    @Test func labels() {
+        #expect(ParameterCount.label(8e9) == "8B")
+        #expect(ParameterCount.label(3.8e9) == "3.8B")
+        #expect(ParameterCount.label(135e6) == "135M")
+        #expect(ParameterCount.label(70.6e9) == "71B")
+    }
+}
+
+/// Builds a GGUF header the way llama.cpp writes one.
+private struct GGUFBuilder {
+    var data = Data()
+    var count: UInt64 = 0
+
+    mutating func raw<T: FixedWidthInteger>(_ value: T) {
+        withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+    }
+    mutating func text(_ value: String) {
+        raw(UInt64(value.utf8.count))
+        data.append(contentsOf: value.utf8)
+    }
+    mutating func string(_ key: String, _ value: String) { text(key); raw(UInt32(8)); text(value); count += 1 }
+    mutating func u32(_ key: String, _ value: UInt32) { text(key); raw(UInt32(4)); raw(value); count += 1 }
+    mutating func u64(_ key: String, _ value: UInt64) { text(key); raw(UInt32(10)); raw(value); count += 1 }
+    mutating func strings(_ key: String, _ values: [String]) {
+        text(key); raw(UInt32(9)); raw(UInt32(8)); raw(UInt64(values.count))
+        values.forEach { text($0) }
+        count += 1
+    }
+    mutating func floats(_ key: String, _ values: [Float]) {
+        text(key); raw(UInt32(9)); raw(UInt32(6)); raw(UInt64(values.count))
+        values.forEach { raw($0.bitPattern) }
+        count += 1
+    }
+
+    func file(declaredCount: UInt64? = nil) -> Data {
+        var header = GGUFBuilder()
+        header.raw(UInt32(0x4655_4747))
+        header.raw(UInt32(3))
+        header.raw(UInt64(291))
+        header.raw(declaredCount ?? count)
+        return header.data + data
+    }
+}
+
+private func llamaHeader() -> GGUFBuilder {
+    var builder = GGUFBuilder()
+    builder.string("general.architecture", "llama")
+    builder.string("general.name", "Meta Llama 3.1 8B Instruct")
+    builder.string("general.size_label", "8B")
+    builder.u32("general.file_type", 15)
+    builder.u32("llama.block_count", 32)
+    builder.u32("llama.context_length", 131072)
+    builder.u32("llama.embedding_length", 4096)
+    builder.u32("llama.attention.head_count", 32)
+    builder.u32("llama.attention.head_count_kv", 8)
+    builder.strings("tokenizer.ggml.tokens", (0..<500).map { "tok\($0)" })
+    builder.floats("tokenizer.ggml.scores", [Float](repeating: 0.5, count: 500))
+    builder.string("tokenizer.chat_template", "{{ messages }}")
+    return builder
+}
+
+@Suite struct GGUFTests {
+    @Test func readsArchitectureKeys() throws {
+        let meta = try #require(GGUFMetadata.parse(llamaHeader().file()))
+        #expect(meta.isComplete)
+        #expect(meta.version == 3)
+        #expect(meta.architecture == "llama")
+        #expect(meta.blockCount == 32)
+        #expect(meta.contextLength == 131072)
+        #expect(meta.kvWidth == 1024)  // 4096 / 32 heads * 8 KV heads
+        #expect(meta.quantization?.name == "Q4_K_M")
+        #expect(meta.hasChatTemplate)
+    }
+
+    @Test func survivesTruncation() throws {
+        let whole = llamaHeader().file()
+        // Cut inside the token list: everything before it must still be there.
+        let cut = whole.prefix(whole.count / 2)
+        let meta = try #require(GGUFMetadata.parse(Data(cut)))
+        #expect(!meta.isComplete)
+        #expect(meta.blockCount == 32)
+        #expect(meta.contextLength == 131072)
+        #expect(!meta.hasChatTemplate)
+        for length in stride(from: 0, to: whole.count, by: 7) {
+            _ = GGUFMetadata.parse(Data(whole.prefix(length)))  // must never crash
+        }
+    }
+
+    @Test func rejectsOtherFiles() {
+        #expect(GGUFMetadata.parse(Data("not a model".utf8)) == nil)
+        #expect(GGUFMetadata.parse(Data()) == nil)
+    }
+
+    @Test func absurdLengthsDoNotCrash() {
+        var builder = GGUFBuilder()
+        builder.text("general.name")
+        builder.raw(UInt32(8))
+        builder.raw(UInt64.max)  // a string claiming to be 16 exabytes long
+        let meta = GGUFMetadata.parse(builder.file(declaredCount: 1))
+        #expect(meta?.isComplete == false)
+    }
+}
+
+@Suite struct EstimatorTests {
+    let estimator = Estimator(hardware: m3Pro)
+
+    private func llama8B(_ quant: String, gigabytes: Double) -> ModelSpec {
+        ModelSpec(bytes: Int64(gigabytes * 1e9), parameterCount: 8.03e9, quantization: Quantization.named(quant),
+                  trainedContext: 131072, blockCount: 32, kvWidth: 1024)
+    }
+
+    @Test func eightBillionFourBitRunsGreat() {
+        let estimate = estimator.estimate(llama8B("Q4_K_M", gigabytes: 4.92))
+        #expect(estimate.verdict == .great)
+        // The M3 Pro benchmark is 30.7 tok/s for a 3.8 GB file, so a 4.9 GB file lands in the twenties.
+        #expect((20...30).contains(estimate.tokensPerSecond))
+        // 32 layers x 1024 wide x K and V x 2 bytes x 8192 tokens.
+        #expect(estimate.contextBytes == 32 * 1024 * 4 * 8192)
+        #expect(estimate.contextSize == 8192)
+    }
+
+    @Test func reproducesTheBenchmarkItWasFittedTo() {
+        // Llama 2 7B Q4_0: 3.56 GiB, 6.74 B parameters, measured at 30.74 tok/s on this chip.
+        let spec = ModelSpec(bytes: Int64(3.56 * Double(gib)), parameterCount: 6.74e9, quantization: Quantization.named("Q4_0"))
+        let estimate = estimator.estimate(spec)
+        #expect(abs(estimate.tokensPerSecond - 30.74) < 0.5)
+        // And the Q8_0 point, which the fit did not use: measured 17.53.
+        let q8 = ModelSpec(bytes: Int64(6.67 * Double(gib)), parameterCount: 6.74e9, quantization: Quantization.named("Q8_0"))
+        #expect(abs(estimator.estimate(q8).tokensPerSecond - 17.53) < 1.0)
+    }
+
+    @Test func seventyBillionIsTooLargeFor36GB() {
+        let spec = ModelSpec(bytes: 42_500_000_000, parameterCount: 70.6e9, quantization: Quantization.named("Q4_K_M"))
+        let estimate = estimator.estimate(spec)
+        #expect(estimate.verdict == .tooLarge)
+        #expect(!estimate.fits)
+        #expect(estimate.speedLabel == "—")
+    }
+
+    @Test func smallMacGetsStricterVerdicts() {
+        let small = Estimator(hardware: m1Air)
+        #expect(small.estimate(llama8B("Q4_K_M", gigabytes: 4.92)).verdict == .tooLarge)
+        let threeB = ModelSpec(bytes: 2_020_000_000, parameterCount: 3.2e9, quantization: Quantization.named("Q4_K_M"))
+        #expect(small.estimate(threeB).fits)
+        #expect(small.comfortableParameterLimit < estimator.comfortableParameterLimit)
+    }
+
+    @Test func contextNeverExceedsWhatTheModelWasTrainedFor() {
+        var spec = llama8B("Q4_K_M", gigabytes: 4.92)
+        spec.trainedContext = 2048
+        #expect(estimator.estimate(spec, requestedContext: 8192).contextSize == 2048)
+    }
+
+    @Test func biggerContextCostsMoreMemory() {
+        let spec = llama8B("Q4_K_M", gigabytes: 4.92)
+        #expect(estimator.estimate(spec, requestedContext: 32768).memoryBytes > estimator.estimate(spec, requestedContext: 8192).memoryBytes)
+    }
+
+    @Test func mixtureOfExpertsIsFasterThanDenseOfTheSameSize() {
+        let dense = ModelSpec(bytes: 21_000_000_000, parameterCount: 35e9, quantization: Quantization.named("Q4_K_M"))
+        var sparse = dense
+        sparse.activeFraction = 3.0 / 35.0
+        let (a, b) = (estimator.estimate(dense), estimator.estimate(sparse))
+        #expect(b.tokensPerSecond > a.tokensPerSecond * 3)
+        #expect(a.memoryBytes == b.memoryBytes)  // all experts still have to be in memory
+        #expect(!b.isConfident)
+    }
+
+    @Test func implausibleParameterCountsAreIgnored() {
+        // A hub that reports 26 M parameters for a 20 GB file is describing some other file.
+        let spec = ModelSpec(bytes: 20_000_000_000, parameterCount: 26e6, quantization: Quantization.named("Q4_K_M"))
+        #expect(spec.effectiveParameters > 30e9)
+    }
+
+    @Test func recommendsHighQualityThatStaysFast() {
+        let variants: [(id: String, spec: ModelSpec)] = [
+            ("Q2_K", llama8B("Q2_K", gigabytes: 3.18)),
+            ("Q4_K_M", llama8B("Q4_K_M", gigabytes: 4.92)),
+            ("Q5_K_M", llama8B("Q5_K_M", gigabytes: 5.73)),
+            ("Q8_0", llama8B("Q8_0", gigabytes: 8.54)),
+            ("F32", llama8B("F32", gigabytes: 32.1)),
+        ]
+        #expect(estimator.recommend(variants) == "Q5_K_M")
+    }
+
+    @Test func recommendsFourBitWhenNothingIsFast() {
+        func model(_ quant: String, _ gigabytes: Double) -> ModelSpec {
+            ModelSpec(bytes: Int64(gigabytes * 1e9), parameterCount: 32e9, quantization: Quantization.named(quant))
+        }
+        let variants = [("Q3_K_M", model("Q3_K_M", 15.9)), ("Q4_K_M", model("Q4_K_M", 19.9)), ("Q8_0", model("Q8_0", 34.8))]
+            .map { (id: $0.0, spec: $0.1) }
+        #expect(estimator.recommend(variants) == "Q4_K_M")
+    }
+
+    @Test func doesNotRecommendHeavilyDamagedFiles() {
+        // A 70 B model on 36 GB: only the 2-bit files fit, and a smaller model would answer better.
+        func model(_ quant: String, _ gigabytes: Double) -> ModelSpec {
+            ModelSpec(bytes: Int64(gigabytes * 1e9), parameterCount: 70.6e9, quantization: Quantization.named(quant))
+        }
+        let variants = [("IQ2_XS", model("IQ2_XS", 21.1)), ("IQ2_M", model("IQ2_M", 24.1)), ("Q4_K_M", model("Q4_K_M", 42.5))]
+            .map { (id: $0.0, spec: $0.1) }
+        #expect(estimator.estimate(variants[0].spec).fits)
+        #expect(estimator.recommend(variants) == nil)
+    }
+
+    @Test func recommendsNothingWhenNothingFits() {
+        let huge = ModelSpec(bytes: 80_000_000_000, parameterCount: 120e9, quantization: Quantization.named("Q4_K_M"))
+        #expect(estimator.recommend([(id: "x", spec: huge)]) == nil)
+    }
+
+    @Test func unknownChipsFallBackToANearbyOne() {
+        var future = m3Pro
+        future.chipName = "Apple M9 Pro"
+        let estimate = Estimator(hardware: future).estimate(llama8B("Q4_K_M", gigabytes: 4.92))
+        #expect(!estimate.isConfident)
+        #expect(estimate.tokensPerSecond > 0)
+
+        let intel = HardwareProfile(chipName: "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz", isAppleSilicon: false,
+                                    totalMemoryBytes: 32 * gib, performanceCores: 8, efficiencyCores: 0, gpuCores: nil, gpuWorkingSetBytes: nil)
+        #expect(Estimator(hardware: intel).estimate(llama8B("Q4_K_M", gigabytes: 4.92)).tokensPerSecond < 10)
+    }
+}
+
+@Suite struct CalibrationTests {
+    @Test func movesTowardMeasuredSpeed() {
+        var calibration = Calibration()
+        calibration.record(modelPath: "/a.gguf", measured: 36, rawEstimate: 24, isReliable: true)
+        #expect(abs(calibration.factor - 1.5) < 1e-9)
+        #expect(calibration.measured["/a.gguf"] == 36)
+        calibration.record(modelPath: "/b.gguf", measured: 24, rawEstimate: 24, isReliable: true)
+        #expect(calibration.factor > 1 && calibration.factor < 1.5)
+    }
+
+    @Test func unreliableRunsAreRememberedButDoNotCalibrate() {
+        var calibration = Calibration()
+        calibration.record(modelPath: "/a.gguf", measured: 90, rawEstimate: 24, isReliable: false)
+        #expect(calibration.factor == 1)
+        #expect(calibration.measured["/a.gguf"] == 90)
+    }
+
+    @Test func oneWildRunCannotRuinEstimates() {
+        var calibration = Calibration()
+        calibration.record(modelPath: "/a.gguf", measured: 5000, rawEstimate: 20, isReliable: true)
+        #expect(calibration.factor <= 3.5)
+    }
+}
+
+@Suite struct GroupingTests {
+    @Test func mergesSplitFilesAndSkipsProjectors() {
+        let (groups, skipped) = VariantGrouping.group([
+            "big-Q4_K_M-00002-of-00003.gguf", "big-Q4_K_M-00001-of-00003.gguf", "big-Q4_K_M-00003-of-00003.gguf",
+            "small-Q8_0.gguf", "mmproj-model-f16.gguf", "README.md",
+        ])
+        #expect(skipped == 1)
+        #expect(groups.count == 2)
+        let split = groups.first { $0.label == "big-Q4_K_M" }
+        #expect(split?.paths.first == "big-Q4_K_M-00001-of-00003.gguf")
+        #expect(split?.paths.count == 3)
+    }
+}
+
+@Suite struct OllamaReferenceTests {
+    typealias Reference = OllamaRegistryRepository.Reference
+
+    @Test func parsesTheWaysOllamaWritesNames() {
+        #expect(Reference.parse("llama3.2") == Reference(namespace: "library", name: "llama3.2", tag: "latest"))
+        #expect(Reference.parse("llama3.2:3b") == Reference(namespace: "library", name: "llama3.2", tag: "3b"))
+        #expect(Reference.parse(" someone/mymodel:q4 ")?.id == "someone/mymodel:q4")
+    }
+
+    @Test func rejectsThingsThatCouldEscapeTheURL() {
+        #expect(Reference.parse("../../etc/passwd") == nil)
+        #expect(Reference.parse("a/b/c") == nil)
+        #expect(Reference.parse("name:tag?x=1") == nil)
+        #expect(Reference.parse("") == nil)
+    }
+}
+
+@Suite struct StreamTests {
+    @Test func decodesContentReasoningAndTimings() throws {
+        let content = try ServerSentEvents.events(fromLine: #"data: {"choices":[{"delta":{"content":"Hello"}}]}"#)
+        #expect(content == [.content("Hello")])
+        let thinking = try ServerSentEvents.events(fromLine: #"data: {"choices":[{"delta":{"reasoning_content":"hmm"}}]}"#)
+        #expect(thinking == [.reasoning("hmm")])
+        let last = try ServerSentEvents.events(
+            fromLine: #"data: {"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"predicted_n":35,"predicted_per_second":52.9}}"#)
+        #expect(last == [.finished(GenerationStats(tokens: 35, tokensPerSecond: 52.9))])
+        #expect(try ServerSentEvents.events(fromLine: "data: [DONE]").isEmpty)
+        #expect(try ServerSentEvents.events(fromLine: ": keep-alive").isEmpty)
+    }
+
+    @Test func surfacesEngineErrors() {
+        #expect(throws: EngineError.self) {
+            try ServerSentEvents.events(fromLine: #"data: {"error":{"code":400,"message":"the request exceeds the available context size"}}"#)
+        }
+    }
+}
+
+@Suite struct EngineTests {
+    @Test func picksTheMacBuildOutOfARelease() throws {
+        let json = """
+        {"tag_name":"b13368","assets":[
+          {"name":"llama-b13368-bin-ubuntu-x64.tar.gz","size":1,"browser_download_url":"https://example.com/u"},
+          {"name":"llama-b13368-bin-macos-arm64.tar.gz","size":17629551,"browser_download_url":"https://example.com/m","digest":"sha256:abc"},
+          {"name":"llama-b13368-xcframework.zip","size":1,"browser_download_url":"https://example.com/x"}]}
+        """
+        let release = try #require(EngineInstaller.release(from: Data(json.utf8)))
+        #if arch(arm64)
+        #expect(release.assetName == "llama-b13368-bin-macos-arm64.tar.gz")
+        #expect(release.sha256 == "abc")
+        #endif
+        #expect(release.version == "b13368")
+        // The pointer release has no builds of its own.
+        #expect(EngineInstaller.release(from: Data(#"{"tag_name":"v1.2.0","assets":[{"name":"nightly-tag.txt","size":7,"browser_download_url":"https://example.com/t"}]}"#.utf8)) == nil)
+    }
+
+    @Test @MainActor func freePortsAreUsable() {
+        let port = EngineServer.freePort()
+        #expect(port != nil)
+        #expect((1024...65535).contains(port ?? 0))
+    }
+
+    @Test @MainActor func explainsOutOfMemory() {
+        let reason = EngineServer.failureReason(in: ["loading model", "ggml_metal: error: failed to allocate buffer, size = 40000 MiB"])
+        #expect(reason?.contains("out of memory") == true)
+    }
+}

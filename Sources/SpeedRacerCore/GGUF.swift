@@ -1,0 +1,179 @@
+import Foundation
+
+/// The facts in a GGUF file's header that the estimator needs.
+///
+/// Only the start of the file is read. Parsing stops quietly when the data runs out,
+/// so a truncated prefix (a ranged HTTP read) still yields the keys that came before the cut.
+public struct GGUFMetadata: Sendable, Equatable {
+    public var version: UInt32 = 0
+    public var tensorCount: UInt64 = 0
+    public var strings: [String: String] = [:]
+    public var numbers: [String: Double] = [:]
+    /// False when the data ended before every key was read.
+    public var isComplete = false
+
+    public var architecture: String? { strings["general.architecture"] }
+    public var name: String? { strings["general.name"] ?? strings["general.basename"] }
+    public var sizeLabel: String? { strings["general.size_label"] }
+    public var hasChatTemplate: Bool { strings["tokenizer.chat_template"] != nil }
+
+    private func arch(_ key: String) -> Double? {
+        architecture.flatMap { numbers["\($0).\(key)"] }
+    }
+
+    public var contextLength: Int? { arch("context_length").map(Int.init) }
+    public var blockCount: Int? { arch("block_count").map(Int.init) }
+    public var embeddingLength: Int? { arch("embedding_length").map(Int.init) }
+    public var headCount: Int? { arch("attention.head_count").map(Int.init) }
+    public var headCountKV: Int? { arch("attention.head_count_kv").map(Int.init) }
+    public var parameterCount: Double? { numbers["general.parameter_count"] }
+    public var quantization: Quantization? { numbers["general.file_type"].flatMap { Quantization.fileType(Int($0)) } }
+
+    /// Width of the keys and values cached per layer for each token of context.
+    public var kvWidth: Int? {
+        guard let embedding = embeddingLength else { return nil }
+        guard let heads = headCount, let kvHeads = headCountKV, heads > 0, kvHeads > 0 else { return embedding }
+        return embedding / heads * kvHeads
+    }
+
+    public static func parse(_ data: Data) -> GGUFMetadata? {
+        var reader = Reader(data: data)
+        guard let magic = reader.u32(), magic == 0x4655_4747 else { return nil }  // "GGUF"
+        var meta = GGUFMetadata()
+        guard let version = reader.u32(), version >= 2, let tensors = reader.u64(), let count = reader.u64() else {
+            return nil
+        }
+        meta.version = version
+        meta.tensorCount = tensors
+        var read: UInt64 = 0
+        while read < count {
+            guard let key = reader.string(), let type = reader.u32() else { return meta }
+            guard reader.value(type: type, key: key, into: &meta) else { return meta }
+            read += 1
+        }
+        meta.isComplete = true
+        return meta
+    }
+
+    /// Reads the header of a file on disk.
+    public static func read(fileAt url: URL, maxBytes: Int = 4 << 20) -> GGUFMetadata? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: maxBytes) else { return nil }
+        return parse(data)
+    }
+
+    /// Reads the header of a remote file with one ranged request.
+    public static func fetch(from url: URL, headers: [String: String] = [:], maxBytes: Int = 384 << 10,
+                             session: URLSession = .shared) async -> GGUFMetadata? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+        request.setValue("bytes=0-\(maxBytes - 1)", forHTTPHeaderField: "Range")
+        do {
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+            // A server that ignores Range would send the whole file, so stop reading at the limit.
+            var data = Data()
+            data.reserveCapacity(maxBytes)
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count >= maxBytes { break }
+            }
+            return parse(data)
+        } catch {
+            return nil
+        }
+    }
+}
+
+private struct Reader {
+    let data: Data
+    var offset = 0
+
+    init(data: Data) {
+        // Rebase so indices start at zero whatever slice was passed in.
+        self.data = Data(data)
+    }
+
+    mutating func fixed<T: FixedWidthInteger>(_: T.Type) -> T? {
+        let size = MemoryLayout<T>.size
+        guard offset + size <= data.count else { return nil }
+        var value: T = 0
+        withUnsafeMutableBytes(of: &value) { target in
+            data.copyBytes(to: target.bindMemory(to: UInt8.self), from: offset..<(offset + size))
+        }
+        offset += size
+        return T(littleEndian: value)
+    }
+
+    mutating func u32() -> UInt32? { fixed(UInt32.self) }
+    mutating func u64() -> UInt64? { fixed(UInt64.self) }
+
+    mutating func skip(_ count: UInt64) -> Bool {
+        guard count <= UInt64(data.count - offset) else { return false }
+        offset += Int(count)
+        return true
+    }
+
+    /// `keep` false skips the bytes without building a String.
+    mutating func string(keep: Bool = true, limit: Int = 1 << 20) -> String? {
+        guard let length = u64(), length <= UInt64(data.count - offset) else { return nil }
+        let start = offset
+        offset += Int(length)
+        guard keep, length <= UInt64(limit) else { return "" }
+        return String(decoding: data[start..<offset], as: UTF8.self)
+    }
+
+    private static func width(of type: UInt32) -> UInt64? {
+        switch type {
+        case 0, 1, 7: return 1
+        case 2, 3: return 2
+        case 4, 5, 6: return 4
+        case 10, 11, 12: return 8
+        default: return nil
+        }
+    }
+
+    mutating func number(type: UInt32) -> Double? {
+        switch type {
+        case 0: return fixed(UInt8.self).map(Double.init)
+        case 1: return fixed(Int8.self).map(Double.init)
+        case 2: return fixed(UInt16.self).map(Double.init)
+        case 3: return fixed(Int16.self).map(Double.init)
+        case 4: return fixed(UInt32.self).map(Double.init)
+        case 5: return fixed(Int32.self).map(Double.init)
+        case 6: return fixed(UInt32.self).map { Double(Float(bitPattern: $0)) }
+        case 7: return fixed(UInt8.self).map { $0 == 0 ? 0 : 1 }
+        case 10: return fixed(UInt64.self).map(Double.init)
+        case 11: return fixed(Int64.self).map(Double.init)
+        case 12: return fixed(UInt64.self).map { Double(bitPattern: $0) }
+        default: return nil
+        }
+    }
+
+    /// Reads one value. Returns false when the data ran out or the type is unknown.
+    mutating func value(type: UInt32, key: String, into meta: inout GGUFMetadata) -> Bool {
+        switch type {
+        case 8:
+            // Chat templates can be long; everything else worth keeping is short.
+            guard let text = string(keep: true) else { return false }
+            if key == "tokenizer.chat_template" { meta.strings[key] = text.isEmpty ? "" : "present" }
+            else if text.utf8.count <= 512 { meta.strings[key] = text }
+            return true
+        case 9:
+            guard let elementType = u32(), let count = u64() else { return false }
+            if let width = Reader.width(of: elementType) {
+                let (bytes, overflow) = count.multipliedReportingOverflow(by: width)
+                return !overflow && skip(bytes)
+            }
+            guard elementType == 8 else { return false }  // nested arrays do not occur in practice
+            for _ in 0..<count where string(keep: false) == nil { return false }
+            return true
+        default:
+            guard let number = number(type: type) else { return false }
+            meta.numbers[key] = number
+            return true
+        }
+    }
+}

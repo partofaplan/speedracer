@@ -1,0 +1,44 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:speedracer}",
+            "name": "Debug srcheck",
+            "target": "srcheck",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug srcheck"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:speedracer}",
+            "name": "Release srcheck",
+            "target": "srcheck",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release srcheck"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:speedracer}",
+            "name": "Debug SpeedRacer",
+            "target": "SpeedRacer",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug SpeedRacer"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:speedracer}",
+            "name": "Release SpeedRacer",
+            "target": "SpeedRacer",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release SpeedRacer"
+        }
+    ]
+}

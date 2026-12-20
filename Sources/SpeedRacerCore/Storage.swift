@@ -1,0 +1,225 @@
+import Foundation
+
+/// Where the app keeps its files.
+public enum AppPaths {
+    /// `~/Library/Application Support/SpeedRacer`, or `$SPEEDRACER_HOME` when set (used by tests).
+    public static let root: URL = {
+        if let override = ProcessInfo.processInfo.environment["SPEEDRACER_HOME"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return support.appendingPathComponent("SpeedRacer", isDirectory: true)
+    }()
+
+    public static var models: URL { root.appendingPathComponent("Models", isDirectory: true) }
+    public static var engines: URL { root.appendingPathComponent("Engine", isDirectory: true) }
+    public static var conversations: URL { root.appendingPathComponent("Conversations", isDirectory: true) }
+    public static var settings: URL { root.appendingPathComponent("settings.json") }
+    public static var calibration: URL { root.appendingPathComponent("calibration.json") }
+    public static var modelIndex: URL { root.appendingPathComponent("models.json") }
+    public static var enginePID: URL { root.appendingPathComponent("engine.pid") }
+
+    public static func ensure(_ directory: URL) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    public static func freeDiskBytes() -> Int64? {
+        ensure(root)
+        let values = try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage
+    }
+}
+
+public enum JSONFile {
+    public static func load<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(type, from: data)
+    }
+
+    /// `ownerOnly` restricts the file to the current user, for files that may hold access tokens.
+    @discardableResult
+    public static func save<T: Encodable>(_ value: T, to url: URL, ownerOnly: Bool = false) -> Bool {
+        AppPaths.ensure(url.deletingLastPathComponent())
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(value) else { return false }
+        do {
+            try data.write(to: url, options: .atomic)
+            if ownerOnly { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+public struct AppSettings: Codable, Equatable, Sendable {
+    public var systemPrompt: String = ""
+    public var temperature: Double = 0.7
+    /// Tokens of conversation the engine keeps in memory. Larger costs more memory.
+    public var contextSize: Int = 8192
+    /// A `llama-server` to use instead of the one the app installs.
+    public var customEnginePath: String = ""
+    public var selectedModelPath: String?
+    public var repositories: [RepositoryConfig] = RepositoryConfig.defaults
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = AppSettings()
+        systemPrompt = try container.decodeIfPresent(String.self, forKey: .systemPrompt) ?? fallback.systemPrompt
+        temperature = try container.decodeIfPresent(Double.self, forKey: .temperature) ?? fallback.temperature
+        contextSize = try container.decodeIfPresent(Int.self, forKey: .contextSize) ?? fallback.contextSize
+        customEnginePath = try container.decodeIfPresent(String.self, forKey: .customEnginePath) ?? ""
+        selectedModelPath = try container.decodeIfPresent(String.self, forKey: .selectedModelPath)
+        repositories = try container.decodeIfPresent([RepositoryConfig].self, forKey: .repositories) ?? fallback.repositories
+    }
+
+    public static let contextChoices = [2048, 4096, 8192, 16384, 32768, 65536]
+}
+
+/// A model file on this Mac that the engine can load.
+public struct InstalledModel: Identifiable, Hashable, Sendable {
+    public var id: String { url.path }
+    public var url: URL
+    public var name: String
+    /// Where it came from: a repository's name, or the folder it sits in.
+    public var source: String
+    public var architecture: String?
+    public var spec: ModelSpec
+    /// True for files in the app's own Models folder, which the app may delete.
+    public var isManaged: Bool
+}
+
+/// What the app recorded about a download, so the library can show a readable name and origin.
+public struct DownloadRecord: Codable, Sendable {
+    public var name: String
+    public var source: String
+    public var parameterCount: Double?
+    public var activeFraction: Double?
+    public var quantization: Quantization?
+
+    public init(name: String, source: String, parameterCount: Double?, activeFraction: Double?, quantization: Quantization?) {
+        self.name = name
+        self.source = source
+        self.parameterCount = parameterCount
+        self.activeFraction = activeFraction
+        self.quantization = quantization
+    }
+}
+
+public enum ModelLibrary {
+    /// Lists every loadable model: the app's downloads plus the user's local-folder repositories.
+    public static func scan(localFolders: [RepositoryConfig]) -> [InstalledModel] {
+        AppPaths.ensure(AppPaths.models)
+        let records = JSONFile.load([String: DownloadRecord].self, from: AppPaths.modelIndex) ?? [:]
+        var seen = Set<String>()
+        var result: [InstalledModel] = []
+
+        for found in LocalScan.models(in: AppPaths.models) {
+            let record = records[found.relativePath]
+            var spec = found.spec
+            spec.parameterCount = spec.parameterCount ?? record?.parameterCount
+            spec.activeFraction = spec.activeFraction ?? record?.activeFraction
+            spec.quantization = spec.quantization ?? record?.quantization
+            guard seen.insert(found.url.standardizedFileURL.path).inserted else { continue }
+            result.append(InstalledModel(
+                url: found.url, name: record?.name ?? found.label, source: record?.source ?? "Added by hand",
+                architecture: found.architecture, spec: spec, isManaged: true))
+        }
+        for config in localFolders where config.kind == .localFolder {
+            let folder = URL(fileURLWithPath: (config.location as NSString).expandingTildeInPath, isDirectory: true)
+            for found in LocalScan.models(in: folder) where seen.insert(found.url.standardizedFileURL.path).inserted {
+                result.append(InstalledModel(
+                    url: found.url, name: found.label, source: config.name,
+                    architecture: found.architecture, spec: found.spec, isManaged: false))
+            }
+        }
+        return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    public static func record(_ record: DownloadRecord, forRelativePath path: String) {
+        var records = JSONFile.load([String: DownloadRecord].self, from: AppPaths.modelIndex) ?? [:]
+        records[path] = record
+        JSONFile.save(records, to: AppPaths.modelIndex)
+    }
+
+    /// Deletes a model the app downloaded, including the other parts of a split file.
+    public static func delete(_ model: InstalledModel) throws {
+        guard model.isManaged else { return }
+        let folder = model.url.deletingLastPathComponent()
+        let name = model.url.lastPathComponent
+        var targets = [model.url]
+        if let range = name.range(of: "-00001-of-", options: .caseInsensitive) {
+            let prefix = String(name[..<range.lowerBound])
+            let siblings = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            targets = siblings.filter { $0.lastPathComponent.hasPrefix(prefix + "-0") && $0.pathExtension.lowercased() == "gguf" }
+        }
+        for target in targets { try FileManager.default.removeItem(at: target) }
+        // Tidy up folders the download created, but never the Models folder itself.
+        var directory = folder
+        let root = AppPaths.models.standardizedFileURL.path
+        while directory.standardizedFileURL.path != root, directory.standardizedFileURL.path.hasPrefix(root),
+              (try? FileManager.default.contentsOfDirectory(atPath: directory.path))?.isEmpty == true {
+            try? FileManager.default.removeItem(at: directory)
+            directory = directory.deletingLastPathComponent()
+        }
+    }
+}
+
+public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
+    public enum Role: String, Codable, Sendable { case system, user, assistant }
+
+    public var id = UUID()
+    public var role: Role
+    public var content: String
+    /// The model's reasoning, when it produces it separately from the answer.
+    public var reasoning: String?
+    public var date = Date()
+    public var modelName: String?
+    public var tokensPerSecond: Double?
+    public var tokenCount: Int?
+    /// Set when generation stopped with an error; shown instead of an answer.
+    public var error: String?
+
+    public init(role: Role, content: String) {
+        self.role = role
+        self.content = content
+    }
+}
+
+public struct Conversation: Codable, Identifiable, Hashable, Sendable {
+    public var id = UUID()
+    public var title = "New Chat"
+    public var messages: [ChatMessage] = []
+    public var createdAt = Date()
+    public var updatedAt = Date()
+
+    public init() {}
+}
+
+public enum ConversationStore {
+    public static func loadAll() -> [Conversation] {
+        AppPaths.ensure(AppPaths.conversations)
+        let files = (try? FileManager.default.contentsOfDirectory(at: AppPaths.conversations, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }
+            .compactMap { JSONFile.load(Conversation.self, from: $0) }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private static func file(_ id: UUID) -> URL {
+        AppPaths.conversations.appendingPathComponent("\(id.uuidString).json")
+    }
+
+    public static func save(_ conversation: Conversation) {
+        JSONFile.save(conversation, to: file(conversation.id))
+    }
+
+    public static func delete(_ id: UUID) {
+        try? FileManager.default.removeItem(at: file(id))
+    }
+}

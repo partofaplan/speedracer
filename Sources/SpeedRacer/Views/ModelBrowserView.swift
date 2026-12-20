@@ -1,0 +1,817 @@
+import SpeedRacerCore
+import SwiftUI
+
+/// What the browser's sidebar can show.
+enum BrowserSource: Hashable {
+    case installed
+    case repository(UUID)
+}
+
+struct ModelBrowserView: View {
+    @Environment(AppState.self) private var state
+    @ViewState private var source: BrowserSource? = .installed
+    @ViewState private var editing: RepositoryConfig?
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: $source) {
+                Section("On This Mac") {
+                    Label("Installed", systemImage: "internaldrive")
+                        .badge(state.installed.count)
+                        .tag(BrowserSource.installed)
+                }
+                Section("Repositories") {
+                    ForEach(state.settings.repositories) { repository in
+                        Label(repository.name, systemImage: icon(repository.kind))
+                            .tag(BrowserSource.repository(repository.id))
+                            .contextMenu {
+                                Button("Edit…") { editing = repository }
+                                Button("Remove", role: .destructive) {
+                                    if source == .repository(repository.id) { source = .installed }
+                                    state.removeRepository(repository.id)
+                                }
+                            }
+                    }
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button {
+                    editing = RepositoryConfig(name: "", kind: .huggingFace, location: "https://")
+                } label: {
+                    Label("Add Repository…", systemImage: "plus")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.borderless)
+                .padding(12)
+                .background(.bar)
+                .overlay(alignment: .top) { Divider() }
+            }
+        } detail: {
+            VStack(spacing: 0) {
+                HardwareSummary()
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                Divider()
+                switch source {
+                case .repository(let id):
+                    if let repository = state.repository(id) {
+                        RepositoryPane(config: repository)
+                            .id(repository)
+                    } else {
+                        ContentUnavailableView("Repository removed", systemImage: "questionmark.folder")
+                    }
+                default:
+                    InstalledPane()
+                }
+            }
+        }
+        .navigationTitle("Models")
+        .sheet(item: $editing) { repository in
+            RepositoryEditor(original: repository) { saved in
+                state.save(saved)
+                source = .repository(saved.id)
+            }
+        }
+        .onAppear {
+            state.refreshLibrary()
+            // With nothing installed yet, open on the first place to get a model.
+            if state.installed.isEmpty, let first = state.settings.repositories.first { source = .repository(first.id) }
+        }
+    }
+
+    private func icon(_ kind: RepositoryKind) -> String {
+        switch kind {
+        case .huggingFace: return "globe"
+        case .ollamaRegistry: return "shippingbox"
+        case .localFolder: return "folder"
+        }
+    }
+}
+
+// MARK: - Installed
+
+struct InstalledPane: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
+    @ViewState private var pendingDelete: InstalledModel?
+
+    var body: some View {
+        if state.installed.isEmpty {
+            ContentUnavailableView {
+                Label("No Models Yet", systemImage: "square.stack.3d.up.slash")
+            } description: {
+                Text("Choose a repository on the left to find one. Every model is rated for this Mac before you download it.")
+            }
+        } else {
+            List {
+                ForEach(state.installed) { model in
+                    InstalledRow(model: model, pendingDelete: $pendingDelete)
+                        .padding(.vertical, 4)
+                }
+            }
+            .listStyle(.inset)
+            .confirmationDialog(
+                "Delete \(pendingDelete?.name ?? "this model")?", isPresented: .init(
+                    get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+                presenting: pendingDelete
+            ) { model in
+                Button("Delete", role: .destructive) { Task { await state.delete(model) } }
+            } message: { model in
+                Text("This frees \(ByteFormat.gigabytes(model.spec.bytes)). You can download it again later.")
+            }
+        }
+    }
+}
+
+private struct InstalledRow: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
+    let model: InstalledModel
+    @Binding var pendingDelete: InstalledModel?
+
+    var body: some View {
+        let estimate = state.estimate(model.spec)
+        let isSelected = state.settings.selectedModelPath == model.id
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(model.name).font(.headline).lineLimit(1)
+                    if isSelected {
+                        Text("In use")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.18), in: Capsule())
+                    }
+                }
+                Text(facts)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    VerdictBadge(estimate: estimate)
+                    Text(speed(estimate))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            Button(isSelected ? "Chat" : "Use") {
+                state.select(model)
+                openWindow(id: "main")
+            }
+            .disabled(state.engineBinary == nil)
+            .help(state.engineBinary == nil ? "Install the engine first" : "Load this model and chat with it")
+            Menu {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([model.url]) }
+                if model.isManaged {
+                    Button("Delete…", role: .destructive) { pendingDelete = model }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+    }
+
+    private var facts: String {
+        var parts: [String] = []
+        parts.append(ParameterCount.label(model.spec.effectiveParameters) + " parameters")
+        if let quant = model.spec.quantization { parts.append("\(quant.name) (\(quant.qualityLabel.lowercased()))") }
+        parts.append(ByteFormat.gigabytes(model.spec.bytes))
+        parts.append(model.source)
+        return parts.joined(separator: " · ")
+    }
+
+    private func speed(_ estimate: RunEstimate) -> String {
+        if let measured = state.measuredSpeed(model) {
+            return "\(RunEstimate.format(measured)) tok/s measured on this Mac · needs \(ByteFormat.gigabytes(estimate.memoryBytes))"
+        }
+        return estimate.fits
+            ? "\(estimate.speedLabel) expected · needs \(ByteFormat.gigabytes(estimate.memoryBytes))"
+            : "Needs \(ByteFormat.gigabytes(estimate.memoryBytes)), more than this Mac can give a model"
+    }
+}
+
+// MARK: - Repository
+
+struct RepositoryPane: View {
+    @Environment(AppState.self) private var state
+    let config: RepositoryConfig
+
+    @ViewState private var query = ""
+    @ViewState private var models: [RepoModel] = []
+    @ViewState private var selection: RepoModel.ID?
+    @ViewState private var isSearching = false
+    @ViewState private var error: String?
+    @ViewState private var hasSearched = false
+    @ViewState private var fitsOnly = false
+    @ViewState private var searchTask: Task<Void, Never>?
+
+    private var repository: any ModelRepository { config.makeRepository() }
+
+    private var visible: [RepoModel] {
+        guard fitsOnly else { return models }
+        return models.filter { model in
+            guard let parameters = model.parameterCount else { return true }
+            return state.estimator.quickEstimate(parameters: parameters, activeFraction: model.activeFraction).fits
+        }
+    }
+
+    var body: some View {
+        HSplitView {
+            VStack(spacing: 0) {
+                searchBar
+                Divider()
+                results
+            }
+            .frame(minWidth: 300, idealWidth: 360, maxWidth: 480, maxHeight: .infinity, alignment: .top)
+
+            Group {
+                if let model = models.first(where: { $0.id == selection }) {
+                    ModelDetailView(model: model, config: config)
+                        .id(model.id)
+                } else {
+                    ContentUnavailableView("Select a model", systemImage: "cursorarrow.click",
+                                           description: Text("See how each version will run on this Mac before downloading."))
+                }
+            }
+            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .task { if config.kind != .ollamaRegistry { search(immediately: true) } }
+    }
+
+    private var searchBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(repository.searchPrompt, text: $query)
+                    .textFieldStyle(.plain)
+                    .onSubmit { search(immediately: true) }
+                    .onChange(of: query) {
+                        // Registries need an exact name, so only look when asked. Elsewhere, search as you type.
+                        if config.kind != .ollamaRegistry { search(immediately: false) }
+                    }
+                if isSearching { ProgressView().controlSize(.small) }
+            }
+            .padding(7)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
+            if config.kind != .localFolder {
+                Toggle("Only models that fit this Mac", isOn: $fitsOnly)
+                    .toggleStyle(.checkbox)
+                    .font(.callout)
+            }
+        }
+        .padding(10)
+    }
+
+    @ViewBuilder private var results: some View {
+        if let error {
+            ContentUnavailableView {
+                Label("Could not reach \(config.name)", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(error)
+            } actions: {
+                Button("Try Again") { search(immediately: true) }
+            }
+        } else if models.isEmpty, isSearching || (!hasSearched && config.kind != .ollamaRegistry) {
+            Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if models.isEmpty {
+            if config.kind == .ollamaRegistry, !hasSearched {
+                ContentUnavailableView("Look up a model by name", systemImage: "shippingbox",
+                                       description: Text("Registries have no search. Type the name as Ollama writes it, such as llama3.2:3b, and press Return."))
+            } else {
+                ContentUnavailableView("No models found", systemImage: "magnifyingglass", description: Text(emptyMessage))
+            }
+        } else {
+            List(visible, selection: $selection) { model in
+                RepoModelRow(model: model)
+                    .tag(model.id)
+            }
+            .listStyle(.inset)
+            .overlay {
+                if visible.isEmpty {
+                    ContentUnavailableView("Nothing here fits this Mac", systemImage: "memorychip",
+                                           description: Text("Turn off the filter to see every result."))
+                }
+            }
+        }
+    }
+
+    private var emptyMessage: String {
+        let text = query.trimmingCharacters(in: .whitespaces)
+        switch config.kind {
+        case .localFolder: return text.isEmpty ? "This folder has no GGUF model files." : "No GGUF files in this folder match “\(text)”."
+        case .ollamaRegistry: return "The registry has no model named “\(text)”. Check the spelling and the tag after the colon."
+        case .huggingFace: return text.isEmpty ? "This hub lists no GGUF models." : "No GGUF models match “\(text)”."
+        }
+    }
+
+    private func search(immediately: Bool) {
+        searchTask?.cancel()
+        let text = query
+        searchTask = Task {
+            if !immediately { try? await Task.sleep(for: .milliseconds(350)) }
+            guard !Task.isCancelled else { return }
+            isSearching = true
+            defer { if !Task.isCancelled { isSearching = false } }
+            do {
+                let found = try await repository.search(text)
+                guard !Task.isCancelled else { return }
+                models = found
+                error = nil
+                hasSearched = true
+                if selection == nil || !found.contains(where: { $0.id == selection }) {
+                    selection = found.count == 1 ? found[0].id : nil
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                models = []
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct RepoModelRow: View {
+    @Environment(AppState.self) private var state
+    let model: RepoModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(model.name)
+                .font(.body.weight(.medium))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text(facts)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            if let parameters = model.parameterCount {
+                // Before the files are listed, rate the model at 4-bit, the most common download.
+                VerdictBadge(
+                    estimate: state.estimator.quickEstimate(
+                        parameters: parameters, activeFraction: model.activeFraction, trainedContext: model.trainedContext),
+                    showsSpeed: true)
+            } else {
+                Text("Select to see how it runs")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    private var facts: String {
+        var parts: [String] = []
+        if let author = model.author { parts.append(author) }
+        if let parameters = model.parameterCount { parts.append(ParameterCount.label(parameters)) }
+        if let downloads = model.downloads { parts.append("\(Format.count(downloads)) downloads") }
+        if let task = model.task, task != "text-generation" { parts.append(task) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Detail
+
+struct ModelDetailView: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
+    let model: RepoModel
+    let config: RepositoryConfig
+
+    @ViewState private var detail: ModelDetail?
+    @ViewState private var error: String?
+    @ViewState private var selectedVariant: ModelVariant.ID?
+
+    private var recommendedID: String? {
+        guard let detail else { return nil }
+        return state.estimator.recommend(detail.variants.map { (id: $0.id, spec: $0.spec) }, requestedContext: state.settings.contextSize)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                if let error {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Button("Try Again") { Task { await load() } }
+                } else if let detail {
+                    if detail.variants.isEmpty {
+                        Text("This repository has no GGUF files, the format the engine loads.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        // The verdict for the chosen version comes first, so it is seen without scrolling.
+                        if let variant = detail.variants.first(where: { $0.id == selectedVariant }) {
+                            explanation(variant, in: detail)
+                        }
+                        if detail.variants.count > 1 { variantList(detail) }
+                        notes(detail)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Reading file sizes and model details…").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        error = nil
+        do {
+            let loaded = try await config.makeRepository().detail(of: model)
+            detail = loaded
+            selectedVariant = state.estimator.recommend(
+                loaded.variants.map { (id: $0.id, spec: $0.spec) }, requestedContext: state.settings.contextSize)
+                ?? loaded.variants.first?.id
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private var header: some View {
+        let shown = detail?.model ?? model
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(shown.name)
+                    .font(.title2.weight(.semibold))
+                    .textSelection(.enabled)
+                Spacer()
+                if let url = shown.webURL {
+                    Link(destination: url) { Label("Model page", systemImage: "arrow.up.right.square") }
+                        .font(.callout)
+                }
+            }
+            Text(facts(shown))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func facts(_ shown: RepoModel) -> String {
+        var parts: [String] = []
+        if let author = shown.author { parts.append("by \(author)") }
+        if let parameters = shown.parameterCount {
+            let label = ParameterCount.label(parameters) + " parameters"
+            parts.append(shown.activeFraction.map { "\(label), \(ParameterCount.label(parameters * $0)) active per token" } ?? label)
+        }
+        if let architecture = shown.architecture { parts.append(architecture) }
+        if let context = shown.trainedContext { parts.append("up to \(Format.context(context)) context") }
+        return parts.isEmpty ? config.name : parts.joined(separator: " · ")
+    }
+
+    private func variantList(_ detail: ModelDetail) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("All versions, rated for this Mac")
+                .font(.headline)
+            Text("Smaller versions are faster and use less memory, at some cost in answer quality. Select one to see how it will run.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            VStack(spacing: 0) {
+                ForEach(detail.variants) { variant in
+                    VariantRow(
+                        variant: variant, model: detail.model, title: title(variant, in: detail),
+                        isRecommended: variant.id == recommendedID,
+                        isSelected: variant.id == selectedVariant
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture { selectedVariant = variant.id }
+                    if variant.id != detail.variants.last?.id { Divider() }
+                }
+            }
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+        }
+    }
+
+    /// What to call a version in the list: its quantization, or the part of its file name that differs.
+    private func title(_ variant: ModelVariant, in detail: ModelDetail) -> String {
+        if let quant = variant.spec.quantization { return quant.name }
+        guard detail.variants.count > 1 else { return variant.label }
+        let prefix = detail.variants.map(\.label).reduce(variant.label) { $0.commonPrefix(with: $1) }
+        let rest = String(variant.label.dropFirst(prefix.count))
+        return rest.count >= 2 ? rest : variant.label
+    }
+
+    /// The warning shown when the app has no version to recommend.
+    private func noRecommendation(_ detail: ModelDetail) -> String {
+        let anyFits = detail.variants.contains { state.estimate($0.spec).fits }
+        return anyFits
+            ? "This model is too big to run well on this Mac. Only heavily compressed versions fit, and a smaller model at 4-bit will usually answer better."
+            : "No version of this model fits this Mac's memory. Look for a smaller model."
+    }
+
+    private func explanation(_ variant: ModelVariant, in detail: ModelDetail) -> some View {
+        let estimate = state.estimate(variant.spec)
+        return VStack(alignment: .leading, spacing: 8) {
+            if recommendedID == nil {
+                Label(noRecommendation(detail), systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                Divider()
+            }
+            HStack(spacing: 8) {
+                Text(title(variant, in: detail)).font(.headline)
+                if variant.id == recommendedID {
+                    Label("Recommended for this Mac", systemImage: "star.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.yellow)
+                }
+                Spacer()
+                VerdictBadge(estimate: estimate, showsSpeed: true)
+            }
+            MemoryBar(estimate: estimate)
+            ForEach(estimate.explanation, id: \.self) { line in
+                Text(line).fixedSize(horizontal: false, vertical: true)
+            }
+            if let quant = variant.spec.quantization {
+                Text("\(quant.qualityLabel) (\(quant.name), about \(String(format: "%.1f", quant.bitsPerWeight)) bits per weight). \(quant.qualityNote)")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if variant.id == recommendedID, detail.variants.count > 1 {
+                Text("Recommended because it is the best quality here that stays quick and comfortable in memory.")
+                    .foregroundStyle(.secondary)
+                    .font(.callout)
+            }
+            HStack(alignment: .center) {
+                Text(basis(variant, estimate))
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 12)
+                VariantAction(variant: variant, model: detail.model, estimate: estimate)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func basis(_ variant: ModelVariant, _ estimate: RunEstimate) -> String {
+        var text = state.estimator.basisDescription
+        if variant.spec.activeFraction != nil {
+            text += " This is a mixture-of-experts model, which uses only part of its weights per token; its speed is harder to predict."
+        } else if !estimate.isConfident {
+            text += " Treat the speed as a rough guide."
+        }
+        text += " Memory assumes a \(Format.context(estimate.contextSize))-token context (change it in Settings)."
+        return text
+    }
+
+    @ViewBuilder private func notes(_ detail: ModelDetail) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if detail.skippedFiles > 0 {
+                Text("\(detail.skippedFiles) extra file\(detail.skippedFiles == 1 ? "" : "s") (such as image projectors) not shown: SpeedRacer chats with text only.")
+            }
+            if config.kind == .ollamaRegistry {
+                Text("Ollama keeps a model's chat formatting outside the model file. If replies look malformed, get the same model from a Hugging Face–compatible hub instead.")
+            }
+            if let free = state.freeDiskBytes {
+                Text("\(ByteFormat.gigabytes(free)) free on disk.")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+}
+
+private struct VariantRow: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
+    let variant: ModelVariant
+    let model: RepoModel
+    let title: String
+    let isRecommended: Bool
+    let isSelected: Bool
+
+    var body: some View {
+        let estimate = state.estimate(variant.spec)
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.body.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if isRecommended {
+                        Label("Recommended", systemImage: "star.fill")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.yellow)
+                            .labelStyle(.titleAndIcon)
+                    }
+                }
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(minWidth: 130, alignment: .leading)
+            Spacer(minLength: 4)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(estimate.fits ? estimate.speedLabel : "Won't fit")
+                    .font(.callout.monospacedDigit())
+                Text("needs \(ByteFormat.gigabytes(estimate.memoryBytes))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            VerdictBadge(estimate: estimate)
+                .frame(width: 118, alignment: .leading)
+            VariantAction(variant: variant, model: model, estimate: estimate)
+                .frame(width: 150, alignment: .trailing)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(isSelected ? Color.accentColor.opacity(0.12) : .clear)
+    }
+
+    private var subtitle: String {
+        var parts = [ByteFormat.gigabytes(variant.bytes)]
+        if let quant = variant.spec.quantization { parts.append(quant.qualityLabel) }
+        if variant.files.count > 1 { parts.append("\(variant.files.count) parts") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Download, progress, retry or use: whatever applies to a version right now.
+private struct VariantAction: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
+    let variant: ModelVariant
+    let model: RepoModel
+    let estimate: RunEstimate
+
+    var body: some View {
+        if let installed = state.installedModel(for: variant, of: model) {
+            Button(state.settings.selectedModelPath == installed.id ? "Chat" : "Use") {
+                state.select(installed)
+                openWindow(id: "main")
+            }
+            .disabled(state.engineBinary == nil)
+            .help(state.engineBinary == nil ? "Install the engine first" : "Load this model and chat with it")
+        } else if let download = state.downloads[variant.id] {
+            switch download.status {
+            case .downloading:
+                VStack(alignment: .trailing, spacing: 2) {
+                    HStack(spacing: 6) {
+                        ProgressView(value: download.fraction)
+                            .frame(width: 90)
+                        Button {
+                            state.cancelDownload(variant.id)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Cancel download")
+                    }
+                    Text(progressText(download))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            case .failed(let message):
+                VStack(alignment: .trailing, spacing: 2) {
+                    Button("Retry") { state.download(variant, of: model) }
+                    Text(message)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                        .help(message)
+                }
+            }
+        } else {
+            Button("Download") { state.download(variant, of: model) }
+                .disabled(!estimate.fits)
+                .help(estimate.fits ? "Download \(ByteFormat.gigabytes(variant.bytes))" : "This version needs more memory than this Mac can give a model")
+        }
+    }
+
+    private func progressText(_ download: DownloadState) -> String {
+        let percent = "\(Int(download.fraction * 100))%"
+        guard download.bytesPerSecond > 0 else { return percent }
+        let left = Format.remaining(bytes: download.total - download.written, rate: download.bytesPerSecond)
+        return [percent, Format.rate(download.bytesPerSecond), left].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+// MARK: - Repository editor
+
+struct RepositoryEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let original: RepositoryConfig
+    let onSave: (RepositoryConfig) -> Void
+
+    @ViewState private var draft: RepositoryConfig
+    @ViewState private var token: String
+
+    init(original: RepositoryConfig, onSave: @escaping (RepositoryConfig) -> Void) {
+        self.original = original
+        self.onSave = onSave
+        _draft = State(initialValue: original)
+        _token = State(initialValue: original.token ?? "")
+    }
+
+    private var problem: String? {
+        if draft.name.trimmingCharacters(in: .whitespaces).isEmpty { return "Give the repository a name." }
+        switch draft.kind {
+        case .localFolder:
+            var isDirectory: ObjCBool = false
+            let path = (draft.location as NSString).expandingTildeInPath
+            return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue ? nil : "Choose a folder that exists."
+        default:
+            guard let url = URL(string: draft.location.trimmingCharacters(in: .whitespaces)), let scheme = url.scheme?.lowercased(),
+                  url.host?.isEmpty == false else { return "Enter the server's address, starting with https://." }
+            if scheme == "http", !["localhost", "127.0.0.1"].contains(url.host ?? "") {
+                return "Use https:// so downloads cannot be tampered with. Plain http is accepted only for localhost."
+            }
+            return ["http", "https"].contains(scheme) ? nil : "The address must start with https://."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(original.name.isEmpty ? "Add Repository" : "Edit Repository")
+                .font(.headline)
+            Form {
+                Picker("Kind", selection: $draft.kind) {
+                    ForEach(RepositoryKind.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                TextField("Name", text: $draft.name, prompt: Text("My Hub"))
+                if draft.kind == .localFolder {
+                    LabeledContent("Folder") {
+                        HStack {
+                            Text(draft.location.isEmpty ? "None chosen" : draft.location)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                                .foregroundStyle(.secondary)
+                            Button("Choose…", action: chooseFolder)
+                        }
+                    }
+                } else {
+                    TextField("Address", text: $draft.location, prompt: Text(draft.kind == .huggingFace ? "https://huggingface.co" : "https://registry.ollama.ai"))
+                    if draft.kind == .huggingFace {
+                        SecureField("Access token", text: $token, prompt: Text("Optional, for private or gated models"))
+                    }
+                }
+            }
+            .formStyle(.columns)
+            Text(hint)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                if let problem {
+                    Text(problem).font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    var saved = draft
+                    saved.name = saved.name.trimmingCharacters(in: .whitespaces)
+                    saved.location = saved.location.trimmingCharacters(in: .whitespaces)
+                    saved.token = draft.kind == .huggingFace && !token.isEmpty ? token : nil
+                    onSave(saved)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(problem != nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .onChange(of: draft.kind) { old, new in
+            // Addresses and folders are not interchangeable: clear what no longer applies.
+            if (old == .localFolder) != (new == .localFolder) { draft.location = new == .localFolder ? "" : "https://" }
+        }
+    }
+
+    private var hint: String {
+        switch draft.kind {
+        case .huggingFace:
+            return "Any server with the Hugging Face hub API: huggingface.co, a mirror, or a hub your organization hosts. Models must be in GGUF format."
+        case .ollamaRegistry:
+            return "Any registry that serves Ollama model manifests. Models are looked up by exact name."
+        case .localFolder:
+            return "A folder of GGUF files already on this Mac, such as another app's model folder. Files are used in place, not copied."
+        }
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            draft.location = url.path
+            if draft.name.isEmpty { draft.name = url.lastPathComponent }
+        }
+    }
+}
