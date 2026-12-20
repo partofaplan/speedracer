@@ -83,15 +83,23 @@ public struct HuggingFaceRepository: ModelRepository {
             model.trainedContext = listing.gguf?.context_length
             model.task = listing.pipeline_tag
             model.webURL = URL(string: base + "/" + listing.id)
-            // The name is the better source: the hub's count covers one arbitrary file, sometimes a projector.
-            if let parsed = ParameterCount.parse(from: model.name) {
-                model.parameterCount = parsed.total
-                model.activeFraction = parsed.activeFraction
-            } else if let total = listing.gguf?.total, total >= 50e6 {
-                model.parameterCount = total
-            }
+            (model.parameterCount, model.activeFraction) = Self.parameters(name: model.name, hubTotal: listing.gguf?.total)
             return model
         }
+    }
+
+    /// Decides a model's size from its name and from the count the hub reports.
+    ///
+    /// The hub's count describes one file of the repository. When that is a helper file it is far
+    /// too small, so the name wins. When it is larger than the name says, the files really do hold
+    /// more than the name suggests (extra built-in components), and the larger figure is the one
+    /// that predicts memory use.
+    static func parameters(name: String, hubTotal: Double?) -> (total: Double?, activeFraction: Double?) {
+        let hub = hubTotal.flatMap { $0 >= 50e6 ? $0 : nil }
+        guard let named = ParameterCount.parse(from: name) else { return (hub, nil) }
+        guard let hub, hub > named.total * 1.15 else { return (named.total, named.activeFraction) }
+        // Keep the number of active parameters the name states, as a share of the larger total.
+        return (hub, named.activeFraction.map { $0 * named.total / hub })
     }
 
     private struct TreeEntry: Decodable {
@@ -137,8 +145,11 @@ public struct HuggingFaceRepository: ModelRepository {
             return ModelVariant(id: "\(model.id)/\(group.label)", label: group.label, files: files, spec: spec, headers: headers)
         }
         variants.sort { $0.bytes < $1.bytes }
+        // Helper files (draft heads, encoders) are not versions of the model and cannot chat alone.
+        let (versions, helpers) = HelperFiles.partition(variants, modelParameters: ParameterCount.parse(from: model.name)?.total)
+        variants = versions
 
-        // One ranged read of the smallest file gives the layer count and context length for every variant:
+        // One ranged read of the smallest version gives the layer count and context length for all of them:
         // quantizations of the same model share an architecture.
         var enriched = model
         if let first = variants.first?.files.first, let meta = await GGUFMetadata.fetch(from: first.url, headers: headers) {
@@ -151,6 +162,6 @@ public struct HuggingFaceRepository: ModelRepository {
             enriched.architecture = meta.architecture ?? enriched.architecture
             enriched.trainedContext = meta.contextLength ?? enriched.trainedContext
         }
-        return ModelDetail(model: enriched, variants: variants, skippedFiles: skipped)
+        return ModelDetail(model: enriched, variants: variants, skippedFiles: skipped + helpers)
     }
 }

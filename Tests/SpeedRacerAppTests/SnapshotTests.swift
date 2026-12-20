@@ -66,6 +66,12 @@ struct SnapshotTests {
             big.parameterCount = 70e9
             try await render(ModelDetailView(model: big, config: hub), width: 760, height: 1100, name: "6-hub-detail-too-big", wait: 8)
         }
+        if let hub = state.settings.repositories.first(where: { $0.kind == .huggingFace }) {
+            // A repository that ships helper files beside a model too large for most Macs.
+            var model = RepoModel(id: "unsloth/Qwen4-35B-A3B-GGUF", repositoryID: hub.id, name: "Qwen4-35B-A3B-GGUF", author: "unsloth")
+            model.parameterCount = 35e9
+            try await render(ModelDetailView(model: model, config: hub), width: 760, height: 900, name: "9-helper-files-hidden", wait: 8)
+        }
         try await render(SettingsView(), width: 560, height: 440, name: "7-settings")
         let blank = RepositoryConfig(name: "", kind: .huggingFace, location: "https://")
         try await render(RepositoryEditor(original: blank) { _ in }, width: 480, height: 300, name: "8-add-repository")

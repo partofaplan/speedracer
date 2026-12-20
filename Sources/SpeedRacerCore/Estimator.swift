@@ -253,13 +253,13 @@ public struct Estimator: Sendable {
     /// only preferred when the model is small enough to stay very fast. Returns nil when nothing
     /// worth running fits.
     public func recommend<ID>(_ candidates: [(id: ID, spec: ModelSpec)], requestedContext: Int = 8192) -> ID? {
-        typealias Scored = (id: ID, bits: Double, bytes: Int64, estimate: RunEstimate)
+        typealias Scored = (id: ID, bits: Double, depth: Int, bytes: Int64, estimate: RunEstimate)
         let scored = candidates.compactMap { candidate -> Scored? in
             let estimate = self.estimate(candidate.spec, requestedContext: requestedContext)
             guard estimate.fits else { return nil }
             let bits = candidate.spec.quantization?.bitsPerWeight
                 ?? Double(candidate.spec.bytes) * 8 / candidate.spec.effectiveParameters
-            return (candidate.id, bits, candidate.spec.bytes, estimate)
+            return (candidate.id, bits, candidate.spec.quantization?.nominalBits ?? Int(bits), candidate.spec.bytes, estimate)
         }
         guard !scored.isEmpty else { return nil }
         /// Highest useful quality first; between equals, the smaller file.
@@ -270,15 +270,15 @@ public struct Estimator: Sendable {
             }?.id
         }
         // First choice: at least 4-bit, comfortable in memory, and fast.
-        let quick = scored.filter { $0.bits >= 4.2 && $0.estimate.memoryRatio <= 0.75 && $0.estimate.tokensPerSecond >= 20 }
+        let quick = scored.filter { $0.depth >= 4 && $0.estimate.memoryRatio <= 0.75 && $0.estimate.tokensPerSecond >= 20 }
         if let pick = best(quick, cap: { $0.estimate.tokensPerSecond >= 40 ? 6.6 : 5.6 }) { return pick }
         // Nothing is fast: take the 4-bit file, the usual balance, as long as it is not a tight fit.
-        let fourBit = scored.filter { (4.2..<5.2).contains($0.bits) && $0.estimate.verdict != .tight }
+        let fourBit = scored.filter { $0.depth == 4 && $0.estimate.verdict != .tight }
         if let pick = best(fourBit, cap: { _ in 4.85 }) { return pick }
         // Otherwise the best 3-bit-or-better file that fits, avoiding tight fits when possible.
-        // Below about 3 bits a model loses so much that a smaller model at 4-bit answers better,
+        // At 1 and 2 bits a model loses so much that a smaller model at 4-bit answers better,
         // so nothing is recommended when only those fit.
-        let usable = scored.filter { $0.bits >= 3 }
+        let usable = scored.filter { $0.depth >= 3 }
         let roomy = usable.filter { $0.estimate.verdict != .tight }
         return best(roomy.isEmpty ? usable : roomy, cap: { _ in 4.85 })
     }

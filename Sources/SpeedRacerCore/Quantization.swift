@@ -12,7 +12,17 @@ public struct Quantization: Codable, Hashable, Sendable {
         self.bitsPerWeight = bitsPerWeight
     }
 
+    /// The bit depth the scheme is named for: 4 for Q4_K_M and IQ4_XS, 2 for Q2_K_XL, 16 for F16.
+    ///
+    /// Variants of one depth differ in average bits per weight (larger ones keep a few tensors at
+    /// higher precision), but the depth is what sets how much of the model's ability survives.
+    public var nominalBits: Int {
+        if name.hasPrefix("F") || name.hasPrefix("BF") { return Int(bitsPerWeight) }
+        return name.first(where: \.isNumber).flatMap { Int(String($0)) } ?? Int(bitsPerWeight)
+    }
+
     public var qualityLabel: String {
+        if nominalBits <= 2 { return bitsPerWeight < 2.6 ? "Very lossy" : "Lossy" }
         switch bitsPerWeight {
         case ..<2.6: return "Very lossy"
         case ..<3.4: return "Lossy"
@@ -25,6 +35,7 @@ public struct Quantization: Codable, Hashable, Sendable {
     }
 
     public var qualityNote: String {
+        if nominalBits <= 2, bitsPerWeight >= 2.6 { return "Noticeably worse than the original model. Use when nothing larger fits." }
         switch bitsPerWeight {
         case ..<2.6: return "Heavily compressed. Expect clearly worse answers; only worth it to squeeze a big model in."
         case ..<3.4: return "Noticeably worse than the original model. Use when nothing larger fits."
@@ -40,14 +51,14 @@ public struct Quantization: Codable, Hashable, Sendable {
     private static let table: [String: Double] = [
         "IQ1_S": 1.56, "IQ1_M": 1.75,
         "IQ2_XXS": 2.06, "IQ2_XS": 2.31, "IQ2_S": 2.5, "IQ2_M": 2.7,
-        "Q2_K_S": 2.9, "Q2_K": 3.0, "Q2_K_L": 3.4,
+        "Q2_K_S": 2.9, "Q2_K": 3.0, "Q2_K_L": 3.4, "Q2_K_XL": 3.5,
         "IQ3_XXS": 3.06, "IQ3_XS": 3.3, "IQ3_S": 3.44, "IQ3_M": 3.66,
         "Q3_K_S": 3.5, "Q3_K_M": 3.91, "Q3_K_L": 4.27, "Q3_K_XL": 4.5, "Q3_K": 3.91,
         "IQ4_XS": 4.25, "IQ4_NL": 4.5,
-        "Q4_0": 4.55, "Q4_1": 5.0, "Q4_K_S": 4.58, "Q4_K_M": 4.85, "Q4_K_L": 5.0, "Q4_K": 4.85,
-        "Q5_0": 5.5, "Q5_1": 6.0, "Q5_K_S": 5.54, "Q5_K_M": 5.69, "Q5_K_L": 5.9, "Q5_K": 5.69,
-        "Q6_K": 6.59, "Q6_K_L": 6.8,
-        "Q8_0": 8.5, "Q8_K": 8.5,
+        "Q4_0": 4.55, "Q4_1": 5.0, "Q4_K_S": 4.58, "Q4_K_M": 4.85, "Q4_K_L": 5.0, "Q4_K_XL": 5.2, "Q4_K": 4.85,
+        "Q5_0": 5.5, "Q5_1": 6.0, "Q5_K_S": 5.54, "Q5_K_M": 5.69, "Q5_K_L": 5.9, "Q5_K_XL": 6.0, "Q5_K": 5.69,
+        "Q6_K": 6.59, "Q6_K_L": 6.8, "Q6_K_XL": 7.0,
+        "Q8_0": 8.5, "Q8_K": 8.5, "Q8_K_XL": 9.5,
         "F16": 16, "BF16": 16, "F32": 32,
     ]
 

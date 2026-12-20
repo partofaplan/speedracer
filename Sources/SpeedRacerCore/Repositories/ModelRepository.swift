@@ -161,6 +161,37 @@ enum HTTP {
     }
 }
 
+/// Tells real versions of a model from the helper files some repositories ship beside them:
+/// draft heads for speculative decoding, encoders, and the like. They are valid GGUF files with
+/// ordinary-looking names ("mtp-Model-35B-Q8_0.gguf"), but the engine cannot chat with them.
+enum HelperFiles {
+    /// True when a file is far too small to be the model its name says it is.
+    ///
+    /// A real quantization of a model with `statedParameters` weights takes roughly
+    /// parameters x bits-per-weight. A file at a small fraction of that holds something else.
+    static func isHelper(bytes: Int64, quantization: Quantization?, statedParameters: Double?) -> Bool {
+        guard let stated = statedParameters, stated > 0, bytes > 0 else { return false }
+        let impliedBits = Double(bytes) * 8 / stated
+        return impliedBits < (quantization?.bitsPerWeight ?? 3) * 0.35
+    }
+
+    /// Splits a repository's files into versions of the model and helper files.
+    static func partition(_ variants: [ModelVariant], modelParameters: Double?) -> (versions: [ModelVariant], helpers: Int) {
+        // Parameters each file would have if it were a plain quantization: its size over its bits per weight.
+        let implied = variants.map { Double($0.bytes) * 8 / ($0.spec.quantization?.bitsPerWeight ?? 4.85) }
+        let median = implied.sorted()[implied.count / 2 ..< implied.count].first ?? 0
+        var versions: [ModelVariant] = []
+        for (variant, impliedParameters) in zip(variants, implied) {
+            let stated = ParameterCount.parse(from: variant.label)?.total ?? modelParameters
+            let tooSmallForName = isHelper(bytes: variant.bytes, quantization: variant.spec.quantization, statedParameters: stated)
+            // With no size in any name, fall back to comparing against the other files.
+            let tooSmallForSiblings = stated == nil && variants.count >= 3 && impliedParameters < median * 0.2
+            if !(tooSmallForName || tooSmallForSiblings) { versions.append(variant) }
+        }
+        return (versions, variants.count - versions.count)
+    }
+}
+
 /// GGUF files that belong together.
 enum VariantGrouping {
     private static let split = try! NSRegularExpression(pattern: "^(.*)-(\\d{5})-of-(\\d{5})\\.gguf$", options: .caseInsensitive)

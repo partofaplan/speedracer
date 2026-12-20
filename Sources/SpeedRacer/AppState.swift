@@ -87,14 +87,17 @@ final class AppState {
 
     // MARK: Library
 
+    /// Installed files that can actually answer: everything except helper files.
+    var chatModels: [InstalledModel] { installed.filter { !$0.isHelperFile } }
+
     var selectedModel: InstalledModel? {
-        installed.first { $0.id == settings.selectedModelPath }
+        chatModels.first { $0.id == settings.selectedModelPath }
     }
 
     func refreshLibrary() {
         installed = ModelLibrary.scan(localFolders: settings.repositories)
         freeDiskBytes = AppPaths.freeDiskBytes()
-        if selectedModel == nil { settings.selectedModelPath = installed.count == 1 ? installed[0].id : nil }
+        if selectedModel == nil { settings.selectedModelPath = chatModels.count == 1 ? chatModels[0].id : nil }
     }
 
     func delete(_ model: InstalledModel) async {

@@ -149,20 +149,30 @@ private struct InstalledRow: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                HStack(spacing: 8) {
-                    VerdictBadge(estimate: estimate)
-                    Text(speed(estimate))
+                if model.isHelperFile {
+                    Label("A helper file, not a chat model. It is far too small to be the model it is named after, and the engine cannot run it by itself. Safe to delete.",
+                          systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(spacing: 8) {
+                        VerdictBadge(estimate: estimate)
+                        Text(speed(estimate))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             Spacer(minLength: 8)
-            Button(isSelected ? "Chat" : "Use") {
-                state.select(model)
-                openWindow(id: "main")
+            if !model.isHelperFile {
+                Button(isSelected ? "Chat" : "Use") {
+                    state.select(model)
+                    openWindow(id: "main")
+                }
+                .disabled(state.engineBinary == nil)
+                .help(state.engineBinary == nil ? "Install the engine first" : "Load this model and chat with it")
             }
-            .disabled(state.engineBinary == nil)
-            .help(state.engineBinary == nil ? "Install the engine first" : "Load this model and chat with it")
             Menu {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([model.url]) }
                 if model.isManaged {
@@ -356,6 +366,7 @@ private struct RepoModelRow: View {
                     estimate: state.estimator.quickEstimate(
                         parameters: parameters, activeFraction: model.activeFraction, trainedContext: model.trainedContext),
                     showsSpeed: true)
+                    .help("A first guess from the model's stated size, at 4-bit. Select the model for exact figures per version.")
             } else {
                 Text("Select to see how it runs")
                     .font(.caption)
@@ -430,8 +441,13 @@ struct ModelDetailView: View {
         do {
             let loaded = try await config.makeRepository().detail(of: model)
             detail = loaded
+            // With nothing to recommend, start on the largest version that fits without being tight:
+            // the least compressed one that is still practical. Versions are sorted by size.
+            let estimates = loaded.variants.map { (id: $0.id, estimate: state.estimate($0.spec)) }
             selectedVariant = state.estimator.recommend(
                 loaded.variants.map { (id: $0.id, spec: $0.spec) }, requestedContext: state.settings.contextSize)
+                ?? estimates.last { $0.estimate.fits && $0.estimate.verdict != .tight }?.id
+                ?? estimates.last { $0.estimate.fits }?.id
                 ?? loaded.variants.first?.id
         } catch {
             self.error = error.localizedDescription
@@ -569,7 +585,7 @@ struct ModelDetailView: View {
     @ViewBuilder private func notes(_ detail: ModelDetail) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if detail.skippedFiles > 0 {
-                Text("\(detail.skippedFiles) extra file\(detail.skippedFiles == 1 ? "" : "s") (such as image projectors) not shown: SpeedRacer chats with text only.")
+                Text("\(detail.skippedFiles) helper file\(detail.skippedFiles == 1 ? "" : "s") not shown (image projectors, draft heads and the like). They are not versions of the model and cannot chat by themselves.")
             }
             if config.kind == .ollamaRegistry {
                 Text("Ollama keeps a model's chat formatting outside the model file. If replies look malformed, get the same model from a Hugging Face–compatible hub instead.")

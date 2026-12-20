@@ -18,6 +18,7 @@ public enum AppPaths {
     public static var calibration: URL { root.appendingPathComponent("calibration.json") }
     public static var modelIndex: URL { root.appendingPathComponent("models.json") }
     public static var enginePID: URL { root.appendingPathComponent("engine.pid") }
+    public static var engineLog: URL { root.appendingPathComponent("engine.log") }
 
     public static func ensure(_ directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -93,6 +94,8 @@ public struct InstalledModel: Identifiable, Hashable, Sendable {
     public var spec: ModelSpec
     /// True for files in the app's own Models folder, which the app may delete.
     public var isManaged: Bool
+    /// True when the file is a helper (a draft head or encoder), not a model that can chat by itself.
+    public var isHelperFile = false
 }
 
 /// What the app recorded about a download, so the library can show a readable name and origin.
@@ -127,19 +130,34 @@ public enum ModelLibrary {
             spec.activeFraction = spec.activeFraction ?? record?.activeFraction
             spec.quantization = spec.quantization ?? record?.quantization
             guard seen.insert(found.url.standardizedFileURL.path).inserted else { continue }
-            result.append(InstalledModel(
+            var model = InstalledModel(
                 url: found.url, name: record?.name ?? found.label, source: record?.source ?? "Added by hand",
-                architecture: found.architecture, spec: spec, isManaged: true))
+                architecture: found.architecture, spec: spec, isManaged: true)
+            markIfHelper(&model, label: found.label)
+            result.append(model)
         }
         for config in localFolders where config.kind == .localFolder {
             let folder = URL(fileURLWithPath: (config.location as NSString).expandingTildeInPath, isDirectory: true)
             for found in LocalScan.models(in: folder) where seen.insert(found.url.standardizedFileURL.path).inserted {
-                result.append(InstalledModel(
+                var model = InstalledModel(
                     url: found.url, name: found.label, source: config.name,
-                    architecture: found.architecture, spec: found.spec, isManaged: false))
+                    architecture: found.architecture, spec: found.spec, isManaged: false)
+                markIfHelper(&model, label: found.label)
+                result.append(model)
             }
         }
         return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// Flags a file that is far too small for the model its name claims, and stops the claimed
+    /// size from being used for its estimates.
+    private static func markIfHelper(_ model: inout InstalledModel, label: String) {
+        let stated = model.spec.parameterCount ?? ParameterCount.parse(from: label)?.total
+        guard HelperFiles.isHelper(bytes: model.spec.bytes, quantization: model.spec.quantization, statedParameters: stated) else { return }
+        model.isHelperFile = true
+        model.name = label
+        model.spec.parameterCount = nil
+        model.spec.activeFraction = nil
     }
 
     public static func record(_ record: DownloadRecord, forRelativePath path: String) {

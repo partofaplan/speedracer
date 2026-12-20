@@ -115,6 +115,7 @@ public final class EngineServer {
             if await Self.isHealthy(endpoint) {
                 guard generation == myGeneration, process.isRunning else { continue }
                 state = .ready(modelPath: model.path)
+                saveLog()
                 return
             }
             try? await Task.sleep(for: .milliseconds(250))
@@ -157,7 +158,12 @@ public final class EngineServer {
         process = nil
         endpointValue = nil
         try? FileManager.default.removeItem(at: AppPaths.enginePID)
-        let reason = Self.failureReason(in: log) ?? "The engine stopped unexpectedly (exit code \(status))."
+        if !partialLine.isEmpty {
+            log.append(partialLine)
+            partialLine = ""
+        }
+        saveLog()
+        let reason = Self.failureReason(in: log) ?? "The engine stopped unexpectedly (exit code \(status)). See Settings → Engine → Show Engine Log."
         state = .failed(message: reason)
     }
 
@@ -169,16 +175,54 @@ public final class EngineServer {
         if log.count > 500 { log.removeFirst(log.count - 500) }
     }
 
-    /// Picks the line of engine output that best explains a failure.
+    /// Removes the timestamp and level llama.cpp puts before each line: "0.05.602.473 E srv  text".
+    static func clean(_ line: String) -> String {
+        var text = line.trimmingCharacters(in: .whitespaces)
+        if let range = text.range(of: #"^\d+\.\d+\.\d+\.\d+\s+[A-Z]\s+"#, options: .regularExpression) {
+            text.removeSubrange(range)
+        }
+        return text.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Explains a failed load from the engine's output.
+    ///
+    /// The engine's last word is usually a generic "exiting due to model loading error". The
+    /// cause is in an earlier line, so the first specific error is the one worth showing.
     static func failureReason(in log: [String]) -> String? {
-        let lowered = log.suffix(80).reversed()
-        if let line = lowered.first(where: { $0.localizedCaseInsensitiveContains("out of memory") || $0.localizedCaseInsensitiveContains("failed to allocate") }) {
-            return "The engine ran out of memory loading this model. Try a smaller variant or a smaller context. (\(line.trimmingCharacters(in: .whitespaces)))"
+        let lines = log.suffix(300).map(clean)
+        func mentions(_ line: String, _ words: [String]) -> Bool {
+            words.contains { line.localizedCaseInsensitiveContains($0) }
         }
-        if let line = lowered.first(where: { $0.localizedCaseInsensitiveContains("error") || $0.localizedCaseInsensitiveContains("failed") }) {
-            return "The engine could not load this model: \(line.trimmingCharacters(in: .whitespaces))"
+        if let line = lines.last(where: { mentions($0, ["out of memory", "failed to allocate", "insufficient memory"]) }) {
+            return "The engine ran out of memory loading this model. Try a smaller version or a smaller context size. (\(line))"
         }
-        return nil
+        for line in lines {
+            guard let range = line.range(of: #"unknown model architecture: '[^']+'"#, options: .regularExpression) else { continue }
+            let architecture = line[range].split(separator: "'").last.map(String.init) ?? "unknown"
+            return "The engine does not know this file's model type (“\(architecture)”). It is either a helper file "
+                + "rather than a chat model, or newer than the engine: try Settings → Engine → Check for Update."
+        }
+        let errors = lines.filter { mentions($0, ["error", "failed", "invalid", "unsupported", "cannot", "unable"]) }
+        guard let line = errors.first(where: { !isAnnouncement($0) }) ?? errors.first else { return nil }
+        return "The engine could not load this model: \(line)"
+    }
+
+    /// True for lines that only announce that loading failed, without saying why.
+    private static func isAnnouncement(_ line: String) -> Bool {
+        let lowered = line.lowercased()
+        if lowered.contains("exiting due to") || lowered.contains("failed to load model") || lowered.contains("unable to load model") {
+            return true
+        }
+        // "error loading model" is an announcement unless a cause follows it on the same line.
+        if let range = lowered.range(of: "error loading model") {
+            return lowered[range.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: " :.")).count < 8
+        }
+        return false
+    }
+
+    /// Keeps the latest engine output on disk, so a failure can be looked into after the fact.
+    private func saveLog() {
+        try? log.joined(separator: "\n").write(to: AppPaths.engineLog, atomically: true, encoding: .utf8)
     }
 
     private static func isHealthy(_ endpoint: EngineEndpoint) async -> Bool {

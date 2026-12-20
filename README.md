@@ -16,7 +16,9 @@ before you download it.
   - any registry that serves Ollama model manifests;
   - any folder of GGUF files already on your Mac, used in place.
 - **Any model.** Every GGUF model those repositories hold, in any quantization, including files
-  split into parts.
+  split into parts. Helper files that some repositories ship beside a model (image projectors,
+  draft heads for speculative decoding) are recognized and left out, since they cannot chat by
+  themselves.
 - **Ratings for your Mac.** Each model, and each version of it, gets a verdict (*Runs great*,
   *Runs well*, *Fits, but slow*, *Tight fit*, *Too large*), an expected speed in tokens per second,
   the memory it needs against what your Mac can spare, and a plain-language explanation. One
@@ -59,8 +61,11 @@ let one process use.
   off it was.
 - **Recommendation.** Among the versions that fit, the app picks the best quality that stays
   comfortable in memory and fast. It does not chase quality past the point where the difference is
-  hard to notice, and it recommends nothing when only heavily compressed versions fit, since a
+  hard to notice, and it recommends nothing when only 1-bit and 2-bit versions fit, since a
   smaller model would answer better.
+- **Search results** are rated before the file sizes are known, from the model's stated size at
+  4-bit. Selecting a model replaces that first guess with exact figures per version. The two can
+  differ: some models' files hold more than their names suggest.
 
 Estimates are approximate. Mixture-of-experts models (names like `35B-A3B`) and chips without a
 benchmark are marked as rougher guesses.
@@ -76,6 +81,7 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 | `Conversations/` | One JSON file per chat |
 | `settings.json` | Preferences and repositories, readable only by you (it can hold access tokens) |
 | `calibration.json` | Speeds measured on this Mac |
+| `engine.log` | The engine's output from its latest model load, for diagnosing a failed load |
 
 The engine listens only on `127.0.0.1`, on a port picked at launch, with a key generated for that
 launch. It is stopped when the app quits.

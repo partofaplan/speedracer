@@ -59,10 +59,10 @@ struct ModelPicker: View {
 
     var body: some View {
         Menu {
-            if state.installed.isEmpty {
+            if state.chatModels.isEmpty {
                 Text("No models installed yet")
             }
-            ForEach(state.installed) { model in
+            ForEach(state.chatModels) { model in
                 let estimate = state.estimate(model.spec)
                 Button {
                     state.select(model)

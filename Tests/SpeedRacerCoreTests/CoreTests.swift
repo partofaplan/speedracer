@@ -253,9 +253,15 @@ private func llamaHeader() -> GGUFBuilder {
         func model(_ quant: String, _ gigabytes: Double) -> ModelSpec {
             ModelSpec(bytes: Int64(gigabytes * 1e9), parameterCount: 70.6e9, quantization: Quantization.named(quant))
         }
-        let variants = [("IQ2_XS", model("IQ2_XS", 21.1)), ("IQ2_M", model("IQ2_M", 24.1)), ("Q4_K_M", model("Q4_K_M", 42.5))]
+        let variants = [("IQ2_XS", model("IQ2_XS", 21.1)), ("IQ2_M", model("IQ2_M", 24.1)), ("Q2_K_XL", model("Q2_K_XL", 25.0)),
+                        ("Q4_K_M", model("Q4_K_M", 42.5))]
             .map { (id: $0.0, spec: $0.1) }
         #expect(estimator.estimate(variants[0].spec).fits)
+        #expect(estimator.estimate(variants[2].spec).fits)
+        // A 2-bit file stays 2-bit however large its "XL" variant is.
+        #expect(Quantization.named("Q2_K_XL")?.nominalBits == 2)
+        #expect(Quantization.named("IQ3_XXS")?.nominalBits == 3)
+        #expect(Quantization.named("BF16")?.nominalBits == 16)
         #expect(estimator.recommend(variants) == nil)
     }
 
@@ -312,6 +318,61 @@ private func llamaHeader() -> GGUFBuilder {
         let split = groups.first { $0.label == "big-Q4_K_M" }
         #expect(split?.paths.first == "big-Q4_K_M-00001-of-00003.gguf")
         #expect(split?.paths.count == 3)
+    }
+}
+
+@Suite struct HelperFileTests {
+    private func variant(_ label: String, gigabytes: Double) -> ModelVariant {
+        ModelVariant(id: label, label: label, files: [],
+                     spec: ModelSpec(bytes: Int64(gigabytes * 1e9), quantization: Quantization.parse(from: label)))
+    }
+
+    /// The layout of a real repository: full versions, plus draft heads named after the same model.
+    @Test func draftHeadsAreNotVersionsOfTheModel() {
+        let files = [
+            variant("dflash-Qwen4-35B-A3B-Q4_K_M", gigabytes: 0.24), variant("dflash-Qwen4-35B-A3B-Q8_0", gigabytes: 0.43),
+            variant("mtp-Qwen4-35B-A3B-Q4_K", gigabytes: 1.58), variant("mtp-Qwen4-35B-A3B-BF16", gigabytes: 3.76),
+            variant("Qwen4-35B-A3B-UD-IQ1_S", gigabytes: 21.3), variant("Qwen4-35B-A3B-UD-Q4_K_M", gigabytes: 35.2),
+            variant("Qwen4-35B-A3B-Q8_0", gigabytes: 60.0),
+        ]
+        let (versions, helpers) = HelperFiles.partition(files, modelParameters: 35e9)
+        #expect(helpers == 4)
+        #expect(versions.map(\.label) == ["Qwen4-35B-A3B-UD-IQ1_S", "Qwen4-35B-A3B-UD-Q4_K_M", "Qwen4-35B-A3B-Q8_0"])
+    }
+
+    @Test func everyQuantizationOfAnOrdinaryModelIsKept() {
+        let files = [("IQ2_M", 2.95), ("Q4_K_M", 4.92), ("Q8_0", 8.54), ("F32", 32.1)]
+            .map { variant("Meta-Llama-3.1-8B-Instruct-\($0.0)", gigabytes: $0.1) }
+        #expect(HelperFiles.partition(files, modelParameters: 8e9).helpers == 0)
+    }
+
+    @Test func aRepositoryWithSeveralModelSizesKeepsThemAll() {
+        let files = [variant("tiny-1B-Q4_K_M", gigabytes: 0.7), variant("big-8B-Q4_K_M", gigabytes: 4.9), variant("big-8B-Q8_0", gigabytes: 8.5)]
+        #expect(HelperFiles.partition(files, modelParameters: nil).helpers == 0)
+    }
+
+    @Test func withoutSizesInNamesTheOddOneOutIsAHelper() {
+        let files = [variant("vision-encoder-F16", gigabytes: 0.3), variant("model-Q4_K_M", gigabytes: 4.9),
+                     variant("model-Q5_K_M", gigabytes: 5.7), variant("model-Q8_0", gigabytes: 8.5)]
+        let (versions, helpers) = HelperFiles.partition(files, modelParameters: nil)
+        #expect(helpers == 1)
+        #expect(!versions.contains { $0.label == "vision-encoder-F16" })
+    }
+
+    @Test func hubCountsAreTrustedOnlyWhenTheyAreNotTooSmall() {
+        // The hub describes a 56 B file under a "35B" name: memory follows the larger figure.
+        let larger = HuggingFaceRepository.parameters(name: "Qwen4-35B-A3B-GGUF", hubTotal: 56.4e9)
+        #expect(larger.total == 56.4e9)
+        #expect(abs((larger.activeFraction ?? 0) - 3.0 / 56.4) < 1e-9)
+        // The hub describes a 27 M helper file: the name is right.
+        #expect(HuggingFaceRepository.parameters(name: "Qwen4-35B-A3B-Uncensored-GGUF", hubTotal: 26.8e6).total == 35e9)
+        #expect(HuggingFaceRepository.parameters(name: "Meta-Llama-3.1-8B-Instruct-GGUF", hubTotal: 8.03e9).total == 8e9)
+        #expect(HuggingFaceRepository.parameters(name: "some-model-GGUF", hubTotal: 4.1e9).total == 4.1e9)
+    }
+
+    @Test func extraLargeQuantizationsAreRecognized() {
+        #expect(Quantization.parse(from: "Qwen4-35B-A3B-UD-Q4_K_XL")?.name == "Q4_K_XL")
+        #expect(Quantization.parse(from: "Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf")?.name == "Q2_K_XL")
     }
 }
 
@@ -379,5 +440,31 @@ private func llamaHeader() -> GGUFBuilder {
     @Test @MainActor func explainsOutOfMemory() {
         let reason = EngineServer.failureReason(in: ["loading model", "ggml_metal: error: failed to allocate buffer, size = 40000 MiB"])
         #expect(reason?.contains("out of memory") == true)
+    }
+
+    @Test @MainActor func reportsTheCauseNotTheFinalAnnouncement() {
+        let log = [
+            "0.00.100.000 I srv  load_model: loading model '/m/x.gguf'",
+            "0.00.250.111 E llama_model_load: error loading model: missing tensor 'token_embd.weight'",
+            "0.00.250.200 E llama_model_load_from_file_impl: failed to load model",
+            "0.00.272.616 E srv  server_run_i: exiting due to model loading error",
+        ]
+        let reason = EngineServer.failureReason(in: log)
+        #expect(reason == "The engine could not load this model: llama_model_load: error loading model: missing tensor 'token_embd.weight'")
+    }
+
+    @Test @MainActor func explainsAnUnknownModelType() {
+        let log = [
+            "0.00.250.111 E llama_model_load: error loading model: error loading model architecture: unknown model architecture: 'dflash'",
+            "0.00.272.616 E srv  server_run_i: exiting due to model loading error",
+        ]
+        let reason = EngineServer.failureReason(in: log)
+        #expect(reason?.contains("“dflash”") == true)
+        #expect(reason?.contains("helper file") == true)
+    }
+
+    @Test @MainActor func fallsBackToTheAnnouncementWhenThatIsAllThereIs() {
+        let reason = EngineServer.failureReason(in: ["0.00.272.616 E srv  server_run_i: exiting due to model loading error"])
+        #expect(reason == "The engine could not load this model: srv  server_run_i: exiting due to model loading error")
     }
 }

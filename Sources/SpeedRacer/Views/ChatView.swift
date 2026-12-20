@@ -372,13 +372,13 @@ struct WelcomeView: View {
                 Text(model.name).foregroundStyle(.secondary)
                 VerdictBadge(estimate: state.estimate(model.spec), showsSpeed: true)
             }
-        } else if state.installed.isEmpty {
+        } else if state.chatModels.isEmpty {
             Text("Pick a model from Hugging Face, the Ollama library, or any repository you add. Each one is rated for this Mac before you download it.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Browse Models…") { openWindow(id: "models") }
         } else {
-            Text("\(state.installed.count) models are installed. Choose one in the toolbar.")
+            Text("\(state.chatModels.count) models are installed. Choose one in the toolbar.")
                 .foregroundStyle(.secondary)
         }
     }
