@@ -40,6 +40,7 @@ final class AppState {
 
     let hardware = HardwareProfile.detect()
     let engine = EngineServer()
+    let automations = AutomationCenter()
 
     var settings: AppSettings { didSet { if settings != oldValue { JSONFile.save(settings, to: AppPaths.settings, ownerOnly: true) } } }
     var calibration: Calibration { didSet { JSONFile.save(calibration, to: AppPaths.calibration) } }
@@ -102,6 +103,7 @@ final class AppState {
 
     func delete(_ model: InstalledModel) async {
         if engine.loadedModelPath == model.id { await engine.stop() }
+        if automations.engine.loadedModelPath == model.id { await automations.engine.stop() }
         do {
             try ModelLibrary.delete(model)
         } catch {
@@ -154,6 +156,13 @@ final class AppState {
         guard let model = selectedModel, let binary = engineBinary else { return false }
         if case .ready(let path) = engine.state, path == model.id, engine.contextSize == contextSize(for: model) { return true }
         if case .loading(let path) = engine.state, path == model.id { return await waitUntilLoaded() }
+        // The automation engine gives way: one model is never loaded twice, and chat comes first when memory is short.
+        if let held = automations.engine.loadedModelPath {
+            let heldBytes = installed.first { $0.id == held }
+                .map { estimator.estimate($0.spec, requestedContext: AutomationCenter.contextSize).memoryBytes } ?? 0
+            let need = estimate(model.spec)
+            if held == model.id || need.memoryBytes + heldBytes > need.budgetBytes { await automations.engine.stop() }
+        }
         do {
             try await engine.start(binary: binary, model: model.url, contextSize: contextSize(for: model))
             return true
@@ -238,6 +247,7 @@ final class AppState {
         conversations.sort { $0.updatedAt > $1.updatedAt }
         persist(conversationID)
         generatingConversationID = conversationID
+        automations.chatDidUseEngine()
 
         generationTask = Task {
             defer {

@@ -13,6 +13,18 @@ usage: srcheck <command>
   release                          which engine build would be installed
   fetch <url> <file>               download a file with the app's downloader and print its SHA-256
   chat <llama-server> <model.gguf> <prompt>   load a model and stream one answer
+  automations                      the saved automations and what each may use
+  run <llama-server> <model.gguf> --instruction <text> [options]
+                                   run one automation job with a model, printing each step
+      --folder <path>              a folder it may read and change (repeatable)
+      --read-only <path>           a folder it may only read (repeatable)
+      --plan                       record changes instead of making them, as "wait for my OK" does
+      --trash                      allow moving things to the Trash
+      --site <host>                a website it may read (repeatable); --post lets it send too
+      --login <host>=<token>       a bearer token attached to requests for that host (kept in memory only)
+      --new-file <path>            run as if this file had just arrived
+      --think                      let the model think before each step
+      --context <tokens>           engine context size (default 8192)
 """
 
 func repository(_ name: String) -> any ModelRepository {
@@ -132,6 +144,106 @@ func run() async -> Int32 {
             }
             await engine.stop()
             print("engine state after stop: \(engine.state)")
+
+        case "automations":
+            let saved = AutomationStore.loadAutomations()
+            if saved.isEmpty { print("no automations saved in \(AppPaths.root.path)") }
+            for automation in saved {
+                print("\(automation.name)  [\(automation.trigger == .manual ? "run by hand" : (automation.isEnabled ? "on" : "off"))]")
+                print("  starts:  \(automation.trigger.summary)")
+                for grant in automation.folders { print("  folder:  \(grant.displayPath) (\(grant.canChange ? "read and change" : "read only"))") }
+                if !automation.websites.isEmpty { print("  sites:   \(automation.websites.joined(separator: ", "))\(automation.canPostToWeb ? " (may send)" : "")") }
+                print("  limits:  \(automation.limitsSummary); \(automation.canTrash ? "may use the Trash" : "no Trash"); "
+                    + "\(automation.asksBeforeChanging ? "changes wait for approval" : "changes happen straight away"); \(automation.credentialIDs.count) login(s)")
+                print("  job:     \(automation.instruction)")
+            }
+
+        case "run" where arguments.count >= 3:
+            func values(_ flag: String) -> [String] {
+                arguments.indices.filter { arguments[$0] == flag && $0 + 1 < arguments.count }.map { arguments[$0 + 1] }
+            }
+            guard let instruction = values("--instruction").first else { throw EngineError("run needs --instruction") }
+            var automation = Automation(name: "srcheck", instruction: instruction)
+            automation.folders = values("--folder").map { FolderGrant(path: $0, canChange: true) }
+                + values("--read-only").map { FolderGrant(path: $0, canChange: false) }
+            for grant in automation.folders {
+                if let problem = PathPolicy.grantProblem(grant.url) { throw EngineError(problem) }
+            }
+            automation.canTrash = arguments.contains("--trash")
+            automation.websites = values("--site")
+            automation.canPostToWeb = arguments.contains("--post")
+            automation.thinksFirst = arguments.contains("--think")
+            automation.asksBeforeChanging = arguments.contains("--plan")
+            let contextSize = values("--context").first.flatMap(Int.init) ?? 8192
+
+            // Logins given on the command line live in memory for this run only.
+            let secrets = MemorySecretStore()
+            let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("srcheck-\(UUID().uuidString)")
+            let vault = CredentialVault(file: scratch.appendingPathComponent("logins.json"), store: secrets)
+            for pair in values("--login") {
+                let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
+                guard parts.count == 2 else { throw EngineError("--login takes host=token") }
+                try vault.save(Credential(label: parts[0], hosts: [parts[0]], kind: .bearer), secret: CredentialSecret(username: "", password: parts[1]))
+            }
+            let logins = vault.list()
+            automation.credentialIDs = logins.map(\.id)
+
+            let event = values("--new-file").first.map { AutomationEvent.newFile(URL(fileURLWithPath: $0)) } ?? .manual
+            let workspace = FileWorkspace(grants: automation.folders, canTrash: automation.canTrash, plansOnly: automation.asksBeforeChanging,
+                                          backupFolder: scratch.appendingPathComponent("Backups"))
+            let sites = automation.websites + logins.flatMap(\.hosts)
+            let web = WebPolicy.normalized(sites).isEmpty ? nil : WebClient(
+                hosts: sites, canPost: automation.canPostToWeb, logins: logins, secretFor: { try vault.secret(for: $0) })
+            let toolbox = AutomationToolbox(automation: automation, workspace: workspace, web: web,
+                                            readLimit: AutomationToolbox.readLimit(forContext: contextSize))
+            print("tools offered: \(toolbox.definitions.compactMap { ($0["function"] as? [String: Any])?["name"] as? String }.joined(separator: ", "))")
+
+            let engine = EngineServer(name: "srcheck-engine")
+            let binary = EngineBinary(url: URL(fileURLWithPath: arguments[1]), origin: .custom, version: nil)
+            let started = Date()
+            try await engine.start(binary: binary, model: URL(fileURLWithPath: arguments[2]), contextSize: contextSize)
+            print(String(format: "engine ready in %.1fs", Date().timeIntervalSince(started)))
+            guard let endpoint = engine.endpoint else { throw EngineError("no endpoint") }
+            let thinks = automation.thinksFirst
+            let replyTokens = min(thinks ? 6000 : 1500, contextSize / (thinks ? 3 : 6))
+            let jobStarted = Date()
+            var failed = false
+            do {
+                let outcome = try await AutomationAgent.run(
+                    automation: automation, event: event, toolbox: toolbox, logins: logins, contextTokens: contextSize,
+                    reserveTokens: replyTokens,
+                    complete: { messages, tools in
+                        let asked = Date()
+                        let turn = try await ChatClient.completeTools(
+                            endpoint: endpoint, messages: messages, tools: tools, temperature: 0.2,
+                            maxTokens: replyTokens, allowsThinking: thinks)
+                        let speed = turn.stats.tokensPerSecond.map { String(format: ", %.0f tok/s", $0) } ?? ""
+                        let used = turn.promptTokens.map { ", \($0) of \(contextSize) tokens in use" } ?? ""
+                        print(String(format: "  [model: %.1fs%@, %d call%@%@%@]", Date().timeIntervalSince(asked), speed, turn.calls.count,
+                                     turn.calls.count == 1 ? "" : "s", used, turn.wasCutOff ? ", CUT OFF" : ""))
+                        fflush(stdout)
+                        return turn
+                    },
+                    onStep: { step in
+                        print("  \(pad(step.state.rawValue, 8)) \(step.title)\(step.detail.map { " — \($0)" } ?? "")")
+                        fflush(stdout)
+                    })
+                print(String(format: "finished in %.1fs", Date().timeIntervalSince(jobStarted)))
+                if !outcome.summary.isEmpty { print("summary: \(outcome.summary)") }
+                if let problem = outcome.problem {
+                    print("problem: \(problem)")
+                    failed = true
+                }
+            } catch {
+                print("FAILED: \(error.localizedDescription)")
+                failed = true
+            }
+            for change in workspace.changes { print("changed: \(change)") }
+            for operation in workspace.planned { print("planned: \(operation.title)") }
+            await engine.stop()
+            print("engine state after stop: \(engine.state)")
+            try? FileManager.default.removeItem(at: scratch)
+            if failed { return 1 }
 
         default:
             print(usage)

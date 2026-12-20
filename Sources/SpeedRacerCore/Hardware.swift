@@ -110,6 +110,16 @@ public enum ByteFormat {
         return String(format: "%.\(decimals)f GB", gb)
     }
 
+    /// "812 bytes", "34 KB", "2.4 MB", "1.3 GB": an ordinary file's size, in decimal units like Finder.
+    public static func fileSize(_ bytes: Int64) -> String {
+        switch bytes {
+        case ..<1_000: return bytes == 1 ? "1 byte" : "\(bytes) bytes"
+        case ..<1_000_000: return String(format: "%.0f KB", Double(bytes) / 1_000)
+        case ..<1_000_000_000: return String(format: "%.1f MB", Double(bytes) / 1_000_000)
+        default: return String(format: "%.1f GB", Double(bytes) / 1_000_000_000)
+        }
+    }
+
     /// Installed RAM the way macOS states it: a "36 GB" Mac has 36 binary gigabytes.
     /// Only for naming the machine; sizes that are compared use `gigabytes`.
     public static func memory(_ bytes: Int64) -> String {

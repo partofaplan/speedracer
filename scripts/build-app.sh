@@ -45,11 +45,21 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSDownloadsFolderUsageDescription</key><string>SpeedRacer uses this folder only for automations you have given it to.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>SpeedRacer uses this folder only for automations you have given it to.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>SpeedRacer uses this folder only for automations you have given it to.</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
 </plist>
 PLIST
 
-# Ad-hoc signature: enough to run on this Mac. Distributing to others needs a Developer ID.
-codesign --force --sign - "$APP" >/dev/null 2>&1
+# Ad-hoc signature by default: enough to run on this Mac. macOS then treats every build as a new
+# app, so it asks again for folder access and for saved logins. To keep those across rebuilds, sign
+# with a fixed identity from your keychain: SPEEDRACER_SIGN_IDENTITY="Name" scripts/build-app.sh
+# (`security find-identity -v -p codesigning` lists them). Distributing to others needs a Developer ID.
+if [ -n "${SPEEDRACER_SIGN_IDENTITY:-}" ]; then
+  codesign --force --sign "$SPEEDRACER_SIGN_IDENTITY" "$APP"
+else
+  codesign --force --sign - "$APP" >/dev/null 2>&1
+fi
 echo "Built $APP"

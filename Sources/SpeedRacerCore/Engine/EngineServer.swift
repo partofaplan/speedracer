@@ -30,7 +30,16 @@ public final class EngineServer {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var partialLine = ""
 
-    public init() {}
+    /// Names the files this engine records its process id and output in, so two engines can run side by side.
+    public let name: String
+    @ObservationIgnored private var pidFile: URL { Self.pidFile(name) }
+    @ObservationIgnored private var logFile: URL { AppPaths.root.appendingPathComponent("\(name).log") }
+
+    public init(name: String = "engine") {
+        self.name = name
+    }
+
+    private static func pidFile(_ name: String) -> URL { AppPaths.root.appendingPathComponent("\(name).pid") }
 
     public var endpoint: EngineEndpoint? {
         if case .ready = state { return endpointValue }
@@ -103,7 +112,7 @@ public final class EngineServer {
             throw EngineError("Could not start the engine: \(error.localizedDescription)")
         }
         self.process = process
-        try? "\(process.processIdentifier)".write(to: AppPaths.enginePID, atomically: true, encoding: .utf8)
+        try? "\(process.processIdentifier)".write(to: pidFile, atomically: true, encoding: .utf8)
         let endpoint = EngineEndpoint(baseURL: URL(string: "http://127.0.0.1:\(port)")!, apiKey: key)
         endpointValue = endpoint
 
@@ -142,7 +151,7 @@ public final class EngineServer {
             try? await Task.sleep(for: .milliseconds(100))
         }
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        try? FileManager.default.removeItem(at: AppPaths.enginePID)
+        try? FileManager.default.removeItem(at: pidFile)
     }
 
     /// For app shutdown, where there is no time to wait.
@@ -150,14 +159,14 @@ public final class EngineServer {
         generation += 1
         if let process, process.isRunning { process.terminate() }
         process = nil
-        try? FileManager.default.removeItem(at: AppPaths.enginePID)
+        try? FileManager.default.removeItem(at: pidFile)
     }
 
     private func processEnded(status: Int32, generation endedGeneration: Int) {
         guard endedGeneration == generation else { return }
         process = nil
         endpointValue = nil
-        try? FileManager.default.removeItem(at: AppPaths.enginePID)
+        try? FileManager.default.removeItem(at: pidFile)
         if !partialLine.isEmpty {
             log.append(partialLine)
             partialLine = ""
@@ -222,7 +231,7 @@ public final class EngineServer {
 
     /// Keeps the latest engine output on disk, so a failure can be looked into after the fact.
     private func saveLog() {
-        try? log.joined(separator: "\n").write(to: AppPaths.engineLog, atomically: true, encoding: .utf8)
+        try? log.joined(separator: "\n").write(to: logFile, atomically: true, encoding: .utf8)
     }
 
     private static func isHealthy(_ endpoint: EngineEndpoint) async -> Bool {
@@ -257,9 +266,10 @@ public final class EngineServer {
     /// Ends an engine left running by a previous session that crashed.
     ///
     /// Only a process whose id this app recorded, and which is still a `llama-server`, is touched.
-    public static func reapOrphan() {
-        defer { try? FileManager.default.removeItem(at: AppPaths.enginePID) }
-        guard let text = try? String(contentsOf: AppPaths.enginePID, encoding: .utf8),
+    public static func reapOrphan(name: String = "engine") {
+        let pidFile = pidFile(name)
+        defer { try? FileManager.default.removeItem(at: pidFile) }
+        guard let text = try? String(contentsOf: pidFile, encoding: .utf8),
               let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 else { return }
         var buffer = [CChar](repeating: 0, count: 4096)
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return }

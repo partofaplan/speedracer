@@ -40,6 +40,50 @@ struct SnapshotTests {
         window.orderOut(nil)
     }
 
+    /// Fills a scratch data folder with a few automations and runs, so their views have something to show.
+    /// Does nothing to a real data folder, or to one that already has automations.
+    private func seedAutomations() async throws {
+        let center = AppState.shared.automations
+        guard ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil, center.automations.isEmpty else { return }
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("SpeedRacer Snapshot/Downloads").resolvingSymlinksInPath()
+        try? FileManager.default.removeItem(at: work)
+        try FileManager.default.createDirectory(at: work.appendingPathComponent("Invoices"), withIntermediateDirectories: true)
+        for name in ["acme-invoice-0042.pdf", "holiday.jpg", "notes.txt"] {
+            try Data("sample".utf8).write(to: work.appendingPathComponent(name))
+        }
+        func run(_ automation: Automation, _ calls: [(String, String)], summary: String) async throws {
+            var remaining = calls
+            center.scriptedModel = { _, _ in
+                guard !remaining.isEmpty else { return ChatClient.ToolTurn(content: summary) }
+                let next = remaining.removeFirst()
+                return ChatClient.ToolTurn(content: "", calls: [ChatClient.ToolCall(id: UUID().uuidString, name: next.0, arguments: next.1)])
+            }
+            center.runNow(automation.id)
+            for _ in 0..<300 where center.isBusy(automation.id) { try await Task.sleep(for: .milliseconds(10)) }
+        }
+
+        var sorter = AutomationExample.sortNewFiles.make(folder: work)
+        sorter.credentialIDs = center.logins.prefix(1).map(\.id)
+        sorter.websites = ["api.example.org"]
+        center.save(sorter)
+        try await run(sorter, [("list_folder", #"{"path": "."}"#), ("create_folder", #"{"path": "Pictures"}"#),
+                               ("move_file", #"{"from": "holiday.jpg", "to": "Pictures/holiday.jpg"}"#)], summary: "Moved holiday.jpg into a new Pictures folder.")
+        try await run(sorter, [("read_file", #"{"path": "acme-invoice-0042.pdf"}"#),
+                               ("move_file", #"{"from": "acme-invoice-0042.pdf", "to": "Invoices/acme-invoice-0042.pdf"}"#),
+                               ("read_file", #"{"path": "/etc/passwd"}"#)], summary: "Filed the invoice under Invoices.")
+
+        var log = AutomationExample.logNewFiles.make(folder: work)
+        log.asksBeforeChanging = false
+        center.save(log)
+        try await run(log, [("append_to_file", #"{"path": "Log.txt", "text": "notes.txt, a short text note"}"#)], summary: "Added notes.txt to the log.")
+        center.scriptedModel = { _, _ in throw EngineError("The model could not be loaded: not enough memory.") }
+        center.runNow(log.id)
+        for _ in 0..<300 where center.isBusy(log.id) { try await Task.sleep(for: .milliseconds(10)) }
+
+        center.save(AutomationExample.dailyTidy.make(folder: work))
+        center.scriptedModel = nil
+    }
+
     @Test func renderWindows() async throws {
         _ = NSApplication.shared
         let state = AppState.shared
@@ -72,6 +116,22 @@ struct SnapshotTests {
             model.parameterCount = 35e9
             try await render(ModelDetailView(model: model, config: hub), width: 760, height: 900, name: "9-helper-files-hidden", wait: 8)
         }
+        try await seedAutomations()
+        try await render(AutomationsView(), width: 1040, height: 680, name: "10-automations")
+        try await render(AutomationsView(), width: 1040, height: 680, name: "10-automations-dark", appearance: .darkAqua)
+        if let first = state.automations.automations.first {
+            try await render(AutomationDetail(automation: first, initialTab: .setup), width: 780, height: 1500, name: "11-automation-setup")
+            try await render(AutomationDetail(automation: first, initialTab: .setup), width: 780, height: 1500, name: "11-automation-setup-dark", appearance: .darkAqua)
+        }
+        for (index, automation) in state.automations.automations.dropFirst().enumerated() {
+            try await render(AutomationDetail(automation: automation, initialTab: .runs), width: 780, height: 560, name: "12-automation-runs-\(index + 1)")
+        }
+        try await render(AutomationDetail(automation: Automation(name: "New Automation")), width: 780, height: 1300, name: "13-new-automation")
+        try await render(LoginSettings(), width: 560, height: 440, name: "14-logins")
+        try await render(LoginEditor(draft: LoginDraft()), width: 500, height: 470, name: "15-add-login")
+        var formDraft = LoginDraft()
+        formDraft.kind = .form
+        try await render(LoginEditor(draft: formDraft), width: 500, height: 560, name: "15-add-login-form")
         try await render(SettingsView(), width: 560, height: 440, name: "7-settings")
         let blank = RepositoryConfig(name: "", kind: .huggingFace, location: "https://")
         try await render(RepositoryEditor(original: blank) { _ in }, width: 480, height: 300, name: "8-add-repository")

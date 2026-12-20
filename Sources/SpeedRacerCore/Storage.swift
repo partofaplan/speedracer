@@ -66,6 +66,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var customEnginePath: String = ""
     public var selectedModelPath: String?
     public var repositories: [RepositoryConfig] = RepositoryConfig.defaults
+    /// Minutes an automation's model stays loaded after its last file. 0 keeps it loaded.
+    public var automationIdleMinutes: Int = 5
 
     public init() {}
 
@@ -78,7 +80,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         customEnginePath = try container.decodeIfPresent(String.self, forKey: .customEnginePath) ?? ""
         selectedModelPath = try container.decodeIfPresent(String.self, forKey: .selectedModelPath)
         repositories = try container.decodeIfPresent([RepositoryConfig].self, forKey: .repositories) ?? fallback.repositories
+        automationIdleMinutes = try container.decodeIfPresent(Int.self, forKey: .automationIdleMinutes) ?? fallback.automationIdleMinutes
     }
+
+    public static let idleChoices = [1, 5, 15, 60, 0]
 
     public static let contextChoices = [2048, 4096, 8192, 16384, 32768, 65536]
 }
