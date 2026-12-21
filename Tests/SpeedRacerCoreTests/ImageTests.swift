@@ -600,6 +600,15 @@ private enum Bare {
                        "vector_in.in_layer.weight", "time_in.in_layer.weight", "final_layer.linear.weight"]
     static let klein = ["double_blocks.0.img_attn.qkv.weight", "single_blocks.0.linear1.weight", "img_in.weight", "txt_in.weight",
                         "time_in.in_layer.weight", "double_stream_modulation_img.lin.weight", "final_layer.linear.weight"]
+    /// As in leejet/flux-3-image-klein-GGUF.
+    static let flux3 = ["content_mode_blocks.0.attn.qkv.weight", "txt_mode_blocks.0.attn.qkv.weight", "single_blocks.0.linear1.weight",
+                        "emb_in.weight", "ref_time_in.in_layer.weight", "time_in.in_layer.weight", "txt_in.weight", "final_layer.linear.weight"]
+    /// As in unsloth/Qwen-Image-Edit-2511-GGUF.
+    static let qwen = ["transformer_blocks.0.attn.to_q.weight", "img_in.weight", "txt_in.weight", "txt_norm.weight",
+                       "time_text_embed.timestep_embedder.linear_1.weight", "proj_out.weight", "__index_timestep_zero__"]
+    /// As in vantagewithai/LongCat-Image-Edit-Turbo-GGUF: FLUX.1's layers without the two that take its second prompt reader and guidance.
+    static let longCat = ["double_blocks.0.img_attn.qkv.weight", "single_blocks.0.linear1.weight", "img_in.weight", "txt_in.weight",
+                          "time_in.in_layer.weight", "norm_out.linear.weight", "final_layer.linear.weight"]
 }
 
 @Suite struct ImagePartsTests {
@@ -639,9 +648,12 @@ private enum Bare {
         let lumina = try #require(CheckpointContents.parse(gguf(Bare.zImage, shapes: ["cap_embedder.1.weight": [2304, 2304]])))
         #expect(lumina.family == nil)
         #expect(!lumina.isRunnable)
-        // FLUX.1's fill-in model takes a wider picture in, and the larger FLUX.2 models read prompts with larger models.
+        // FLUX.1's fill-in model takes a wider picture in, and the full FLUX.2 reads prompts with a larger model.
         #expect(CheckpointContents.parse(gguf(Bare.flux, shapes: ["txt_in.weight": [4096, 3072], "img_in.weight": [384, 3072]]))?.family == nil)
-        #expect(CheckpointContents.parse(gguf(Bare.klein, shapes: ["txt_in.weight": [12288, 4096], "img_in.weight": [128, 4096]]))?.family == nil)
+        #expect(CheckpointContents.parse(gguf(Bare.klein, shapes: ["txt_in.weight": [15360, 6144], "img_in.weight": [128, 6144]]))?.family == nil)
+        // Qwen Image's layers at another width, and FLUX.3's with another prompt reader.
+        #expect(CheckpointContents.parse(gguf(Bare.qwen, shapes: ["txt_in.weight": [4096, 3072], "img_in.weight": [64, 3072]]))?.family == nil)
+        #expect(CheckpointContents.parse(gguf(Bare.flux3, shapes: ["txt_in.weight": [7680, 3072]]))?.family == nil)
         // Without the widths there is nothing to go on.
         #expect(CheckpointContents.classify(tensorNames: Bare.zImage).family == nil)
         #expect(CheckpointContents.classify(tensorNames: Bare.flux).family == nil)
@@ -677,10 +689,70 @@ private enum Bare {
         flux.isFewStep = false
         // The layers say this is the full model, whatever the file is called.
         #expect(ImageModelSpec(contents: flux, name: "schnell-renamed.gguf", bytes: 4)?.isFewStep == false)
-        // The editing model has the full model's layers and cannot draw from a prompt alone.
-        #expect(ImageModelSpec(contents: flux, name: "flux1-kontext-dev-Q4_0.gguf", bytes: 4) == nil)
-        #expect(!HuggingFaceRepository.mayBeWholeImageModel("flux1-kontext-dev-Q4_0.gguf"))
+        // The editing model has the full model's layers, so only its name says what it is.
+        let kontext = ImageModelSpec(contents: flux, name: "flux1-kontext-dev-Q4_0.gguf", bytes: 4)
+        #expect(kontext?.family == .flux1Kontext)
+        #expect(kontext?.isFewStep == false)
+        #expect(HuggingFaceRepository.mayBeWholeImageModel("flux1-kontext-dev-Q4_0.gguf"))
         #expect(HuggingFaceRepository.mayBeWholeImageModel("split_files/diffusion_models/z_image_turbo_bf16.safetensors"))
+    }
+
+    @Test func recognizesTheModelsMadeForEditing() throws {
+        let nine = try #require(CheckpointContents.parse(gguf(Bare.klein, shapes: ["txt_in.weight": [12288, 4096], "img_in.weight": [128, 4096]])))
+        #expect(nine.family == .flux2Klein9B)
+        #expect(ImageModelSpec(contents: nine, name: "flux-2-klein-9b-Q8_0.gguf", bytes: 4)?.isFewStep == true)
+        #expect(ImageModelSpec(contents: nine, name: "flux-2-klein-base-9b-Q8_0.gguf", bytes: 4)?.isFewStep == false)
+
+        let three = try #require(CheckpointContents.parse(gguf(Bare.flux3, shapes: ["txt_in.weight": [20480, 3072]])))
+        #expect(three.family == .flux3Klein)
+        #expect(three.isRunnable)
+        #expect(ImageModelSpec(contents: three, name: "flux3-image-klein-Q8_0.gguf", bytes: 4)?.isFewStep == true)
+        #expect(ImageModelSpec(contents: three, name: "flux-3-image-klein-base-Q8_0.gguf", bytes: 4)?.isFewStep == false)
+
+        let shapes: [String: [UInt64]] = ["txt_in.weight": [3584, 3072], "img_in.weight": [64, 3072]]
+        let qwen = try #require(CheckpointContents.parse(gguf(Bare.qwen, type: 12, shapes: shapes)))
+        #expect(qwen.family == .qwenImageEdit)
+        let edit = try #require(ImageModelSpec(contents: qwen, name: "qwen-image-edit-2511-Q4_K_M.gguf", bytes: 4))
+        #expect(edit.family == .qwenImageEdit)
+        #expect(!edit.isFewStep)
+        #expect(edit.precision == "Q4_K_M")
+        // A repackaging with a speed-up folded in is the same family under another name, and takes few steps.
+        let rapid = try #require(ImageModelSpec(contents: qwen, name: "Qwen-Rapid-v23_Q4_K.gguf", bytes: 4))
+        #expect(rapid.family == .qwenImageEdit)
+        #expect(rapid.isFewStep)
+        #expect(ImageRecipe.suggested(for: rapid, name: "Qwen-Rapid-v23_Q4_K.gguf").steps == 4)
+        // The model that draws from a prompt and the earlier editing releases have the same layers without the
+        // marker. They are started differently and were not tried.
+        let unmarked = try #require(CheckpointContents.parse(gguf(Bare.qwen.filter { $0 != "__index_timestep_zero__" }, type: 12, shapes: shapes)))
+        #expect(unmarked.family == nil)
+        #expect(ImageModelSpec(contents: unmarked, name: "Qwen-Image-Edit-2509-Q4_K_M.gguf", bytes: 4) == nil)
+
+        // LongCat's editing model drew noise with the image engine when it was tried, so it is not offered.
+        let cat = try #require(CheckpointContents.parse(gguf(Bare.longCat, shapes: shapes)))
+        #expect(cat.family == nil)
+        #expect(ImageModelSpec(contents: cat, name: "LongCat-Image-Edit-Turbo-Q8_0.gguf", bytes: 4) == nil)
+        // The same layers under the prefix some repositories keep.
+        let prefixed = Bare.qwen.map { "model.diffusion_model." + $0 }
+        let prefixedShapes = ["model.diffusion_model.txt_in.weight": [3072, 3584], "model.diffusion_model.img_in.weight": [3072, 64]]
+        #expect(CheckpointContents.parse(safetensors(prefixed, shapes: prefixedShapes))?.family == .qwenImageEdit)
+    }
+
+    @Test func anEditingModelIsStartedWithThePartsItLooksAtPicturesWith() {
+        let qwen = ImageModelFiles(model: URL(fileURLWithPath: "/models/qwen-image-edit-2511-Q4_K_M.gguf"), family: .qwenImageEdit).arguments
+        #expect(qwen.starts(with: ["--diffusion-model", "/models/qwen-image-edit-2511-Q4_K_M.gguf"]))
+        for flag in ["--llm", "--llm_vision", "--vae"] { #expect(qwen.contains(flag)) }
+        #expect(qwen.suffix(4) == ["--model-args", "qwen_image_zero_cond_t=true", "--backend", "vae=cpu"])
+        let vision = try? #require(qwen.firstIndex(of: "--llm_vision"))
+        #expect(vision.map { qwen[$0 + 1].hasSuffix("Qwen2.5-VL-7B-Instruct.mmproj-Q8_0.gguf") } == true)
+        // The FLUX editing models take the picture in through the decoder alone, and share parts with the models they grew from.
+        #expect(ImageFamily.flux1Kontext.companions == ImageFamily.flux1.companions)
+        #expect(ImageFamily.flux2Klein9B.companions.contains(.flux2Decoder) && ImageFamily.flux3Klein.companions.contains(.flux2Decoder))
+        for family in [ImageFamily.flux2Klein9B, .flux3Klein, .flux1Kontext] {
+            #expect(!ImageModelFiles(model: URL(fileURLWithPath: "/m.gguf"), family: family).arguments.contains("--model-args"))
+        }
+        for family in ImageFamily.allCases {
+            #expect(Set(family.companions.map(\.role)).count == family.companions.count)
+        }
     }
 
     @Test func eachFamilyGetsTheSettingsItWasMadeFor() {
@@ -692,6 +764,15 @@ private enum Bare {
         #expect(recipe(.flux1, fewStep: false) == ImageRecipe(steps: 20, guidance: 3.5, sampler: "euler", guidanceKind: .builtIn))
         #expect(recipe(.flux2Klein4B, fewStep: true) == ImageRecipe(steps: 4, guidance: 1, sampler: "euler", guidanceKind: .fixed))
         #expect(recipe(.flux2Klein4B, fewStep: false) == ImageRecipe(steps: 20, guidance: 4, sampler: "euler"))
+        #expect(recipe(.flux2Klein9B, fewStep: true) == recipe(.flux2Klein4B, fewStep: true))
+        #expect(recipe(.flux3Klein, fewStep: true) == ImageRecipe(steps: 16, guidance: 1, sampler: "euler", guidanceKind: .fixed))
+        #expect(recipe(.flux3Klein, fewStep: false) == ImageRecipe(steps: 20, guidance: 3.5, sampler: "euler"))
+        #expect(recipe(.flux1Kontext, fewStep: false) == ImageRecipe(steps: 20, guidance: 2.5, sampler: "euler", guidanceKind: .builtIn))
+        #expect(recipe(.qwenImageEdit, fewStep: false) == ImageRecipe(steps: 20, guidance: 2.5, sampler: "euler", flowShift: 3))
+        #expect(recipe(.qwenImageEdit, fewStep: true) == ImageRecipe(steps: 4, guidance: 1, sampler: "euler", flowShift: 3, guidanceKind: .fixed))
+        // A file with a speed-up folded in says how many steps it was made for.
+        let eight = ImageRecipe.suggested(for: ImageModelSpec(bytes: 4, family: .qwenImageEdit, isFewStep: true), name: "qwen_image_edit_2511_lightning_8steps.gguf")
+        #expect(eight.steps == 8)
         #expect(recipe(.sdxl, fewStep: false).guidanceKind == .prompt)
         for family in [ImageFamily.zImage, .flux1, .flux2Klein4B] {
             #expect(family.nativeEdge == 1024)
@@ -742,9 +823,15 @@ private enum Bare {
         #expect((6.6e9...7.5e9).contains(Double(zImage.memoryBytes)))
         let klein = estimator.estimate(ImageModelSpec(bytes: 2_460_378_560, family: .flux2Klein4B, isFewStep: true))
         #expect((5.3e9...6.2e9).contains(Double(klein.memoryBytes)))
-        // FLUX.1 schnell, a 6.88 GB file with 4.0 GB of parts, peaked at 13.0 GB.
+        // FLUX.1 schnell, a 6.88 GB file with 4.0 GB of parts, peaked at 13.0 GiB as macOS counts it, which is 14.0 GB.
         let schnell = estimator.estimate(ImageModelSpec(bytes: 6_884_606_880, family: .flux1, isFewStep: true))
-        #expect((13.0e9...13.8e9).contains(Double(schnell.memoryBytes)))
+        #expect((14.0e9...14.6e9).contains(Double(schnell.memoryBytes)))
+        // FLUX.1 Kontext dev, a 12.71 GB file with the same parts, peaked at 19.6 GB, and Qwen Image Edit
+        // (12.84 GB with 5.8 GB of parts) at 20.1 GB with a 0.85 GB add-on, so 19.2 GB without one.
+        let kontext = estimator.estimate(ImageModelSpec(bytes: 12_710_000_000, family: .flux1Kontext, isFewStep: false))
+        #expect((19.6e9...20.3e9).contains(Double(kontext.memoryBytes)))
+        let qwen = estimator.estimate(ImageModelSpec(bytes: 12_840_000_000, family: .qwenImageEdit, isFewStep: false))
+        #expect((19.2e9...19.9e9).contains(Double(qwen.memoryBytes)))
         // The parts alone can decide whether a model fits a small Mac.
         let small = ImageEstimator(hardware: HardwareProfile(
             chipName: "Apple M2", isAppleSilicon: true, totalMemoryBytes: 8 << 30,
@@ -764,8 +851,9 @@ private enum Bare {
                 ids.insert(part.id)
             }
         }
-        // Z-Image and FLUX.2 klein read prompts with the same file; Z-Image and FLUX.1 share a decoder.
-        #expect(ids.count == 5)
+        // Z-Image and FLUX.2 klein read prompts with the same file; Z-Image and FLUX.1 share a decoder. The
+        // editing families add three prompt readers, a picture reader and a decoder between them.
+        #expect(ids.count == 10)
         #expect(Set(ImageFamily.zImage.companions).intersection(ImageFamily.flux2Klein4B.companions) == [.qwen3])
         #expect(Set(ImageFamily.zImage.companions).intersection(ImageFamily.flux1.companions) == [.fluxDecoder])
     }
@@ -776,7 +864,21 @@ private enum Bare {
         #expect(HuggingFaceRepository.family(fromBaseModels: ["gguf", "base_model:Tongyi-MAI/Z-Image"]) == nil)
         #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.1-schnell"]) == "FLUX.1")
         #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.2-klein-4B"]) == "FLUX.2 klein")
-        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.2-klein-9B"]) == nil)
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.2-klein-9B"]) == "FLUX.2 klein 9B")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:quantized:black-forest-labs/flux-3-image-klein"]) == "FLUX.3 Klein")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:quantized:black-forest-labs/FLUX.1-Kontext-dev"]) == "FLUX.1 Kontext")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:quantized:Qwen/Qwen-Image-Edit-2511"]) == "Qwen Image Edit")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:Qwen/Qwen-Image"]) == nil)
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:finetune:black-forest-labs/flux-3-image-klein-pup"]) == nil)
+    }
+
+    @Test func theNewestReleaseOfARepositoryIsLookedAtFirst() {
+        let paths = ["v5/a.gguf", "v11/a.gguf", "v11.1/a.gguf", "v23/b.gguf", "v23/a.gguf", "top.gguf", "notes/extra.gguf", "v9/deep/a.gguf"]
+        let ordered = paths.sorted(by: HuggingFaceRepository.isInspectedFirst)
+        // The top of the repository, then releases from the newest, then other folders by name, then deeper ones.
+        #expect(ordered == ["top.gguf", "v23/a.gguf", "v23/b.gguf", "v11.1/a.gguf", "v11/a.gguf", "v5/a.gguf", "notes/extra.gguf", "v9/deep/a.gguf"])
+        // Folders that are not releases keep the order of their names.
+        #expect(["b/x.gguf", "a/x.gguf", "split_files/x.gguf"].sorted(by: HuggingFaceRepository.isInspectedFirst) == ["a/x.gguf", "b/x.gguf", "split_files/x.gguf"])
         #expect(HuggingFaceRepository.family(fromBaseModels: ["gguf", "license:apache-2.0"]) == nil)
     }
 }

@@ -34,9 +34,10 @@ usage: srcheck <command>
       --steps <n>  --guidance <n>  --seed <n>  --negative <text>
       --no-previews                do not ask for a look at the picture while it is drawn
       --addon <path>[=strength]    apply an add-on from the add-ons folder (repeatable); see addon-list
-      --from <picture.png>         start from a picture: keep its person and scene (FLUX.2 klein), or draw over it
+      --from <picture.png>         start from a picture: keep its person and scene (a model made for editing), or draw over it
       --redraw <0.2-0.9>           with --from, draw over the picture, changing it this much (the only way for most models)
-  addon-search <family> [query]    add-ons on Hugging Face for a family: sd1, sd2, sdxl, zImage, flux1 or flux2Klein4B
+  addon-search <family> [query]    add-ons on Hugging Face for a family: sd1, sd2, sdxl, zImage, flux1, flux2Klein4B,
+                                   flux2Klein9B, flux3Klein, flux1Kontext or qwenImageEdit
   addon-detail <family> <model id> the files of a repository that are add-ons for that family
   addon-inspect <file>             which family an add-on file on this Mac was made for
   addon-list                       the add-ons in the app's folder
@@ -278,7 +279,11 @@ func run() async -> Int32 {
                 let asked = ImageBasis(pictureID: UUID(), use: value("--redraw") == nil ? .keep : .redraw,
                                        change: value("--redraw").flatMap(Double.init) ?? ImageBasis.usualChange)
                 let basis = asked.resolved(for: spec.family)
-                if basis.use != asked.use { print("note: \(spec.family.label) models cannot keep a picture's person and scene, so this one is drawn over.") }
+                if basis.use != asked.use {
+                    print(basis.use == .redraw
+                        ? "note: \(spec.family.label) models cannot keep a picture's person and scene, so this one is drawn over."
+                        : "note: \(spec.family.label) models only keep a picture's person and scene; they do not draw over one.")
+                }
                 if basis.use == .redraw {
                     // A picture drawn over another keeps its proportions, unless a shape was asked for.
                     let kept = value("--shape") == nil ? ImageShape.nearest(toWidth: fromSize.width, height: fromSize.height).size(for: spec) : size
@@ -289,6 +294,8 @@ func run() async -> Int32 {
                     basisPNG = data
                 }
                 request.basis = basis
+            } else if spec.family.needsStartingPicture {
+                throw EngineError("\(spec.family.label) models only change pictures. Give one to start from with --from.")
             }
             let missing = spec.family.companions.filter { !$0.isOnDisk }
             guard missing.isEmpty else {

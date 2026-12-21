@@ -17,7 +17,25 @@ extension ImageFamily {
         case .zImage: return ["Tongyi-MAI/Z-Image-Turbo"]
         case .flux1: return ["black-forest-labs/FLUX.1-dev", "black-forest-labs/FLUX.1-schnell"]
         case .flux2Klein4B: return ["black-forest-labs/FLUX.2-klein-4B", "black-forest-labs/FLUX.2-klein-base-4B"]
+        case .flux2Klein9B: return ["black-forest-labs/FLUX.2-klein-9B", "black-forest-labs/FLUX.2-klein-base-9B"]
+        case .flux3Klein: return ["black-forest-labs/flux-3-image-klein", "black-forest-labs/flux-3-image-klein-base"]
+        case .flux1Kontext: return ["black-forest-labs/FLUX.1-Kontext-dev"]
+        case .qwenImageEdit: return ["Qwen/Qwen-Image-Edit-2511", "Qwen/Qwen-Image-Edit-2509"]
         }
+    }
+
+    /// The family whose layers an add-on for this family has. FLUX.1 Kontext is FLUX.1 trained further,
+    /// so a file for it looks like one for FLUX.1; only its page says otherwise.
+    var addOnLayout: ImageFamily {
+        switch self {
+        case .flux1Kontext: return .flux1
+        default: return self
+        }
+    }
+
+    /// Whether models of this family are offered add-ons made for `other`. FLUX.1 Kontext takes FLUX.1's as well as its own.
+    public func takesAddOns(madeFor other: ImageFamily) -> Bool {
+        other == self || (self == .flux1Kontext && other == .flux1)
     }
 
     /// The family a hub's tags name as an add-on's base, when it is one the app runs.
@@ -48,9 +66,16 @@ public struct AddOnContents: Hashable, Sendable {
     /// Whether the add-on can be offered with a family. An add-on whose file does not say what it
     /// was made for is offered when `stated`, what its page says, matches.
     public func fits(_ wanted: ImageFamily, stated: ImageFamily? = nil) -> Bool {
-        if let family { return family == wanted }
-        if otherFamily != nil { return false }
-        return stated == nil || stated == wanted
+        if let made = madeFor(stated: stated) { return wanted.takesAddOns(madeFor: made) }
+        return otherFamily == nil
+    }
+
+    /// The family the add-on was made for, from its file and what its page says. The page settles it
+    /// between families whose add-ons have the same layers, and when the file says nothing.
+    public func madeFor(stated: ImageFamily?) -> ImageFamily? {
+        guard let family else { return otherFamily == nil ? stated : nil }
+        if let stated, stated.addOnLayout == family { return stated }
+        return family
     }
 
     /// The marks of the tensors an add-on is made of, in the several ways they are named.
@@ -81,11 +106,14 @@ public struct AddOnContents: Hashable, Sendable {
         }
         func has(_ words: String...) -> Bool { words.contains { stated.contains($0) } }
         if has("sdxl", "stable-diffusion-xl") { return AddOnContents(family: .sdxl) }
+        if has("flux3", "flux-3", "flux.3", "flux_3") { return AddOnContents(family: .flux3Klein) }
         if has("klein") {
-            return has("4b") ? AddOnContents(family: .flux2Klein4B) : AddOnContents(otherFamily: "a larger FLUX.2 klein model")
+            if has("4b") { return AddOnContents(family: .flux2Klein4B) }
+            return has("9b") ? AddOnContents(family: .flux2Klein9B) : AddOnContents(otherFamily: "another FLUX.2 klein model")
         }
         if has("flux2", "flux-2", "flux.2", "flux_2") { return AddOnContents(otherFamily: "FLUX.2") }
         if has("flux") { return AddOnContents(family: .flux1) }
+        if has("qwen") { return AddOnContents(family: .qwenImageEdit) }
         if has("zimage", "z-image", "z_image") { return AddOnContents(family: .zImage) }
         if has("sd3", "sd_v3", "stable-diffusion-3") { return AddOnContents(otherFamily: "Stable Diffusion 3") }
         if has("sd_v2", "stable-diffusion-v2") { return AddOnContents(family: .sd2) }
@@ -160,8 +188,12 @@ public struct AddOnContents: Hashable, Sendable {
                 return AddOnContents()
             }
             if twinBlocks || singleBlocks {
-                // FLUX.1 and FLUX.2 klein 4B are equally wide inside. The larger FLUX.2 models are wider.
-                if !attentionWidths.isEmpty, !attentionWidths.contains(3072) { return AddOnContents(otherFamily: "another FLUX model") }
+                // FLUX.1 and FLUX.2 klein 4B are equally wide inside. FLUX.2 klein 9B is wider, and the full FLUX.2 wider still.
+                if !attentionWidths.isEmpty, !attentionWidths.contains(3072) {
+                    return attentionWidths.contains(4096) ? AddOnContents(family: .flux2Klein9B) : AddOnContents(otherFamily: "another FLUX model")
+                }
+                // LongCat Image is laid out like FLUX.1, and reads prompts with a model of another width.
+                if promptWidths.contains(3584) { return AddOnContents(otherFamily: "LongCat Image") }
                 // The two differ in how many blocks they have, how wide the prompt comes in, and one layer of each single block.
                 let twins = max(highestTwin, highestJoint)
                 if twins >= 5 || highestSingle >= 20 || classicReader { return AddOnContents(family: .flux1) }
@@ -176,6 +208,8 @@ public struct AddOnContents: Hashable, Sendable {
             }
             // Blocks under this name alone belong to several models. None the app runs is this narrow or this wide.
             if jointBlocks, !attentionWidths.isEmpty, !attentionWidths.contains(3072) { return AddOnContents(otherFamily: "another kind of model") }
+            // Qwen Image has sixty such blocks, far more than the others that use the name.
+            if jointBlocks, !twinBlocks, !singleBlocks, highestJoint >= 40 { return AddOnContents(family: .qwenImageEdit) }
             return AddOnContents()
         }
     }
@@ -245,7 +279,8 @@ public struct ImageAddOn: Identifiable, Hashable, Sendable {
 
     /// Whether to offer the add-on with a model of this family.
     public func fits(_ family: ImageFamily) -> Bool {
-        AddOnContents(family: self.family, otherFamily: otherFamily).fits(family)
+        if let made = self.family { return family.takesAddOns(madeFor: made) }
+        return otherFamily == nil
     }
 
     /// What the add-on goes with, for showing beside its name.
@@ -308,7 +343,7 @@ public enum ImageAddOnLibrary {
             guard record != nil || contents != nil else { continue }
             result.append(ImageAddOn(path: found.relativePath, url: found.url, name: record?.name ?? found.label,
                                      source: record?.source ?? "Added by hand",
-                                     family: contents?.family ?? record?.family, otherFamily: contents?.otherFamily,
+                                     family: contents?.madeFor(stated: record?.family) ?? record?.family, otherFamily: contents?.otherFamily,
                                      bytes: found.bytes, triggerWords: record?.triggerWords ?? [], page: record?.page))
         }
         return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }

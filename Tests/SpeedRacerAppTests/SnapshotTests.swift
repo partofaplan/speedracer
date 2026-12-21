@@ -194,6 +194,15 @@ struct SnapshotTests {
         }
         try await render(ImageEngineSettings(), width: 560, height: 560, name: "26-settings-images")
 
+        // A model that only changes pictures says what it needs until it is given one.
+        if let editor = center.installed.first(where: { $0.spec.family.needsStartingPicture && $0.isReady }) {
+            let before = state.settings.images.selectedModelPath
+            center.select(editor)
+            try await render(ImagesView(), width: 1120, height: 760, name: "37-editor-needs-a-picture")
+            try await render(ImagesView(), width: 900, height: 600, name: "37-editor-needs-a-picture-small-window")
+            state.settings.images.selectedModelPath = before
+        }
+
         // The next picture starting from an earlier one: with a model that can keep its person and scene, and with one that cannot.
         if let source = center.pictures.first(where: { $0.request.width != $0.request.height }) ?? center.pictures.first {
             let before = state.settings

@@ -242,13 +242,16 @@ SpeedRacer runs two kinds of image model:
 
 - **Models that come as one file**: Stable Diffusion 1.5, Stable Diffusion 2 and SDXL, and the
   models built on them, including the few-step kinds (Turbo, Lightning, LCM).
-- **Models that come in parts**: Z-Image Turbo, FLUX.1 (schnell and dev) and FLUX.2 klein 4B
-  (and its base edition). These are newer and draw much better pictures, lettering included. Each is published
+- **Models that come in parts**: Z-Image Turbo, FLUX.1 (schnell and dev), FLUX.2 klein 4B and 9B
+  (and their base editions), FLUX.3 Klein, and two made for changing a picture: FLUX.1 Kontext and
+  Qwen Image Edit (see *Starting from a picture*).
+  These are newer and draw much better pictures, lettering included. Each is published
   as the network that forms the picture alone; the model that reads the prompt and the one that
   turns the result into pixels are separate files, the same for every model of a family and partly
   shared between families. SpeedRacer downloads those **shared parts** with the first model that
-  needs them (2.8 GB for Z-Image and FLUX.2 klein, which use the same prompt reader; 4.0 GB for
-  FLUX.1), keeps one copy, and deletes a part along with the last model that uses it. The window
+  needs them (2.8 GB for Z-Image and FLUX.2 klein 4B, which use the same prompt reader; 4.0 GB for
+  FLUX.1 and Kontext; 5.4 GB for FLUX.2 klein 9B; 2.8 GB for FLUX.3 Klein; 5.8 GB for Qwen Image
+  Edit), keeps one copy, and deletes a part along with the last model that uses it. The window
   says what a download includes before you start it. The parts are fixed revisions of files that
   need no account, from the sources the image engine's documentation names.
 
@@ -302,9 +305,10 @@ it. A strip above the prompt shows which picture that is, and how it is used:
 
 - **Keep the Person and Scene.** The model is shown the picture and draws a new one with the same
   person and place, changed as the prompt says: "the same man, now sitting on a crate mending a
-  net, evening light". The new picture can be any shape. Only a model made for editing as well as
-  drawing can do this, which among the families the app runs is FLUX.2 klein 4B. With another
-  model chosen, the strip offers to switch to one that can, when one is installed.
+  net, evening light". The new picture can be any shape. Only a model made for editing can do
+  this. Among the families the app runs those are FLUX.2 klein (4B and 9B), FLUX.3 Klein, FLUX.1
+  Kontext and Qwen Image Edit. With another model chosen, the strip offers to switch to one that
+  can, when one is installed.
 - **Draw Over It.** The new picture is drawn on top of the old one, in the same shape, and
   **Change** sets how far it may move from it. The layout and colours carry over; a face does not,
   and drifts further the more change is allowed. Every model can do this, and it is quicker than a
@@ -315,10 +319,41 @@ of pictures that follow one another. A picture's details say when it was made fr
 link to that one while it is still in the gallery, and *Use Its Prompt and Settings* brings the
 starting point back too.
 
-Measured on the M3 Pro with FLUX.2 klein 4B at about 1024 × 1024: a picture that keeps the person
-and scene took 100 seconds where a plain one took 35 to 40, because the model works on both
-pictures at once, and memory peaked at 10.0 GB instead of 9.7. The app times the two kinds apart,
-so the time it promises for one is not thrown off by the other.
+A picture that keeps the person and scene takes two to four times as long as a plain one, because
+the model works on both pictures at once. The app times the two kinds apart, so the time it
+promises for one is not thrown off by the other. Measured on the M3 Pro at 1024 × 1024, from a
+1024 × 1024 picture, with the model already loaded:
+
+| Model (file) | Steps | Changing a picture | A plain picture | Memory at peak |
+| --- | --- | --- | --- | --- |
+| FLUX.2 klein 4B | 4 | 100 s | 35 to 40 s | 10.0 GB |
+| FLUX.2 klein 9B (Q8_0, 10.0 GB + parts) | 4 | 2¼ min | 1 min | 14.2 GB |
+| FLUX.3 Klein (Q8_0, 6.2 GB + parts) | 16 | 6½ min | 2½ min | 9.1 GB |
+| Qwen Image Edit, speed-up folded in (Q4_K, 13.3 GB + parts) | 4 | 4¾ min | does not | about 19 GB |
+| Qwen Image Edit 2511 with the Lightning add-on (Q4_K_M, 12.8 GB + parts) | 4 | 5 min | does not | 20.1 GB |
+| FLUX.1 Kontext dev (Q8_0, 12.7 GB + parts) | 20 | 15 min | 5 min | 19.6 GB |
+
+Loading a model the first time adds 45 to 75 seconds to these. In each picture tried (the same
+person in a new pose, and with a hat added) every one of these models kept the face, clothes and
+room.
+
+The FLUX models also draw from a prompt alone. Qwen Image Edit does not: it only changes pictures,
+so the app asks for a starting point before it will make one, and always keeps the person and
+scene. Some things to know about it:
+
+- The files offered are those of its third release (2511) and of models built on that one, which
+  carry a marker saying how the picture to change is shown to them. The first two releases and
+  the Qwen Image model that draws from a prompt have the same layers without the marker, are
+  started differently, and are not offered.
+- The model as released takes 20 steps and draws each twice, at about 45 seconds a time on the M3
+  Pro: half an hour a picture, which was not sat through. The practical files are the repackagings
+  with the Lightning speed-up folded in (`lightning` or `rapid` in the name), which take 4 steps
+  and are set up that way without your doing anything. The other way is the Lightning add-on from
+  *Add-ons & Helpers* with Steps set to 4 and Guidance to 1. This was
+  tried: a picture took the same time as with a repackaging.
+- Its part that turns the result into pixels is run on the processor, not the graphics chip, where
+  the image engine is slow with it: taking the starting picture in and writing the new one out
+  took 115 seconds that way and 250 the other.
 
 **Add-ons and helpers.** An add-on (a LoRA file) changes how a model draws: a style, a subject, a
 look. Each is made for one family of models and does nothing useful with another, and a hub does
@@ -425,7 +460,8 @@ swift run srcheck image /path/to/sd-server /path/to/model.safetensors "a lightho
     --shape landscape --seed 7 --out lighthouse.png
 # (For a model that comes in parts, `image` says where it expects the shared parts to be.)
 
-# Add-ons: what a hub offers for a family (sd1, sd2, sdxl, zImage, flux1, flux2Klein4B), which files of a
+# Add-ons: what a hub offers for a family (sd1, sd2, sdxl, zImage, flux1, flux2Klein4B, flux2Klein9B,
+# flux3Klein, flux1Kontext, qwenImageEdit), which files of a
 # repository fit it, what a local file was made for, what is installed, and a picture drawn with one.
 swift run srcheck addon-search sdxl "pixel art"
 swift run srcheck addon-detail sdxl nerijs/pixel-art-xl
@@ -434,7 +470,7 @@ swift run srcheck addon-list
 swift run srcheck image /path/to/sd-server /path/to/model.safetensors "a lighthouse at dusk" \
     --addon pixel-art-xl=0.8 --out lighthouse.png
 
-# A picture that starts from another: keeping its person and scene (FLUX.2 klein), or drawn over it by an amount.
+# A picture that starts from another: keeping its person and scene (a model made for editing), or drawn over it by an amount.
 swift run srcheck image /path/to/sd-server /path/to/flux-2-klein-4b.safetensors \
     "the same man, now steering a fishing boat" --from fisherman.png --shape tall --out boat.png
 swift run srcheck image /path/to/sd-server /path/to/model.safetensors "the same pier, as an oil painting" \
@@ -452,6 +488,21 @@ SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.gg
 # part and fetch it again, make a picture, delete everything.
 SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_PARTS=1 scripts/test.sh --filter ImagePartsLive
 
+# An add-on, end to end: find the files a repository has for a model's family, download one, make
+# pictures with it on and off, delete it.
+SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.safetensors \
+    SPEEDRACER_IMAGE_ADDON=owner/repository scripts/test.sh --filter ImageAddOnLive
+
+# Starting from a picture, end to end: keep its person and scene (with a model that can), draw over it,
+# make a run of pictures. A model that comes in parts needs its parts in the scratch folder's Image Models/Parts.
+SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.safetensors \
+    SPEEDRACER_IMAGE_START=1 scripts/test.sh --filter ImageStartingPointLive
+
+# A model made for editing, end to end: seed the gallery with a picture (any PNG), check that a model
+# that only edits waits for a starting point, then change the picture.
+SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/qwen-image-edit.gguf \
+    SPEEDRACER_IMAGE_BASE=/path/to/picture.png scripts/test.sh --filter ImageEditorLive
+
 # One test uses the real macOS keychain (under a service name of its own, removed afterwards):
 SPEEDRACER_KEYCHAIN_TEST=1 scripts/test.sh --filter CredentialVaultTests
 ```
@@ -464,25 +515,17 @@ plugin ships only with Xcode, so views use `@ViewState`, an alias for the same p
 And `scripts/test.sh` exists because SwiftPM does not find the Swift Testing plugin in the Command
 Line Tools unaided.
 
-# An add-on, end to end: find the files a repository has for a model's family, download one, make
-# pictures with it on and off, delete it.
-SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.safetensors \
-    SPEEDRACER_IMAGE_ADDON=owner/repository scripts/test.sh --filter ImageAddOnLive
-
-# Starting from a picture, end to end: keep its person and scene (with a model that can), draw over it,
-# make a run of pictures. A model that comes in parts needs its parts in the scratch folder's Image Models/Parts.
-SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.safetensors \
-    SPEEDRACER_IMAGE_START=1 scripts/test.sh --filter ImageStartingPointLive
-
 ## Limits
 
 - Models must be in GGUF format, the one llama.cpp loads. MLX and safetensors models are not supported.
 - Chat is text only. Image projector files are skipped.
 - A picture can start from one in the gallery, not from a file of your own, and from one picture
   at a time. There is no painting over part of a picture (inpainting) and no upscaling.
-- Keeping a picture's person and scene is offered for FLUX.2 klein 4B only. It was tried with the
-  few-step edition; the base edition is the same family and is offered too, untried. FLUX.1's own
-  editing model (Kontext) is not among the models the app runs. What is kept is what the model
+- Keeping a picture's person and scene was tried with one file of each family that offers it: the
+  few-step editions of FLUX.2 klein 4B and 9B and FLUX.3 Klein, FLUX.1 Kontext dev, and Qwen Image
+  Edit 2511 both as released (with the Lightning add-on) and as a repackaging with the speed-up
+  folded in. The base editions of the FLUX models are offered too, untried. LongCat Image Edit is
+  not offered: it drew noise with the image engine when tried. What is kept is what the model
   manages to keep. The likeness held in the pictures tried, each made from one earlier picture; a
   long run in which each is made from the last was not tried, and such runs usually drift, so
   starting each from the first picture is the safer way to keep a person the same.
@@ -501,17 +544,20 @@ SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.sa
   add-on's page says.
 - The add-on list a page opens with leaves out repositories the hub marks as not for all
   audiences. A search shows whatever matches.
-- Of the image model families that come in parts, the app runs Z-Image, FLUX.1 and FLUX.2 klein
-  4B. Others (Stable Diffusion 3, Qwen Image, FLUX.2 dev and klein 9B, Chroma and more) are left
-  out: the image engine can run them, but the app does not know their parts yet. One prompt reader
+- Of the image model families that come in parts, the app runs Z-Image, FLUX.1 and Kontext,
+  FLUX.2 klein 4B and 9B, FLUX.3 Klein and Qwen Image Edit. Others (Stable Diffusion 3, Qwen Image,
+  FLUX.2 dev, Chroma and more) are left out: the image engine can run them, but the app does not know their parts yet. One prompt reader
   and one pixel decoder is used per family, at a fixed precision; you cannot choose another.
 - The full Z-Image model is not offered, only Z-Image Turbo: with the current image engine build
   the full model drew blank pictures when tried (unsloth's Q4_K_M file; the same publisher's
   Turbo file, packed the same way, draws correctly). Its file has the same
   layers as Turbo's, so the name decides: a Z-Image file is offered when its name says `turbo`.
-  FLUX.2 klein and its base edition are told apart the same way, by `base` in the name.
+  FLUX.2 klein and FLUX.3 Klein and their base editions are told apart the same way, by `base` in
+  the name, and FLUX.1 Kontext from FLUX.1 dev by `kontext`.
 - Files packed for other programs' hardware (names with `nvfp4`, `convrot`, `svdq`, `nunchaku`)
-  and FLUX.1's editing models (Kontext, Fill) are not offered.
+  and FLUX.1's model for painting over part of a picture (Fill) are not offered.
+- A repository that keeps each release in a folder of its own (`v21`, `v22`, `v23`) has the files
+  of its newest releases read, 16 files in all; older ones are not listed.
 - Shared parts are fetched from the same hub as the model. A mirror that lacks those repositories
   cannot supply them.
 - Stable Diffusion 2 came in a 512-pixel and a 768-pixel edition whose files look alike. The app

@@ -472,7 +472,7 @@ private struct ImageComposer: View {
         switch state.images.basis(for: model)?.use {
         case .keep: return "Describe what should be different: “now standing by the window, evening light”"
         case .redraw: return "Describe the picture as it should be now"
-        case nil: return "Describe a picture"
+        case nil: return state.images.lacksStartingPicture(model) ? "Choose a picture to change, then Use as Starting Point" : "Describe a picture"
         }
     }
 
@@ -518,6 +518,11 @@ private struct ImageComposer: View {
         guard let model = state.selectedImageModel else { return "" }
         if !model.isReady {
             return "This model needs parts that are not on this Mac. Get them in Image Models."
+        }
+        if state.images.lacksStartingPicture(model) {
+            return state.images.pictures.isEmpty
+                ? "Needs a picture from another model first"
+                : "Needs a picture: Use as Starting Point"
         }
         let request = state.images.request(prompt: "", for: model)
         var parts = [model.name, "\(request.basis?.stepsDrawn(of: request.steps) ?? request.steps) steps"]
@@ -607,7 +612,11 @@ struct StartingPointStrip: View {
     }
 
     @ViewBuilder private func usePicker(canKeep: Bool) -> some View {
-        if canKeep {
+        if model.spec.family.needsStartingPicture {
+            Text("Keeps the person and scene")
+                .font(.callout.weight(.medium))
+                .fixedSize()
+        } else if canKeep {
             Picker("How it is used", selection: use) {
                 ForEach(ImageBasis.Use.allCases) { Text($0.label).tag($0) }
             }
@@ -646,12 +655,18 @@ struct StartingPointStrip: View {
 
     private func explanation(canKeep: Bool) -> String {
         switch basis.use {
+        case .keep where model.spec.family.needsStartingPicture:
+            // Qwen Image Edit as released draws each of its 20 steps twice: half an hour a picture on an M3 Pro.
+            let slow = state.images.request(prompt: "", for: model).steps > 8
+                ? " At this many steps it is very slow: the Lightning add-on, with Steps at 4 and Guidance at 1, is several times quicker."
+                : ""
+            return "\(model.name) looks at this picture and draws a new one with the same person and place. Say what should be different.\(slow)"
         case .keep:
             return "\(model.name) looks at this picture and draws a new one with the same person and place. Say what should be different. It takes two to three times as long as a picture from a description alone."
         case .redraw where canKeep:
             return "The new picture is drawn over this one, in the same shape. Its layout and colours carry over; the person's face is not held, and changes more the further the slider goes."
         case .redraw:
-            let other = state.images.modelsThatKeep.isEmpty ? " A FLUX.2 klein model can keep both; there is one in Image Models." : ""
+            let other = state.images.modelsThatKeep.isEmpty ? " A model made for editing keeps both: look for FLUX.2 klein, FLUX.3 Klein or Qwen Image Edit in Image Models." : ""
             return "\(model.name) can only draw over a picture: the layout and colours carry over, but the person's face is not held.\(other)"
         }
     }

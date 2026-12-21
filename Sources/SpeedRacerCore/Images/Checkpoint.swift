@@ -5,9 +5,12 @@ import Foundation
 /// The first three come as one file that holds everything. The newer ones are published as the
 /// network that forms the picture alone, and share their other parts with each other: the app
 /// fetches those once and keeps them beside the models. See `ImageCompanion`.
+///
+/// The last row are models made for changing a picture they are shown. See `keepsPersonAndScene`.
 public enum ImageFamily: String, Codable, CaseIterable, Sendable {
     case sd1, sd2, sdxl
     case zImage, flux1, flux2Klein4B
+    case flux2Klein9B, flux3Klein, flux1Kontext, qwenImageEdit
 
     public var label: String {
         switch self {
@@ -17,6 +20,10 @@ public enum ImageFamily: String, Codable, CaseIterable, Sendable {
         case .zImage: return "Z-Image Turbo"
         case .flux1: return "FLUX.1"
         case .flux2Klein4B: return "FLUX.2 klein 4B"
+        case .flux2Klein9B: return "FLUX.2 klein 9B"
+        case .flux3Klein: return "FLUX.3 Klein"
+        case .flux1Kontext: return "FLUX.1 Kontext"
+        case .qwenImageEdit: return "Qwen Image Edit"
         }
     }
 
@@ -24,7 +31,7 @@ public enum ImageFamily: String, Codable, CaseIterable, Sendable {
     public var nativeEdge: Int {
         switch self {
         case .sd1, .sd2: return 512
-        case .sdxl, .zImage, .flux1, .flux2Klein4B: return 1024
+        case .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit: return 1024
         }
     }
 
@@ -36,8 +43,11 @@ public enum ImageFamily: String, Codable, CaseIterable, Sendable {
         switch self {
         case .sd1, .sd2, .sdxl: return []
         case .zImage: return [.qwen3, .fluxDecoder]
-        case .flux1: return [.clipL, .t5, .fluxDecoder]
+        case .flux1, .flux1Kontext: return [.clipL, .t5, .fluxDecoder]
         case .flux2Klein4B: return [.qwen3, .flux2Decoder]
+        case .flux2Klein9B: return [.qwen3Large, .flux2Decoder]
+        case .flux3Klein: return [.qwen3Sighted, .flux2Decoder]
+        case .qwenImageEdit: return [.qwenSighted, .qwenSightedEyes, .qwenDecoder]
         }
     }
 
@@ -50,6 +60,8 @@ public enum ImagePartRole: String, Codable, CaseIterable, Sendable {
     case llm
     /// Two older prompt readers that FLUX.1 uses together.
     case clipL, t5xxl
+    /// The half of a language model that looks at pictures. Some editing models show it the picture they are to change.
+    case llmVision
     /// Turns the finished result into pixels.
     case vae
 
@@ -59,11 +71,18 @@ public enum ImagePartRole: String, Codable, CaseIterable, Sendable {
         case .llm: return "--llm"
         case .clipL: return "--clip_l"
         case .t5xxl: return "--t5xxl"
+        case .llmVision: return "--llm_vision"
         case .vae: return "--vae"
         }
     }
 
-    public var label: String { self == .vae ? "pixel decoder" : "prompt reader" }
+    public var label: String {
+        switch self {
+        case .vae: return "pixel decoder"
+        case .llmVision: return "picture reader"
+        case .llm, .clipL, .t5xxl: return "prompt reader"
+        }
+    }
 }
 
 /// A file that models of a family need beside their own, and where the app gets it.
@@ -112,6 +131,25 @@ public struct ImageCompanion: Identifiable, Hashable, Sendable {
     static let t5 = ImageCompanion(
         role: .t5xxl, repository: "city96/t5-v1_1-xxl-encoder-gguf", revision: "005a6ea51a7d0b84d677b3e633bb52a8c85a83d9",
         path: "t5-v1_1-xxl-encoder-Q5_K_M.gguf", bytes: 3_386_856_640)
+    /// Qwen3 8B, which FLUX.2 klein 9B reads prompts with.
+    static let qwen3Large = ImageCompanion(
+        role: .llm, repository: "unsloth/Qwen3-8B-GGUF", revision: "a6adef130ffb23ddaf1a62fec9dced968c9bc482",
+        path: "Qwen3-8B-Q4_K_M.gguf", bytes: 5_027_784_512)
+    /// Qwen3-VL 4B, which FLUX.3 Klein reads prompts with.
+    static let qwen3Sighted = ImageCompanion(
+        role: .llm, repository: "Qwen/Qwen3-VL-4B-Instruct-GGUF", revision: "1cd86afb9a95c410a6038ab3b40d8b578c892266",
+        path: "Qwen3VL-4B-Instruct-Q4_K_M.gguf", bytes: 2_497_281_664)
+    /// Qwen2.5-VL 7B, which Qwen Image Edit reads prompts with, and the half of it
+    /// that looks at the picture it is to change.
+    static let qwenSighted = ImageCompanion(
+        role: .llm, repository: "mradermacher/Qwen2.5-VL-7B-Instruct-GGUF", revision: "cfa2baa09946b211c107e6e104948987a64dd2c1",
+        path: "Qwen2.5-VL-7B-Instruct.Q4_K_M.gguf", bytes: 4_683_072_512)
+    static let qwenSightedEyes = ImageCompanion(
+        role: .llmVision, repository: "mradermacher/Qwen2.5-VL-7B-Instruct-GGUF", revision: "cfa2baa09946b211c107e6e104948987a64dd2c1",
+        path: "Qwen2.5-VL-7B-Instruct.mmproj-Q8_0.gguf", bytes: 853_119_712)
+    static let qwenDecoder = ImageCompanion(
+        role: .vae, repository: "Comfy-Org/Qwen-Image", revision: "1f12b17be14c89b026c51a91d67c32f84bb047bc",
+        path: "split_files/vae/qwen_image_vae.safetensors", bytes: 253_806_246)
 }
 
 /// The files the image engine is started with for one model.
@@ -128,7 +166,17 @@ public struct ImageModelFiles: Hashable, Sendable {
     /// each part is named for the job it does.
     var arguments: [String] {
         if family.isSingleFile { return ["--model", model.path] }
-        return ["--diffusion-model", model.path] + family.companions.flatMap { [$0.role.flag, $0.localURL.path] }
+        var arguments = ["--diffusion-model", model.path] + family.companions.flatMap { [$0.role.flag, $0.localURL.path] }
+        // The engine's own guide for Qwen Image Edit 2511, the release the app offers: without this
+        // "image editing quality will degrade significantly".
+        //
+        // Its part that turns the result into pixels is the one kind the engine runs slowly on a Mac's
+        // graphics chip. Measured on an M3 Pro at 1024 pixels square: 97 seconds to take the starting
+        // picture in and 150 to write the new one out there, against 46 and 69 on the processor.
+        if family == .qwenImageEdit {
+            arguments += ["--model-args", "qwen_image_zero_cond_t=true", "--backend", "vae=cpu"]
+        }
+        return arguments
     }
 }
 
@@ -245,6 +293,7 @@ public struct CheckpointContents: Equatable, Sendable {
     private struct BareNetwork {
         var doubleBlocks = false, singleBlocks = false, pooledPrompt = false, guidance = false
         var captions = false, refiner = false, hasOtherParts = false
+        var plainBlocks = false, promptNorm = false, modeBlocks = false, editsFromClean = false
         var promptWidths: [Int] = [], pictureWidths: [Int] = [], captionWidths: [Int] = []
 
         /// Takes a tensor's name, less any prefix. Returns whether it belongs to one of these networks.
@@ -255,6 +304,10 @@ public struct CheckpointContents: Equatable, Sendable {
             else if name.hasPrefix("vector_in.") { pooledPrompt = true }
             else if name.hasPrefix("guidance_in.") { guidance = true }
             else if name.hasPrefix("noise_refiner.") { refiner = true }
+            else if name.hasPrefix("transformer_blocks.") { plainBlocks = true }
+            else if name.hasPrefix("txt_norm.") { promptNorm = true }
+            else if name == "__index_timestep_zero__" { editsFromClean = true }
+            else if name.hasPrefix("content_mode_blocks.") || name.hasPrefix("txt_mode_blocks.") { modeBlocks = true }
             else if name == "txt_in.weight" { promptWidths = shape ?? [] }
             else if name == "img_in.weight" { pictureWidths = shape ?? [] }
             else if name.hasPrefix("cap_embedder.") {
@@ -272,10 +325,20 @@ public struct CheckpointContents: Equatable, Sendable {
                 // FLUX.1 reads prompts with T5 (4096 wide) and CLIP. Its full version takes the guidance as an input;
                 // the few-step one has no such layer. The editing versions take in a wider picture.
                 if pooledPrompt, promptWidths.contains(4096), pictureWidths.contains(64) { return (.flux1, !guidance) }
-                // FLUX.2 klein 4B reads prompts with Qwen3 4B, three layers of it side by side.
+                // FLUX.2 klein 4B reads prompts with Qwen3 4B, three layers of it side by side; the 9B model with Qwen3 8B.
                 if !pooledPrompt, promptWidths.contains(7680), pictureWidths.contains(128) { return (.flux2Klein4B, nil) }
+                if !pooledPrompt, promptWidths.contains(12288), pictureWidths.contains(128) { return (.flux2Klein9B, nil) }
+                // LongCat Image is laid out like FLUX.1 too, with prompts 3584 wide. It is not offered: its editing
+                // model drew noise with the image engine when it was tried, with and without the schedule shift.
                 return nil
             }
+            // FLUX.3 Klein, which reads prompts with Qwen3-VL 4B, eight layers of it side by side.
+            if modeBlocks, singleBlocks, promptWidths.contains(20480) { return (.flux3Klein, nil) }
+            // Qwen Image, which reads prompts with Qwen2.5-VL 7B too. The model that draws from a prompt and the three
+            // editing releases hold the same layers. Files of the third release (2511), and of models built on it,
+            // carry an empty marker that says how the picture to change is to be shown to them. That release is the
+            // one that was tried, so the marker is what is looked for.
+            if plainBlocks, promptNorm, editsFromClean, promptWidths.contains(3584), pictureWidths.contains(64) { return (.qwenImageEdit, nil) }
             // Z-Image, which also reads prompts with Qwen3 4B. Lumina 2 has the same layers at another width.
             if captions, refiner, captionWidths.contains(2560) { return (.zImage, nil) }
             return nil

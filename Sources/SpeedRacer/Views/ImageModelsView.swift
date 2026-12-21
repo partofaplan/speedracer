@@ -78,9 +78,9 @@ private struct ImageHardwareSummary: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(state.hardware.summary)
                     .font(.headline)
-                Text("About \(ByteFormat.gigabytes(state.hardware.modelBudgetBytes, decimals: 0)) is available to a model. SpeedRacer runs Stable Diffusion 1.5, 2 and SDXL models, which come as one file, and Z-Image Turbo, FLUX.1 and FLUX.2 klein 4B, whose shared parts it fetches for you.")
+                Text("About \(ByteFormat.gigabytes(state.hardware.modelBudgetBytes, decimals: 0)) is available to a model. SpeedRacer runs Stable Diffusion 1.5, 2 and SDXL models, which come as one file, and Z-Image Turbo, FLUX.1, FLUX.2 klein and FLUX.3 Klein, whose shared parts it fetches for you. To change a picture and keep the person in it, look for FLUX.2 klein, FLUX.3 Klein, FLUX.1 Kontext or Qwen Image Edit.")
                     .foregroundStyle(.secondary)
-                    .lineLimit(3)
+                    .lineLimit(4)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -303,11 +303,11 @@ enum ImageModelText {
     static func roles(of parts: [ImageCompanion]) -> String {
         var names: [String] = []
         for part in parts {
-            let readers = parts.filter { $0.role != .vae }.count
-            let name = part.role == .vae ? "a pixel decoder" : (readers > 1 ? "\(Self.count(readers)) prompt readers" : "a prompt reader")
+            let alike = parts.filter { $0.role.label == part.role.label }.count
+            let name = alike > 1 ? "\(Self.count(alike)) \(part.role.label)s" : "a \(part.role.label)"
             if !names.contains(name) { names.append(name) }
         }
-        return names.joined(separator: " and ")
+        return ListFormatter.localizedString(byJoining: names)
     }
 
     private static func count(_ number: Int) -> String {

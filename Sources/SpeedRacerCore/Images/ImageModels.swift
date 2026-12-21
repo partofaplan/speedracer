@@ -32,10 +32,10 @@ public struct ImageModelSpec: Codable, Hashable, Sendable {
 
     /// Builds a spec from what a file holds and what it is called. `nil` when the app cannot make pictures with the file.
     public init?(contents: CheckpointContents, name: String, bytes: Int64) {
-        guard contents.isRunnable, let family = contents.family else { return nil }
+        guard contents.isRunnable, var family = contents.family else { return nil }
         let lowered = name.lowercased()
-        // FLUX.1's editing model has the same layers as the ordinary one, and needs a picture to start from.
-        if family == .flux1, lowered.contains("kontext") { return nil }
+        // FLUX.1's editing model has the same layers as the ordinary one, so its name has to say which it is.
+        if family == .flux1, lowered.contains("kontext") { family = .flux1Kontext }
         if !family.isSingleFile, Self.untriedPackings.contains(where: { lowered.contains($0) }) { return nil }
         // The two Z-Image models hold the same layers, so the name has to say which one this is. Only the
         // few-step one is offered: the full model drew blank pictures with the image engine when it was tried.
@@ -46,7 +46,10 @@ public struct ImageModelSpec: Codable, Hashable, Sendable {
         case .zImage: fewStep = true
         case .flux1: fewStep = contents.isFewStep ?? lowered.contains("schnell")
         // The few-step model is the main release; the slower one is marked as the base.
-        case .flux2Klein4B: fewStep = !lowered.contains("base")
+        case .flux2Klein4B, .flux2Klein9B, .flux3Klein: fewStep = !lowered.contains("base")
+        case .flux1Kontext: fewStep = false
+        // Repackagings with a speed-up folded in say so in their names.
+        case .qwenImageEdit: fewStep = lowered.contains("lightning") || lowered.contains("rapid")
         }
         self.init(bytes: bytes, family: family, precision: Quantization.parse(from: name)?.name ?? contents.precision,
                   isFewStep: fewStep, edge: Self.edge(for: family, name: name))
@@ -68,6 +71,8 @@ public struct ImageRecipe: Equatable, Sendable {
     /// The engine's names for how each step is taken, when the model needs particular ones.
     public var sampler: String?
     public var scheduler: String?
+    /// A setting of the schedule that some families need to be given. `nil` leaves it to the engine.
+    public var flowShift: Double?
     public var guidanceKind: GuidanceKind
 
     /// What the guidance setting does for a model, which decides whether it and the list of things to avoid are offered.
@@ -81,11 +86,13 @@ public struct ImageRecipe: Equatable, Sendable {
         case fixed
     }
 
-    public init(steps: Int, guidance: Double, sampler: String? = nil, scheduler: String? = nil, guidanceKind: GuidanceKind = .prompt) {
+    public init(steps: Int, guidance: Double, sampler: String? = nil, scheduler: String? = nil, flowShift: Double? = nil,
+                guidanceKind: GuidanceKind = .prompt) {
         self.steps = steps
         self.guidance = guidance
         self.sampler = sampler
         self.scheduler = scheduler
+        self.flowShift = flowShift
         self.guidanceKind = guidanceKind
     }
 
@@ -111,10 +118,21 @@ public struct ImageRecipe: Equatable, Sendable {
             return spec.isFewStep
                 ? ImageRecipe(steps: 4, guidance: 1, sampler: "euler", guidanceKind: .fixed)
                 : ImageRecipe(steps: 20, guidance: 3.5, sampler: "euler", guidanceKind: .builtIn)
-        case .flux2Klein4B:
+        case .flux2Klein4B, .flux2Klein9B:
             return spec.isFewStep
                 ? ImageRecipe(steps: 4, guidance: 1, sampler: "euler", guidanceKind: .fixed)
                 : ImageRecipe(steps: 20, guidance: 4, sampler: "euler")
+        case .flux3Klein:
+            return spec.isFewStep
+                ? ImageRecipe(steps: 16, guidance: 1, sampler: "euler", guidanceKind: .fixed)
+                : ImageRecipe(steps: 20, guidance: 3.5, sampler: "euler")
+        case .flux1Kontext:
+            return ImageRecipe(steps: 20, guidance: 2.5, sampler: "euler", guidanceKind: .builtIn)
+        case .qwenImageEdit:
+            // A file with the Lightning speed-up folded in says how many steps it was made for.
+            return spec.isFewStep
+                ? ImageRecipe(steps: statedSteps(in: name) ?? 4, guidance: 1, sampler: "euler", flowShift: 3, guidanceKind: .fixed)
+                : ImageRecipe(steps: 20, guidance: 2.5, sampler: "euler", flowShift: 3)
         case .sd1, .sd2, .sdxl:
             break
         }
@@ -122,17 +140,20 @@ public struct ImageRecipe: Equatable, Sendable {
             return ImageRecipe(steps: spec.family == .sdxl ? 25 : 20, guidance: 7)
         }
         // Names such as "Lightning_8step" say how many steps the model was made for.
-        var steps = kind == .consistency ? 6 : 4
-        let range = NSRange(name.startIndex..., in: name)
-        if let match = stepCount.firstMatch(in: name, range: range), let found = Range(match.range(at: 1), in: name),
-           let stated = Int(name[found]), (1...12).contains(stated) {
-            steps = stated
-        }
+        let steps = statedSteps(in: name) ?? (kind == .consistency ? 6 : 4)
         switch kind {
         case .turbo: return ImageRecipe(steps: steps, guidance: 1, sampler: "euler_a")
         case .lightning: return ImageRecipe(steps: steps, guidance: 1, sampler: "euler", scheduler: "sgm_uniform")
         case .consistency: return ImageRecipe(steps: steps, guidance: 1.5, sampler: "lcm")
         }
+    }
+
+    /// The number of steps a few-step model's name says it was made for, as in "Lightning_8step".
+    static func statedSteps(in name: String) -> Int? {
+        let range = NSRange(name.startIndex..., in: name)
+        guard let match = stepCount.firstMatch(in: name, range: range), let found = Range(match.range(at: 1), in: name),
+              let stated = Int(name[found]), (1...12).contains(stated) else { return nil }
+        return stated
     }
 
     public static let stepRange = 1...60
@@ -228,6 +249,7 @@ extension ImageRequest {
         self.init(prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
                   width: size.width, height: size.height, steps: settings.steps ?? recipe.steps, guidance: 1,
                   seed: settings.seed ?? ImageRequest.randomSeed(), sampler: recipe.sampler, scheduler: recipe.scheduler)
+        self.flowShift = recipe.flowShift
         self.addOns = addOns
         switch recipe.guidanceKind {
         case .prompt:
@@ -461,6 +483,8 @@ extension HuggingFaceRepository {
         "diffusers:ZImagePipeline": "Z-Image",
         "diffusers:FluxPipeline": "FLUX.1",
         "diffusers:Flux2KleinPipeline": "FLUX.2 klein",
+        "diffusers:FluxKontextPipeline": "FLUX.1 Kontext",
+        "diffusers:QwenImageEditPlusPipeline": "Qwen Image Edit",
     ]
 
     /// Names the family of a repository that says which model it was made from, as repacked models do.
@@ -468,7 +492,12 @@ extension HuggingFaceRepository {
         let bases = tags.filter { $0.hasPrefix("base_model:") }.map { $0.lowercased() }
         if bases.contains(where: { $0.contains("z-image-turbo") }) { return "Z-Image Turbo" }
         if bases.contains(where: { $0.contains("flux.2-klein") && $0.contains("4b") }) { return "FLUX.2 klein" }
+        if bases.contains(where: { $0.contains("flux.2-klein") && $0.contains("9b") }) { return ImageFamily.flux2Klein9B.label }
+        // FLUX.3 Klein is published beside a small language model that rewrites prompts for it, which is not an image model.
+        if bases.contains(where: { $0.contains("flux-3-image-klein") && !$0.contains("-pup") && !$0.contains("upsampler") }) { return ImageFamily.flux3Klein.label }
+        if bases.contains(where: { $0.contains("flux.1-kontext") }) { return ImageFamily.flux1Kontext.label }
         if bases.contains(where: { $0.contains("flux.1-schnell") || $0.contains("flux.1-dev") }) { return "FLUX.1" }
+        if bases.contains(where: { $0.contains("qwen-image-edit-2511") }) { return ImageFamily.qwenImageEdit.label }
         return nil
     }
 
@@ -499,8 +528,8 @@ extension HuggingFaceRepository {
         let folders = lowered.split(separator: "/").dropLast()
         if folders.contains(where: { partFolders.contains(String($0)) }) { return false }
         let name = (lowered as NSString).lastPathComponent
-        // These work only with a mask, a picture to start from, or as an add-on, whatever else the file holds.
-        return !["inpaint", "lora", "refiner", "controlnet", "kontext"].contains { name.contains($0) }
+        // These work only with a mask, beside another model, or as an add-on, whatever else the file holds.
+        return !["inpaint", "lora", "refiner", "controlnet"].contains { name.contains($0) }
     }
 
     /// Searches the hub for image models the app may be able to run.
@@ -510,10 +539,19 @@ extension HuggingFaceRepository {
     public func searchImageModels(_ query: String) async throws -> [RepoModel] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         // The hub's general list is mostly models that come in several files, so the starting list asks by family.
-        let filters: [String?] = trimmed.isEmpty ? ["diffusers:StableDiffusionXLPipeline", "diffusers:StableDiffusionPipeline", "gguf"] : [nil]
+        // Models made for changing a picture are filed apart from those that draw from a prompt, under two headings.
+        let asked: [(filter: String?, task: String)] = trimmed.isEmpty
+            ? [("diffusers:StableDiffusionXLPipeline", "text-to-image"), ("diffusers:StableDiffusionPipeline", "text-to-image"),
+               ("gguf", "text-to-image"), ("gguf", "image-to-image")]
+            : [(nil, "text-to-image"), (nil, "image-to-image"), (nil, "image-text-to-image")]
         var listings: [ImageListing] = []
-        for filter in filters {
-            listings += try await imageListings(search: trimmed, filter: filter)
+        for (index, query) in asked.enumerated() {
+            do {
+                listings += try await imageListings(search: trimmed, filter: query.filter, task: query.task)
+            } catch {
+                // The first heading is where most models are. The others add to it when they can be had.
+                if index == 0 { throw error }
+            }
         }
         var seen = Set<String>()
         let dates = ISO8601DateFormatter()
@@ -544,12 +582,12 @@ extension HuggingFaceRepository {
             }
     }
 
-    private func imageListings(search: String, filter: String?) async throws -> [ImageListing] {
+    private func imageListings(search: String, filter: String?, task: String) async throws -> [ImageListing] {
         guard var components = URLComponents(string: base + "/api/models") else {
             throw RepositoryError("“\(config.location)” is not a valid hub address.")
         }
         var items = [
-            URLQueryItem(name: "pipeline_tag", value: "text-to-image"),
+            URLQueryItem(name: "pipeline_tag", value: task),
             URLQueryItem(name: "sort", value: "downloads"),
             URLQueryItem(name: "direction", value: "-1"),
             URLQueryItem(name: "limit", value: "50"),
@@ -581,6 +619,29 @@ extension HuggingFaceRepository {
     /// The most files whose headers are read for one repository.
     private static let inspectionLimit = 16
 
+    /// The order candidate files are looked at in, which matters in a repository with more than are read.
+    /// Files at the top come first: that is where whole models are kept. A repository that keeps each
+    /// release in a folder of its own ("v5", "v23") has its newest looked at first.
+    static func isInspectedFirst(_ a: String, _ b: String) -> Bool {
+        let depthA = a.filter { $0 == "/" }.count, depthB = b.filter { $0 == "/" }.count
+        if depthA != depthB { return depthA < depthB }
+        switch (release(ofFolderIn: a), release(ofFolderIn: b)) {
+        case let (releaseA?, releaseB?) where releaseA != releaseB: return releaseB.lexicographicallyPrecedes(releaseA)
+        case (.some, nil): return true
+        case (nil, .some): return false
+        default: return a < b
+        }
+    }
+
+    /// The numbers of a folder named for a release, such as [18, 1] for "v18.1/model.gguf". `nil` for any other folder.
+    private static func release(ofFolderIn path: String) -> [Int]? {
+        let folders = path.split(separator: "/").dropLast()
+        guard var name = folders.last?.lowercased() else { return nil }
+        if name.hasPrefix("v") { name.removeFirst() }
+        let numbers = name.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        return numbers.isEmpty || numbers.contains(nil) ? nil : numbers.compactMap { $0 }
+    }
+
     /// Lists the files of a repository that are whole image models, by reading the start of each candidate.
     public func imageDetail(of model: RepoModel) async throws -> ImageModelDetail {
         let encodedID = model.id.split(separator: "/").map { part in
@@ -597,10 +658,9 @@ extension HuggingFaceRepository {
             throw RepositoryError("Could not read the file list of \(model.id).")
         }
         let modelFiles = entries.filter { $0.type == "file" && ImageLibrary.extensions.contains(($0.path.lowercased() as NSString).pathExtension) }
-        // Files at the top of the repository first: that is where whole models are kept.
         let candidates = modelFiles
             .filter { ($0.size ?? 0) >= ImageLibrary.smallestModel && Self.mayBeWholeImageModel($0.path) }
-            .sorted { ($0.path.filter { $0 == "/" }.count, $0.path) < ($1.path.filter { $0 == "/" }.count, $1.path) }
+            .sorted { Self.isInspectedFirst($0.path, $1.path) }
             .prefix(Self.inspectionLimit)
 
         let requestHeaders = headers

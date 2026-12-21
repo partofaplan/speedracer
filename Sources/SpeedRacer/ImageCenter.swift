@@ -247,7 +247,13 @@ final class ImageCenter {
     var isWorking: Bool { job != nil }
 
     var canGenerate: Bool {
-        job == nil && engineBinary != nil && AppState.shared.selectedImageModel?.isReady == true
+        guard job == nil, engineBinary != nil, let model = AppState.shared.selectedImageModel, model.isReady else { return false }
+        return !lacksStartingPicture(model)
+    }
+
+    /// True for a model that only changes pictures while it has not been given one to change.
+    func lacksStartingPicture(_ model: InstalledImageModel) -> Bool {
+        model.spec.family.needsStartingPicture && basis(for: model) == nil
     }
 
     /// The picture that the current settings would ask a model for.
@@ -267,7 +273,7 @@ final class ImageCenter {
 
     func generate(_ prompt: String) {
         let app = AppState.shared
-        guard job == nil, let model = app.selectedImageModel, let binary = engineBinary else { return }
+        guard job == nil, let model = app.selectedImageModel, let binary = engineBinary, !lacksStartingPicture(model) else { return }
         let request = request(prompt: prompt, for: model)
         guard !request.prompt.isEmpty else { return }
         lastError = nil

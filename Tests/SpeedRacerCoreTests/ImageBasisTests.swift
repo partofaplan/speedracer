@@ -80,11 +80,12 @@ private func pixel(_ data: Data, x: Int, y: Int) throws -> [UInt8] {
     }
 
     @Test func onlyModelsMadeForEditingKeepAPersonAndScene() {
-        #expect(ImageFamily.allCases.filter(\.keepsPersonAndScene) == [.flux2Klein4B])
+        let editors: [ImageFamily] = [.flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit]
+        #expect(ImageFamily.allCases.filter(\.keepsPersonAndScene) == editors)
         let asked = ImageBasis(pictureID: UUID(), use: .keep, change: 0.5)
-        #expect(asked.resolved(for: .flux2Klein4B) == asked)
+        for family in editors { #expect(asked.resolved(for: family) == asked) }
         // Any other model draws over the picture instead, by the amount that was set.
-        for family in ImageFamily.allCases where family != .flux2Klein4B {
+        for family in ImageFamily.allCases where !editors.contains(family) {
             let resolved = asked.resolved(for: family)
             #expect(resolved.use == .redraw)
             #expect(resolved.change == 0.5)
@@ -92,6 +93,40 @@ private func pixel(_ data: Data, x: Int, y: Int) throws -> [UInt8] {
         }
         let over = ImageBasis(pictureID: UUID(), use: .redraw)
         #expect(over.resolved(for: .flux2Klein4B) == over)
+        #expect(over.resolved(for: .flux3Klein) == over)
+    }
+
+    @Test func aModelThatOnlyEditsAlwaysKeepsThePersonAndScene() {
+        #expect(ImageFamily.allCases.filter(\.needsStartingPicture) == [.qwenImageEdit])
+        // Every model that needs a picture can keep what is in it.
+        for family in ImageFamily.allCases where family.needsStartingPicture { #expect(family.keepsPersonAndScene) }
+        let over = ImageBasis(pictureID: UUID(), use: .redraw, change: 0.4)
+        for family in [ImageFamily.qwenImageEdit] {
+            let resolved = over.resolved(for: family)
+            #expect(resolved.use == .keep)
+            #expect(resolved.pictureID == over.pictureID)
+            // Nothing is skipped when the picture is kept, so every step is drawn.
+            #expect(resolved.stepsDrawn(of: 8) == 8)
+        }
+    }
+
+    @Test func theScheduleSettingAFamilyNeedsIsSentWithThePicture() throws {
+        var settings = ImageSettings()
+        settings.seed = 3
+        let spec = ImageModelSpec(bytes: 4, family: .qwenImageEdit)
+        let recipe = ImageRecipe.suggested(for: spec, name: "qwen-image-edit-2511-Q4_K_M.gguf")
+        let asked = ImageRequest(prompt: "now wearing a hat", settings: settings, recipe: recipe, size: (1024, 1024))
+        #expect(asked.flowShift == 3)
+        let sent = try JSONSerialization.jsonObject(with: ImageClient.submissionBody(asked, previews: false)) as? [String: Any]
+        let sampling = sent?["sample_params"] as? [String: Any]
+        #expect(sampling?["flow_shift"] as? Double == 3)
+        #expect((sampling?["guidance"] as? [String: Any])?["txt_cfg"] as? Double == 2.5)
+        // Other families leave it to the engine.
+        let plain = try JSONSerialization.jsonObject(with: ImageClient.submissionBody(request, previews: false)) as? [String: Any]
+        #expect((plain?["sample_params"] as? [String: Any])?["flow_shift"] == nil)
+        // A picture saved before the setting existed still loads.
+        let old = try JSONDecoder().decode(ImageRequest.self, from: Data(#"{"prompt":"a","width":8,"height":8,"steps":1,"guidance":1,"seed":1}"#.utf8))
+        #expect(old.flowShift == nil)
     }
 
     @Test func theAmountOfChangeStaysWithinWhatIsUseful() {

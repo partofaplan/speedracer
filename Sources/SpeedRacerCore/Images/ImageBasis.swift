@@ -40,10 +40,12 @@ public struct ImageBasis: Codable, Hashable, Sendable {
     }
 
     /// The use a model of this family can make of the picture: keeping its person and scene where
-    /// that was asked for and the family can, drawing over it otherwise.
+    /// that was asked for and the family can, drawing over it otherwise. A model made only for
+    /// changing pictures always keeps them.
     public func resolved(for family: ImageFamily) -> ImageBasis {
         var basis = self
-        if use == .keep, !family.keepsPersonAndScene { basis.use = .redraw }
+        if !family.keepsPersonAndScene { basis.use = .redraw }
+        else if family.needsStartingPicture { basis.use = .keep }
         return basis
     }
 
@@ -65,9 +67,21 @@ public struct ImageBasis: Codable, Hashable, Sendable {
 
 extension ImageFamily {
     /// Whether models of this family can be shown a picture and asked for a new one with the same
-    /// person and place. FLUX.2 klein is made for both drawing and editing; the others only draw.
+    /// person and place. These are the families made for editing; the others only draw.
     public var keepsPersonAndScene: Bool {
-        self == .flux2Klein4B
+        switch self {
+        case .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit: return true
+        case .sd1, .sd2, .sdxl, .zImage, .flux1: return false
+        }
+    }
+
+    /// Whether models of this family were made only for changing a picture, and are not offered a
+    /// prompt without one. The FLUX editing models draw from a prompt alone as well.
+    public var needsStartingPicture: Bool {
+        switch self {
+        case .qwenImageEdit: return true
+        case .sd1, .sd2, .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext: return false
+        }
     }
 }
 

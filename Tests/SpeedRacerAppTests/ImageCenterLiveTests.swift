@@ -574,3 +574,112 @@ struct ImageStartingPointLiveTests {
         await center.delete(model)
     }
 }
+
+/// Changes a picture with a model made for editing, through the app's own state: the picture is put in
+/// the gallery first, as one made earlier with another model would be. This is the way to try a model
+/// that only edits, which the test above cannot, since it has the model draw the first picture too.
+/// It runs when `SPEEDRACER_HOME`, `SPEEDRACER_IMAGE_MODEL` and `SPEEDRACER_IMAGE_BASE` (a PNG) are set:
+///
+///     SPEEDRACER_HOME=/tmp/sr-live SPEEDRACER_IMAGE_MODEL=/path/to/Qwen-Rapid-v23_Q4_K.gguf \
+///         SPEEDRACER_IMAGE_BASE=/path/to/picture.png scripts/test.sh --filter ImageEditorLive
+///
+/// The model's shared parts must be in the scratch folder's `Image Models/Parts`. `SPEEDRACER_IMAGE_ENGINE`
+/// names an `sd-server` to use, and `SPEEDRACER_IMAGE_COPY` a folder to leave the picture in.
+@MainActor
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil
+    && ProcessInfo.processInfo.environment["SPEEDRACER_IMAGE_MODEL"] != nil
+    && ProcessInfo.processInfo.environment["SPEEDRACER_IMAGE_BASE"] != nil), .serialized)
+struct ImageEditorLiveTests {
+    private func wait(upTo seconds: Double, until done: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    @Test func changesAPictureMadeEarlierAndKeepsWhatIsInIt() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let state = AppState.shared
+        let center = state.images
+        defer { center.shutDown() }
+
+        if let custom = environment["SPEEDRACER_IMAGE_ENGINE"] {
+            state.settings.images.customEnginePath = custom
+            center.refreshEngineBinary(customPath: custom)
+        } else {
+            await center.installEngine()
+        }
+        #expect(center.engineBinary != nil)
+
+        let file = URL(fileURLWithPath: try #require(environment["SPEEDRACER_IMAGE_MODEL"]))
+        let folder = AppPaths.imageModels.appendingPathComponent("By Hand", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = folder.appendingPathComponent(file.lastPathComponent)
+        if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.copyItem(at: file, to: target) }
+        state.refreshLibrary()
+        let model = try #require(center.installed.first { $0.url.lastPathComponent == file.lastPathComponent })
+        #expect(model.isReady, "the model's shared parts are not in the scratch folder")
+        #expect(model.spec.family.keepsPersonAndScene)
+        #expect(center.modelsThatKeep.contains(model))
+        center.select(model)
+        let onlyEdits = model.spec.family.needsStartingPicture
+
+        // A model that only edits has nothing to work on until it is given a picture.
+        #expect(center.lacksStartingPicture(model) == onlyEdits)
+        #expect(center.canGenerate == !onlyEdits)
+        if onlyEdits {
+            center.generate("a harbor at night")
+            #expect(!center.isWorking)
+            #expect(center.pictures.isEmpty)
+        }
+
+        // A picture made earlier, with another model.
+        let png = try Data(contentsOf: URL(fileURLWithPath: try #require(environment["SPEEDRACER_IMAGE_BASE"])))
+        let size = try #require(ImageBasisPicture.size(of: png))
+        let earlier = GeneratedImage(request: ImageRequest(prompt: "a picture made earlier", width: size.width, height: size.height, steps: 4, guidance: 1, seed: 1),
+                                     modelName: "Another model", modelPath: "/elsewhere/another.gguf", seconds: 40)
+        try center.add(earlier, png: png)
+        #expect(center.lacksStartingPicture(model) == onlyEdits)
+
+        center.startFrom(earlier)
+        #expect(!center.lacksStartingPicture(model))
+        #expect(center.canGenerate)
+        #expect(center.basis(for: model)?.use == .keep)
+        if onlyEdits {
+            // Asked to draw over the picture, such a model keeps it all the same, in whatever shape is set.
+            center.startingPoint?.use = .redraw
+            #expect(center.basis(for: model)?.use == .keep)
+            #expect(center.lockedShape(for: model) == nil)
+        }
+        state.settings.images.shape = .square
+        state.settings.images.seed = 11
+        let asked = center.request(prompt: "x", for: model)
+        #expect(asked.basis?.use == .keep)
+        #expect(asked.steps == model.recipe.steps)
+        #expect(asked.flowShift == model.recipe.flowShift)
+
+        center.generate("the same woman, now wearing a straw hat")
+        try await wait(upTo: 1800) { !center.isWorking }
+        #expect(center.lastError == nil)
+        #expect(center.pictures.count == 2)
+        let changed = try #require(center.pictures.first)
+        #expect(changed.request.basis == ImageBasis(pictureID: earlier.id, use: .keep, change: center.startingPoint?.change ?? ImageBasis.usualChange))
+        #expect(changed.modelPath == model.id)
+        let result = try Data(contentsOf: changed.fileURL)
+        #expect(result != png)
+        #expect(ImageBasisPicture.size(of: result).map { [$0.width, $0.height] } == [asked.width, asked.height])
+        if let copy = environment["SPEEDRACER_IMAGE_COPY"] {
+            let folder = URL(fileURLWithPath: copy, isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? result.write(to: folder.appendingPathComponent("changed-\(model.spec.family.rawValue).png"))
+        }
+        // The time this took is kept for pictures of the same kind, so the next is promised honestly.
+        #expect(center.expectedSeconds(center.request(prompt: "x", for: model), with: model) != nil)
+
+        // With the starting picture gone, a model that only edits is back to having nothing to work on.
+        center.delete(earlier)
+        #expect(center.startingPoint == nil)
+        #expect(center.lacksStartingPicture(model) == onlyEdits)
+        #expect(center.canGenerate == !onlyEdits)
+
+        await center.delete(model)
+    }
+}

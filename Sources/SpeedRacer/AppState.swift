@@ -454,7 +454,7 @@ final class AppState {
 
     /// Downloads an add-on, and turns it on for the model it was chosen for.
     func download(_ variant: AddOnVariant, of repo: RepoModel, detail: AddOnDetail, for model: InstalledImageModel) {
-        let record = ImageAddOnRecord(name: variant.label, source: repo.id, family: variant.contents.family ?? detail.statedFamily ?? model.spec.family,
+        let record = ImageAddOnRecord(name: variant.label, source: repo.id, family: variant.contents.madeFor(stated: detail.statedFamily) ?? model.spec.family,
                                       triggerWords: detail.triggerWords, page: repo.webURL)
         let modelPath = model.id
         download(id: variant.id, bytes: variant.bytes) {

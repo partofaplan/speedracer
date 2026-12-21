@@ -15,6 +15,8 @@ public struct ImageRequest: Codable, Hashable, Sendable {
     public var scheduler: String?
     /// Guidance for models that take it as a number of their own. `guidance` is 1 for those.
     public var builtInGuidance: Double?
+    /// A setting of the schedule that some families need to be given. `nil` leaves it to the engine.
+    public var flowShift: Double?
     /// Add-ons applied to the picture, each at its own strength.
     public var addOns: [ImageAddOnUse] = []
     /// The earlier picture this one starts from, when it starts from one.
@@ -45,6 +47,7 @@ public struct ImageRequest: Codable, Hashable, Sendable {
         sampler = try container.decodeIfPresent(String.self, forKey: .sampler)
         scheduler = try container.decodeIfPresent(String.self, forKey: .scheduler)
         builtInGuidance = try container.decodeIfPresent(Double.self, forKey: .builtInGuidance)
+        flowShift = try container.decodeIfPresent(Double.self, forKey: .flowShift)
         // Pictures made before there were add-ons have no list of them.
         addOns = try container.decodeIfPresent([ImageAddOnUse].self, forKey: .addOns) ?? []
         basis = try container.decodeIfPresent(ImageBasis.self, forKey: .basis)
@@ -171,6 +174,7 @@ public enum ImageClient {
         ]
         if let sampler = request.sampler { sampling["sample_method"] = sampler }
         if let scheduler = request.scheduler { sampling["scheduler"] = scheduler }
+        if let shift = request.flowShift { sampling["flow_shift"] = shift }
         var body: [String: Any] = [
             "prompt": request.prompt,
             "negative_prompt": request.negativePrompt,

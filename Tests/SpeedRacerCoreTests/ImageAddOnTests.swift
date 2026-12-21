@@ -69,10 +69,21 @@ private enum AddOnLayout {
         "transformer.transformer_blocks.19.attn.to_q.lora_A.weight": [64, 1536],
         "transformer.transformer_blocks.19.attn.to_q.lora_B.weight": [1536, 64],
     ]
-    /// A larger FLUX.2 model, which is wider throughout.
+    /// The full FLUX.2 model, which is wider throughout.
     static let largerFlux: Tensors = [
+        "diffusion_model.double_blocks.0.img_attn.qkv.lora_A.weight": [32, 6144],
+        "diffusion_model.single_blocks.0.linear1.lora_A.weight": [32, 6144],
+    ]
+    /// FLUX.2 klein 9B, between the two in width.
+    static let kleinNine: Tensors = [
         "diffusion_model.double_blocks.0.img_attn.qkv.lora_A.weight": [32, 4096],
         "diffusion_model.single_blocks.0.linear1.lora_A.weight": [32, 4096],
+    ]
+    /// Qwen Image, which has sixty blocks of one kind.
+    static let qwen: Tensors = [
+        "transformer_blocks.0.attn.to_q.lora_A.weight": [64, 3072],
+        "transformer_blocks.59.attn.to_q.lora_A.weight": [64, 3072],
+        "transformer_blocks.59.attn.to_q.lora_B.weight": [3072, 64],
     ]
     /// XLabs-AI/flux-RealismLora: a layout the image engine refused when it was tried.
     static let unreadable: Tensors = [
@@ -107,6 +118,33 @@ private func addOnFile(_ tensors: [String: [Int]], metadata: [String: String]? =
         #expect(AddOnLayout.contents(AddOnLayout.klein)?.family == .flux2Klein4B)
         #expect(AddOnLayout.contents(AddOnLayout.kleinOtherNaming)?.family == .flux2Klein4B)
         #expect(AddOnLayout.contents(AddOnLayout.zImage)?.family == .zImage)
+        #expect(AddOnLayout.contents(AddOnLayout.kleinNine)?.family == .flux2Klein9B)
+        #expect(AddOnLayout.contents(AddOnLayout.qwen)?.family == .qwenImageEdit)
+    }
+
+    @Test func familiesWhoseAddOnsLookAlikeAreToldApartByThePage() {
+        // An add-on for FLUX.1 Kontext has FLUX.1's layers. Only its page says which it was made for.
+        let file = AddOnLayout.contents(AddOnLayout.flux1)
+        #expect(file?.madeFor(stated: nil) == .flux1)
+        #expect(file?.madeFor(stated: .flux1Kontext) == .flux1Kontext)
+        // A page cannot make a file into something its layers rule out.
+        #expect(file?.madeFor(stated: .sdxl) == .flux1)
+        // Kontext is FLUX.1 trained further and takes FLUX.1's add-ons too. It does not go the other way.
+        #expect(file?.fits(.flux1Kontext) == true)
+        #expect(file?.fits(.flux1Kontext, stated: .flux1Kontext) == true)
+        #expect(file?.fits(.flux1, stated: .flux1Kontext) == false)
+        #expect(file?.fits(.flux1) == true)
+        // A file that says nothing goes by its page, and with anything when there is no page either.
+        let vague = AddOnContents()
+        #expect(vague.madeFor(stated: .flux3Klein) == .flux3Klein)
+        #expect(vague.fits(.flux3Klein, stated: .flux3Klein))
+        #expect(!vague.fits(.flux2Klein9B, stated: .flux3Klein))
+        #expect(vague.fits(.flux3Klein))
+        // An add-on on this Mac is matched the same way.
+        var installed = ImageAddOn(path: "a.safetensors", url: URL(fileURLWithPath: "/a.safetensors"), name: "a", source: "s", family: .flux1, bytes: 1)
+        #expect(installed.fits(.flux1) && installed.fits(.flux1Kontext) && !installed.fits(.qwenImageEdit))
+        installed.family = .flux1Kontext
+        #expect(installed.fits(.flux1Kontext) && !installed.fits(.flux1))
     }
 
     @Test func aSecondPromptReaderMarksSDXLWhateverElseIsThere() {
@@ -136,6 +174,7 @@ private func addOnFile(_ tensors: [String: [Int]], metadata: [String: String]? =
     @Test func whatTheTrainingProgramWroteDownComesFirst() {
         // The layers alone would say FLUX.2 klein 4B, and so does the note.
         #expect(AddOnLayout.contents(AddOnLayout.klein, metadata: ["ss_base_model_version": "flux2_klein_4b"])?.family == .flux2Klein4B)
+        #expect(AddOnLayout.contents(AddOnLayout.kleinNine, metadata: ["ss_base_model_version": "flux2_klein_9b"])?.family == .flux2Klein9B)
         // A file whose layers settle nothing is placed by its note.
         let vague = ["lora_unet_down_blocks_0_resnets_0_conv1.lora_down.weight": [8, 320, 3, 3]]
         #expect(AddOnLayout.contents(vague)?.family == nil)
@@ -146,13 +185,17 @@ private func addOnFile(_ tensors: [String: [Int]], metadata: [String: String]? =
         #expect(AddOnLayout.contents(vague, metadata: ["ss_v2": "False"])?.family == nil)
         #expect(AddOnLayout.contents(AddOnLayout.zImage, metadata: ["ss_base_model_version": "zimage"])?.family == .zImage)
         #expect(AddOnLayout.contents(AddOnLayout.flux1, metadata: ["ss_base_model_version": "flux1"])?.family == .flux1)
-        #expect(AddOnLayout.contents(AddOnLayout.klein, metadata: ["ss_base_model_version": "flux2_klein_9b"])?.otherFamily != nil)
+        // What was written down wins over the layers, and a klein model of no stated size is not guessed at.
+        #expect(AddOnLayout.contents(AddOnLayout.klein, metadata: ["ss_base_model_version": "flux2_klein_9b"])?.family == .flux2Klein9B)
+        #expect(AddOnLayout.contents(AddOnLayout.klein, metadata: ["ss_base_model_version": "flux2_klein"])?.otherFamily != nil)
+        #expect(AddOnLayout.contents(vague, metadata: ["ss_base_model_version": "qwen_image"])?.family == .qwenImageEdit)
+        #expect(AddOnLayout.contents(vague, metadata: ["modelspec.architecture": "flux-3-image-klein/lora"])?.family == .flux3Klein)
         #expect(AddOnLayout.contents(AddOnLayout.sd3, metadata: ["ss_base_model_version": "sd3"])?.otherFamily == "Stable Diffusion 3")
     }
 
     @Test func blocksSeveralModelsShareSettleNothingByThemselves() {
-        // Another model's add-on names its blocks this way and is as wide as FLUX.1, so the page has to say.
-        let shared = ["transformer_blocks.40.attn.to_q.lora_A.weight": [16, 3072]]
+        // FLUX.1 and Qwen Image both name blocks this way and are equally wide, so for a block both have the page has to say.
+        let shared = ["transformer_blocks.10.attn.to_q.lora_A.weight": [16, 3072]]
         let contents = AddOnLayout.contents(shared)
         #expect(contents != nil)
         #expect(contents?.family == nil && contents?.otherFamily == nil)
@@ -203,8 +246,12 @@ private func addOnFile(_ tensors: [String: [Int]], metadata: [String: String]? =
         #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:Tongyi-MAI/Z-Image-Turbo"]) == .zImage)
         #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:black-forest-labs/FLUX.1-dev"]) == .flux1)
         #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:black-forest-labs/flux.2-klein-base-4b"]) == .flux2Klein4B)
+        #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:black-forest-labs/FLUX.2-klein-9B"]) == .flux2Klein9B)
+        #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:black-forest-labs/FLUX.1-Kontext-dev"]) == .flux1Kontext)
+        #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:Qwen/Qwen-Image-Edit-2511"]) == .qwenImageEdit)
+        #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:black-forest-labs/flux-3-image-klein"]) == .flux3Klein)
         // Models the app does not run, and pages that name none.
-        #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:black-forest-labs/FLUX.2-klein-9B"]) == nil)
+        #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:black-forest-labs/FLUX.2-dev"]) == nil)
         #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:Qwen/Qwen-Image"]) == nil)
         #expect(ImageFamily.ofAddOn(tags: ["lora", "text-to-image"]) == nil)
     }
@@ -353,7 +400,7 @@ struct ImageAddOnLibraryTests {
         // One dropped in by hand, one whose file does not say what it is for, and one that is not an add-on.
         _ = try write(addOnFile(AddOnLayout.zImage), to: "mine.safetensors")
         let vague = ImageAddOnLibrary.relativePath(repository: "someone/odd", fileName: "odd.safetensors")
-        _ = try write(addOnFile(["transformer_blocks.40.attn.to_q.lora_A.weight": [16, 3072]]), to: vague)
+        _ = try write(addOnFile(["transformer_blocks.10.attn.to_q.lora_A.weight": [16, 3072]]), to: vague)
         ImageAddOnLibrary.record(ImageAddOnRecord(name: "odd", source: "someone/odd", family: .flux1), forRelativePath: vague)
         _ = try write(addOnFile(["first_stage_model.decoder.conv_in.weight": [512, 4, 3, 3]]), to: "decoder.safetensors")
         _ = try write(Data("notes".utf8), to: "readme.txt")
