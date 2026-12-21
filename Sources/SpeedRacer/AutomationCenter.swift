@@ -420,6 +420,7 @@ final class AutomationCenter {
             borrowedChatEngine = true
             if await app.loadSelectedModel(), let endpoint = app.engine.endpoint { return (endpoint, app.engine.contextSize) }
             borrowedChatEngine = false
+            if let refusal = app.loadRefusal { throw EngineError(refusal) }
             if case .failed(let message) = app.engine.state { throw EngineError(message) }
             throw EngineError("\(model.name) could not be loaded.")
         }
@@ -433,6 +434,7 @@ final class AutomationCenter {
                     + "Use the same model for this automation, or unload the chat model.")
             }
         }
+        if let refusal = await app.images.giveWay(toBytes: need.memoryBytes, budget: need.budgetBytes) { throw EngineError(refusal) }
         working?.stage = "Loading \(model.name)"
         try await engine.start(binary: binary, model: model.url, contextSize: app.estimator.contextSize(for: model.spec, requested: Self.contextSize),
                                options: app.settings.loading)

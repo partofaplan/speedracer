@@ -8,13 +8,13 @@ public struct HuggingFaceRepository: ModelRepository {
 
     public var searchPrompt: String { "Search GGUF models, e.g. “llama 8b” or “qwen coder”" }
 
-    private var base: String {
+    var base: String {
         var text = config.location.trimmingCharacters(in: .whitespacesAndNewlines)
         while text.hasSuffix("/") { text.removeLast() }
         return text
     }
 
-    private var headers: [String: String] {
+    var headers: [String: String] {
         guard let token = config.token?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty else { return [:] }
         return ["Authorization": "Bearer \(token)"]
     }

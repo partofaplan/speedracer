@@ -385,30 +385,42 @@ struct WelcomeView: View {
     }
 }
 
-/// Installs or updates the engine and shows progress in place.
+/// Installs or updates an engine and shows progress in place.
 struct EngineInstallButton: View {
+    /// Which of the two engines the button is for.
+    enum Kind { case chat, image }
+
     @Environment(AppState.self) private var state
     let title: String
+    var kind: Kind = .chat
+
+    private var install: EngineInstallState {
+        kind == .chat ? state.engineInstall : state.images.engineInstall
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            switch state.engineInstall {
+            switch install {
             case .checking:
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("Finding the current build…").foregroundStyle(.secondary)
                 }
             case .downloading(let fraction):
-                ProgressView(value: fraction) { Text("Downloading engine…").font(.callout) }
+                ProgressView(value: fraction) { Text(kind == .chat ? "Downloading engine…" : "Downloading image engine…").font(.callout) }
                     .frame(maxWidth: 260)
             case .idle, .failed, .upToDate:
-                Button(title) { Task { await state.installEngine() } }
-                if state.engineInstall == .upToDate {
+                Button(title) {
+                    Task {
+                        if kind == .chat { await state.installEngine() } else { await state.images.installEngine() }
+                    }
+                }
+                if install == .upToDate {
                     Text("You have the current build.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                if case .failed(let message) = state.engineInstall {
+                if case .failed(let message) = install {
                     Label(message, systemImage: "exclamationmark.triangle")
                         .font(.callout)
                         .foregroundStyle(.orange)

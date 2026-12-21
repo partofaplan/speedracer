@@ -14,6 +14,13 @@ public enum AppPaths {
     public static var models: URL { root.appendingPathComponent("Models", isDirectory: true) }
     public static var engines: URL { root.appendingPathComponent("Engine", isDirectory: true) }
     public static var conversations: URL { root.appendingPathComponent("Conversations", isDirectory: true) }
+    /// Image models, kept apart from chat models so neither list has to tell them apart.
+    public static var imageModels: URL { root.appendingPathComponent("Image Models", isDirectory: true) }
+    public static var imageEngines: URL { root.appendingPathComponent("Image Engine", isDirectory: true) }
+    /// The pictures the app made, each with a file describing how.
+    public static var images: URL { root.appendingPathComponent("Images", isDirectory: true) }
+    public static var imageModelIndex: URL { root.appendingPathComponent("image-models.json") }
+    public static var imageTimings: URL { root.appendingPathComponent("image-timings.json") }
     public static var settings: URL { root.appendingPathComponent("settings.json") }
     public static var calibration: URL { root.appendingPathComponent("calibration.json") }
     public static var modelIndex: URL { root.appendingPathComponent("models.json") }
@@ -71,6 +78,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var repositories: [RepositoryConfig] = RepositoryConfig.defaults
     /// Minutes an automation's model stays loaded after its last file. 0 keeps it loaded.
     public var automationIdleMinutes: Int = 5
+    /// The image model in use and how pictures are made.
+    public var images = ImageSettings()
 
     public init() {}
 
@@ -89,6 +98,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         selectedModelPath = try container.decodeIfPresent(String.self, forKey: .selectedModelPath)
         repositories = try container.decodeIfPresent([RepositoryConfig].self, forKey: .repositories) ?? fallback.repositories
         automationIdleMinutes = try container.decodeIfPresent(Int.self, forKey: .automationIdleMinutes) ?? fallback.automationIdleMinutes
+        images = try container.decodeIfPresent(ImageSettings.self, forKey: .images) ?? fallback.images
     }
 
     /// Settings files written before there were other word-choice settings kept the temperature at the top level.

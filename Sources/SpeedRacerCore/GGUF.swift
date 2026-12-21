@@ -11,6 +11,17 @@ public struct GGUFMetadata: Sendable, Equatable {
     public var numbers: [String: Double] = [:]
     /// False when the data ended before every key was read.
     public var isComplete = false
+    /// The names of the file's tensors, when they were asked for.
+    public var tensorNames: [String] = []
+    /// How many tensors are stored in each of the format's numeric types, when the names were asked for.
+    public var tensorTypes: [UInt32: Int] = [:]
+    /// The dimensions of the tensors whose names end in `shapeSuffix`, when the names were asked for.
+    public var tensorShapes: [String: [Int]] = [:]
+    /// False when the data ended before every tensor was listed.
+    public var hasAllTensorNames = false
+
+    /// Tensors whose dimensions are kept: the table of word vectors, whose width tells model families apart.
+    static let shapeSuffix = "token_embedding.weight"
 
     public var architecture: String? { strings["general.architecture"] }
     public var name: String? { strings["general.name"] ?? strings["general.basename"] }
@@ -36,7 +47,8 @@ public struct GGUFMetadata: Sendable, Equatable {
         return embedding / heads * kvHeads
     }
 
-    public static func parse(_ data: Data) -> GGUFMetadata? {
+    /// `readsTensors` also lists the tensors, which follow the keys. Image models are told apart by them.
+    public static func parse(_ data: Data, readsTensors: Bool = false) -> GGUFMetadata? {
         var reader = Reader(data: data)
         guard let magic = reader.u32(), magic == 0x4655_4747 else { return nil }  // "GGUF"
         var meta = GGUFMetadata()
@@ -52,20 +64,45 @@ public struct GGUFMetadata: Sendable, Equatable {
             read += 1
         }
         meta.isComplete = true
+        guard readsTensors else { return meta }
+        var listed: UInt64 = 0
+        while listed < tensors {
+            // Each entry: name, number of dimensions, the dimensions, the storage type, where its data starts.
+            guard let name = reader.string(limit: 4096), let dimensions = reader.u32(), dimensions <= 16 else { return meta }
+            var shape: [Int] = []
+            for _ in 0..<dimensions {
+                guard let size = reader.u64() else { return meta }
+                shape.append(Int(clamping: size))
+            }
+            guard let type = reader.u32(), reader.skip(8) else { return meta }
+            if name.hasSuffix(shapeSuffix) { meta.tensorShapes[name] = shape }
+            meta.tensorNames.append(name)
+            meta.tensorTypes[type, default: 0] += 1
+            listed += 1
+        }
+        meta.hasAllTensorNames = true
         return meta
     }
 
     /// Reads the header of a file on disk.
-    public static func read(fileAt url: URL, maxBytes: Int = 4 << 20) -> GGUFMetadata? {
+    public static func read(fileAt url: URL, maxBytes: Int = 4 << 20, readsTensors: Bool = false) -> GGUFMetadata? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: maxBytes) else { return nil }
-        return parse(data)
+        return parse(data, readsTensors: readsTensors)
     }
 
     /// Reads the header of a remote file with one ranged request.
     public static func fetch(from url: URL, headers: [String: String] = [:], maxBytes: Int = 384 << 10,
-                             session: URLSession = .shared) async -> GGUFMetadata? {
+                             readsTensors: Bool = false, session: URLSession = .shared) async -> GGUFMetadata? {
+        guard let data = await RangedRead.start(of: url, headers: headers, maxBytes: maxBytes, session: session) else { return nil }
+        return parse(data, readsTensors: readsTensors)
+    }
+}
+
+/// Reads the beginning of a remote file with one ranged request.
+enum RangedRead {
+    static func start(of url: URL, headers: [String: String] = [:], maxBytes: Int, session: URLSession = .shared) async -> Data? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
@@ -76,11 +113,18 @@ public struct GGUFMetadata: Sendable, Equatable {
             // A server that ignores Range would send the whole file, so stop reading at the limit.
             var data = Data()
             data.reserveCapacity(maxBytes)
+            var buffer = [UInt8]()
+            buffer.reserveCapacity(1 << 16)
             for try await byte in bytes {
-                data.append(byte)
-                if data.count >= maxBytes { break }
+                buffer.append(byte)
+                if buffer.count == 1 << 16 {
+                    data.append(contentsOf: buffer)
+                    buffer.removeAll(keepingCapacity: true)
+                }
+                if data.count + buffer.count >= maxBytes { break }
             }
-            return parse(data)
+            data.append(contentsOf: buffer)
+            return data
         } catch {
             return nil
         }

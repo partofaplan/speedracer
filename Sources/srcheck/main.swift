@@ -23,6 +23,16 @@ usage: srcheck <command>
       --cpu                        keep the model off the GPU
       --threads <n>                CPU threads for the engine
       --keep-in-memory             ask macOS not to compress or swap the model
+  image-release                    which image engine build would be installed
+  image-search [query]             image models on Hugging Face that come as one file
+  image-detail <model id>          the files of a repository that are whole image models, rated for this Mac
+  image-inspect <file>             what a model file on this Mac holds
+  image <sd-server> <model> <prompt> [options]
+                                   make one picture and save it
+      --out <file.png>             where to save it (default: picture.png in the current folder)
+      --shape <square|portrait|landscape|tall|wide>
+      --steps <n>  --guidance <n>  --seed <n>  --negative <text>
+      --no-previews                do not ask for a look at the picture while it is drawn
   automations                      the saved automations and what each may use
   run <llama-server> <model.gguf> --instruction <text> [options]
                                    run one automation job with a model, printing each step
@@ -175,6 +185,94 @@ func run() async -> Int32 {
                         + (stats.wasCutOff ? ", cut off at the length limit" : ""))
                 }
                 fflush(stdout)
+            }
+            await engine.stop()
+            print("engine state after stop: \(engine.state)")
+
+        case "image-release":
+            let release = try await EngineInstaller.latestRelease(of: .image)
+            print("\(release.version): \(release.assetName), \(ByteFormat.fileSize(release.bytes)), checksum \(release.sha256 == nil ? "not published" : "published")")
+            print(release.downloadURL.absoluteString)
+
+        case "image-search":
+            guard let hub = repository("hf") as? HuggingFaceRepository else { throw EngineError("no hub") }
+            let found = try await hub.searchImageModels(arguments.dropFirst().joined(separator: " "))
+            for model in found {
+                print("\(pad(model.id, 56)) \(pad(model.architecture ?? "", 18)) \(model.downloads.map { "\($0) downloads" } ?? "")")
+            }
+            print("\(found.count) models")
+
+        case "image-detail" where arguments.count >= 2:
+            guard let hub = repository("hf") as? HuggingFaceRepository else { throw EngineError("no hub") }
+            let estimator = ImageEstimator(hardware: HardwareProfile.detect())
+            let parts = arguments[1].split(separator: "/", maxSplits: 1).map(String.init)
+            let detail = try await hub.imageDetail(of: RepoModel(id: arguments[1], repositoryID: hub.config.id, name: parts.last ?? arguments[1]))
+            let pick = estimator.recommend(detail.variants.map { (id: $0.id, spec: $0.spec) })
+            for variant in detail.variants {
+                let estimate = estimator.estimate(variant.spec)
+                let recipe = variant.recipe
+                print("\(pad(variant.file.fileName, 52)) \(pad(ByteFormat.gigabytes(variant.bytes), 9)) \(pad(variant.spec.family.label, 21)) "
+                    + "\(pad(variant.spec.precision ?? "?", 6)) \(pad(estimate.fit.label, 10)) \(recipe.steps) steps, guidance \(recipe.guidance)"
+                    + (variant.id == pick ? "  <- recommended" : ""))
+            }
+            print("\(detail.variants.count) usable, \(detail.unusableFiles) other model files" + (detail.note.map { ". \($0)" } ?? ""))
+
+        case "image-inspect" where arguments.count >= 2:
+            let url = URL(fileURLWithPath: arguments[1])
+            guard let contents = CheckpointContents.read(fileAt: url) else {
+                print("Neither a GGUF nor a safetensors file.")
+                break
+            }
+            print("family: \(contents.family?.label ?? "unknown"), precision: \(contents.precision ?? "unknown")")
+            print("picture model: \(contents.hasPictureModel), prompt reader: \(contents.hasPromptReader), pixel decoder: \(contents.hasPixelDecoder)")
+            print(contents.problem ?? "A whole model: it can make pictures by itself.")
+
+        case "image" where arguments.count >= 4:
+            func value(_ flag: String) -> String? {
+                arguments.indices.first { arguments[$0] == flag && $0 + 1 < arguments.count }.map { arguments[$0 + 1] }
+            }
+            let modelURL = URL(fileURLWithPath: arguments[2])
+            let bytes = (try FileManager.default.attributesOfItem(atPath: modelURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+            guard let contents = CheckpointContents.read(fileAt: modelURL),
+                  let spec = ImageModelSpec(contents: contents, name: modelURL.lastPathComponent, bytes: bytes) else {
+                throw EngineError(CheckpointContents.read(fileAt: modelURL)?.problem ?? "Not a model file the image engine loads.")
+            }
+            let recipe = ImageRecipe.suggested(for: spec, name: modelURL.lastPathComponent)
+            let shape = value("--shape").flatMap(ImageShape.init(rawValue:)) ?? .square
+            let size = shape.size(for: spec)
+            let request = ImageRequest(
+                prompt: arguments[3], negativePrompt: value("--negative") ?? "", width: size.width, height: size.height,
+                steps: value("--steps").flatMap(Int.init) ?? recipe.steps, guidance: value("--guidance").flatMap(Double.init) ?? recipe.guidance,
+                seed: value("--seed").flatMap(Int.init) ?? ImageRequest.randomSeed(), sampler: recipe.sampler, scheduler: recipe.scheduler)
+            let estimate = ImageEstimator(hardware: HardwareProfile.detect()).estimate(spec, megapixels: request.megapixels)
+            print("\(spec.family.label), \(spec.precision ?? "unknown precision"), \(ByteFormat.gigabytes(spec.bytes)). \(estimate.explanation)")
+            print("\(request.width)x\(request.height), \(request.steps) steps, guidance \(request.guidance), seed \(request.seed)")
+
+            let engine = EngineServer(name: "srcheck-image-engine", settingsTab: "Images")
+            let binary = EngineBinary(url: URL(fileURLWithPath: arguments[1]), origin: .custom, version: nil)
+            let started = Date()
+            try await engine.startImageServer(binary: binary, model: modelURL)
+            print(String(format: "engine ready in %.1fs", Date().timeIntervalSince(started)))
+            guard let endpoint = engine.endpoint else { throw EngineError("no endpoint") }
+            var previews = 0
+            var last = ""
+            do {
+                for try await event in ImageClient.generate(endpoint: endpoint, request: request, previews: !arguments.contains("--no-previews")) {
+                    switch event {
+                    case .progress(let progress):
+                        if progress.label != last { print(progress.label) }
+                        last = progress.label
+                    case .preview: previews += 1
+                    case .finished(let result):
+                        let out = URL(fileURLWithPath: value("--out") ?? "picture.png")
+                        try result.png.write(to: out)
+                        print(String(format: "done in %.1fs (%.1fs drawing), %d previews, %@ saved to %@", result.seconds, result.drawingSeconds,
+                                     previews, ByteFormat.fileSize(Int64(result.png.count)), out.path))
+                    }
+                }
+            } catch {
+                await engine.stop()
+                throw error
             }
             await engine.stop()
             print("engine state after stop: \(engine.state)")

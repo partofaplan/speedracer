@@ -11,6 +11,8 @@ struct SettingsView: View {
                 .tabItem { Label("Model", systemImage: "slider.horizontal.3") }
             EngineSettings()
                 .tabItem { Label("Engine", systemImage: "engine.combustion") }
+            ImageEngineSettings()
+                .tabItem { Label("Images", systemImage: "photo") }
             AutomationSettings()
                 .tabItem { Label("Automations", systemImage: "bolt.horizontal") }
             LoginSettings()
@@ -283,6 +285,115 @@ private struct EngineSettings: View {
     }
 }
 
+struct ImageEngineSettings: View {
+    @Environment(AppState.self) private var state
+    @ViewState private var showsLog = false
+
+    var body: some View {
+        @Bindable var state = state
+        let center = state.images
+        Form {
+            Section {
+                if let binary = center.engineBinary {
+                    LabeledContent("Version", value: binary.version ?? "Unknown")
+                    LabeledContent("Source", value: binary.originLabel)
+                    LabeledContent("Location") {
+                        Text(binary.url.path)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Not installed").foregroundStyle(.secondary)
+                }
+                EngineInstallButton(title: center.engineBinary?.origin == .managed ? "Check for Update" : "Install Image Engine", kind: .image)
+            } header: {
+                Text("stable-diffusion.cpp")
+            } footer: {
+                Text("Pictures are drawn by an engine of their own, separate from the chat engine. It needs macOS 26 or later.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                HStack {
+                    TextField("Custom sd-server", text: $state.settings.images.customEnginePath, prompt: Text("Leave empty to use the installed engine"))
+                    Button("Choose…", action: choose)
+                }
+                .onChange(of: state.settings.images.customEnginePath) {
+                    center.refreshEngineBinary(customPath: state.settings.images.customEnginePath)
+                }
+            } footer: {
+                Text("To use your own build of stable-diffusion.cpp, point this at its sd-server program.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Picker("Unload the image model", selection: $state.settings.images.idleMinutes) {
+                    ForEach(AppSettings.idleChoices, id: \.self) { minutes in
+                        Text(IdleLabel.text(minutes)).tag(minutes)
+                    }
+                }
+                LabeledContent("Status", value: status)
+                HStack {
+                    Button("Show Engine Log") { showsLog = true }
+                    Button("Unload Model") { center.unloadModel() }
+                        .disabled(center.engine.loadedModelPath == nil || center.isWorking)
+                }
+            } footer: {
+                Text("The image model stays in memory this long after a picture, so the next one starts at once. It is also unloaded when a chat model needs the room, and comes back with the next picture.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .sheet(isPresented: $showsLog) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Image Engine Log").font(.headline)
+                ScrollView {
+                    Text(center.engine.log.isEmpty ? "The image engine has not written anything yet." : center.engine.log.joined(separator: "\n"))
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .defaultScrollAnchor(.bottom)
+                HStack {
+                    Spacer()
+                    Button("Done") { showsLog = false }.keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(16)
+            .frame(width: 720, height: 460)
+        }
+    }
+
+    private var status: String {
+        switch state.images.engine.state {
+        case .stopped: return "Idle"
+        case .loading: return "Starting"
+        case .ready: return state.images.isWorking ? "Making a picture" : "Ready, model loaded"
+        case .failed(let message): return message
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.message = "Choose an sd-server program"
+        if panel.runModal() == .OK, let url = panel.url { state.settings.images.customEnginePath = url.path }
+    }
+}
+
+/// "After 5 idle minutes" and the like, for the unload pickers.
+enum IdleLabel {
+    static func text(_ minutes: Int) -> String {
+        switch minutes {
+        case 0: return "Never"
+        case 1: return "After 1 idle minute"
+        case 60: return "After 1 idle hour"
+        default: return "After \(minutes) idle minutes"
+        }
+    }
+}
+
 private struct AutomationSettings: View {
     @Environment(AppState.self) private var state
     @ViewState private var opensAtLogin = SMAppService.mainApp.status == .enabled
@@ -297,7 +408,7 @@ private struct AutomationSettings: View {
             Section {
                 Picker("Unload an automation's model", selection: $state.settings.automationIdleMinutes) {
                     ForEach(AppSettings.idleChoices, id: \.self) { minutes in
-                        Text(Self.label(minutes)).tag(minutes)
+                        Text(IdleLabel.text(minutes)).tag(minutes)
                     }
                 }
             } footer: {
@@ -316,15 +427,6 @@ private struct AutomationSettings: View {
             }
         }
         .formStyle(.grouped)
-    }
-
-    private static func label(_ minutes: Int) -> String {
-        switch minutes {
-        case 0: return "Never"
-        case 1: return "After 1 idle minute"
-        case 60: return "After 1 idle hour"
-        default: return "After \(minutes) idle minutes"
-        }
     }
 
     private func setOpensAtLogin(_ wanted: Bool) {

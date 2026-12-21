@@ -40,6 +40,14 @@ struct MainView: View {
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button {
+                            openWindow(id: "images")
+                        } label: {
+                            Label("Images", systemImage: "photo")
+                        }
+                        .help("Make pictures with an image model")
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
                             openWindow(id: "automations")
                         } label: {
                             Label("Automations", systemImage: "bolt.horizontal")

@@ -84,6 +84,121 @@ struct SnapshotTests {
         center.scriptedModel = nil
     }
 
+    /// A picture to stand in for a made one: soft bands of color, drawn here.
+    private func samplePicture(width: Int, height: Int, hue: CGFloat) throws -> Data {
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        let gradient = NSGradient(colors: [
+            NSColor(hue: hue, saturation: 0.55, brightness: 0.95, alpha: 1),
+            NSColor(hue: (hue + 0.12).truncatingRemainder(dividingBy: 1), saturation: 0.7, brightness: 0.55, alpha: 1),
+        ])
+        gradient?.draw(in: NSRect(x: 0, y: 0, width: width, height: height), angle: 60)
+        NSColor.white.withAlphaComponent(0.35).setFill()
+        NSBezierPath(ovalIn: NSRect(x: Double(width) * 0.55, y: Double(height) * 0.5, width: Double(width) * 0.3, height: Double(width) * 0.3)).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return try #require(bitmap.representation(using: .png, properties: [:]))
+    }
+
+    /// Fills a scratch data folder's gallery. Does nothing to a real data folder, or to a gallery with pictures in it.
+    /// `SPEEDRACER_SNAPSHOT_PICTURES` can name a folder of PNG files to use instead of drawn ones.
+    private func seedPictures() throws {
+        let center = AppState.shared.images
+        guard ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil, center.pictures.isEmpty else { return }
+        let model = center.installed.first
+        let name = model?.name ?? "DreamShaper 8"
+        let path = model?.id ?? "/models/dreamshaper-8.safetensors"
+        let prompts = [
+            "A lighthouse on a rocky coast at dusk, oil painting",
+            "A red fox in fresh snow, morning light, shallow depth of field",
+            "Isometric cutaway of a tiny bookshop, warm lamps, rain outside",
+            "A bowl of ramen seen from above, studio photograph",
+            "Watercolor map of an imaginary island with mountains and a harbor",
+        ]
+        var supplied: [Data] = []
+        if let folder = ProcessInfo.processInfo.environment["SPEEDRACER_SNAPSHOT_PICTURES"] {
+            let files = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil)) ?? []
+            supplied = files.filter { $0.pathExtension == "png" }.sorted { $0.path < $1.path }.compactMap { try? Data(contentsOf: $0) }
+        }
+        let shapes: [ImageShape] = [.square, .landscape, .portrait, .square, .wide]
+        for (index, prompt) in prompts.enumerated().reversed() {
+            var size = shapes[index].size(for: .sd1)
+            var png = try samplePicture(width: size.width, height: size.height, hue: CGFloat(index) * 0.17 + 0.05)
+            if index < supplied.count, let image = NSBitmapImageRep(data: supplied[index]) {
+                png = supplied[index]
+                size = (image.pixelsWide, image.pixelsHigh)
+            }
+            let request = ImageRequest(prompt: prompt, negativePrompt: index == 1 ? "blurry, text" : "", width: size.width, height: size.height,
+                                       steps: 20, guidance: 7, seed: 1_000_003 * (index + 1))
+            try center.add(GeneratedImage(request: request, modelName: name, modelPath: path, seconds: 14.6 + Double(index) * 3), png: png)
+        }
+    }
+
+    /// The image windows. The hub views fetch from the network, as they do in the app.
+    @Test func renderImages() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let center = state.images
+
+        try await render(ImagesView(), width: 1120, height: 760, name: "20-images-empty")
+        try seedPictures()
+        try await render(ImagesView(), width: 1120, height: 760, name: "21-images")
+        try await render(ImagesView(), width: 1120, height: 760, name: "21-images-dark", appearance: .darkAqua)
+        if let last = center.pictures.last {
+            center.selectedPictureID = last.id
+            try await render(ImagesView(), width: 900, height: 600, name: "21-images-small-window")
+        }
+
+        let size = ImageShape.landscape.size(for: .sd1)
+        var job = ImageCenter.Job(
+            request: ImageRequest(prompt: "A harbor town at night, lanterns, rain", width: size.width, height: size.height, steps: 20, guidance: 7, seed: 7),
+            modelName: center.installed.first?.name ?? "DreamShaper 8")
+        center.showJob(job)
+        try await render(ImagesView(), width: 1120, height: 760, name: "22-images-loading")
+        job.progress = ImageProgress(stage: .drawing(step: 8, of: 20))
+        job.preview = try samplePicture(width: size.width / 8, height: size.height / 8, hue: 0.6)
+        center.showJob(job)
+        try await render(ImagesView(), width: 1120, height: 760, name: "22-images-drawing")
+        center.showJob(nil)
+
+        center.lastError = "A chat answer is being written, and there is not enough memory for the chat model and DreamShaper 8 together. Try again when it has finished."
+        try await render(ImagesView(), width: 1120, height: 760, name: "23-images-error")
+        center.lastError = nil
+
+        try await render(ImageWelcomeView(), width: 760, height: 520, name: "24-images-welcome")
+        try await render(ImageOptions(), width: 380, height: 470, name: "24-images-options")
+        state.settings.images.steps = 30
+        state.settings.images.seed = 1_000_003
+        try await render(ImageOptions(), width: 380, height: 520, name: "24-images-options-set")
+        try await render(ImagesView(), width: 1120, height: 760, name: "24-images-options-set-window")
+        state.settings.images.steps = nil
+        state.settings.images.seed = nil
+        try await render(ImageModelsView(), width: 1180, height: 700, name: "25-image-models-installed")
+        try await render(ImageEngineSettings(), width: 560, height: 560, name: "26-settings-images")
+
+        if let hub = state.settings.repositories.first(where: { $0.kind == .huggingFace }) {
+            try await render(ImageHubPane(config: hub), width: 980, height: 700, name: "27-image-hub", wait: 8)
+            func model(_ id: String, family: String?) -> RepoModel {
+                let parts = id.split(separator: "/").map(String.init)
+                var model = RepoModel(id: id, repositoryID: hub.id, name: parts[1], author: parts[0])
+                model.architecture = family
+                model.webURL = URL(string: "https://huggingface.co/\(id)")
+                return model
+            }
+            // Several precisions of one model, one file of a large model, and a model that comes in parts.
+            let several = model("second-state/stable-diffusion-v1-5-GGUF", family: "Stable Diffusion")
+            try await render(ImageModelDetailView(model: several, config: hub), width: 760, height: 900, name: "28-image-detail", wait: 10)
+            try await render(ImageModelDetailView(model: several, config: hub), width: 760, height: 900, name: "28-image-detail-dark", wait: 10, appearance: .darkAqua)
+            let large = model("stabilityai/stable-diffusion-xl-base-1.0", family: "SDXL")
+            try await render(ImageModelDetailView(model: large, config: hub), width: 760, height: 700, name: "29-image-detail-sdxl", wait: 10)
+            let parts = model("city96/FLUX.1-schnell-gguf", family: nil)
+            try await render(ImageModelDetailView(model: parts, config: hub), width: 760, height: 400, name: "30-image-detail-in-parts", wait: 8)
+        }
+    }
+
     @Test func renderWindows() async throws {
         _ = NSApplication.shared
         let state = AppState.shared

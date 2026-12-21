@@ -1,0 +1,149 @@
+import Foundation
+
+/// How an image model is expected to fit on this Mac.
+public struct ImageEstimate: Equatable, Sendable {
+    public enum Fit: Int, Sendable, Comparable {
+        case comfortable, tight, tooLarge
+
+        public static func < (a: Fit, b: Fit) -> Bool { a.rawValue < b.rawValue }
+
+        public var label: String {
+            switch self {
+            case .comfortable: return "Fits"
+            case .tight: return "Tight fit"
+            case .tooLarge: return "Too large"
+            }
+        }
+    }
+
+    public var fit: Fit
+    public var weightBytes: Int64
+    public var workingBytes: Int64
+    public var budgetBytes: Int64
+
+    public var memoryBytes: Int64 { weightBytes + workingBytes }
+    public var memoryRatio: Double { Double(memoryBytes) / Double(max(budgetBytes, 1)) }
+    public var fits: Bool { fit != .tooLarge }
+
+    public var explanation: String {
+        // Decimal gigabytes throughout, so these figures add up with the download sizes shown beside them.
+        let need = ByteFormat.gigabytes(memoryBytes)
+        let budget = ByteFormat.gigabytes(budgetBytes, decimals: 0)
+        switch fit {
+        case .tooLarge:
+            return "Needs about \(need) of memory, but this Mac can give a model about \(budget). It would fail to load, or run many times slower."
+        case .tight:
+            return "Needs about \(need) of the \(budget) of memory this Mac can give a model. It will run, but quit other heavy apps first."
+        case .comfortable:
+            let room = memoryRatio < 0.5 ? "with plenty of room left for other apps" : "leaving room for other apps"
+            return "Needs about \(need) of the \(budget) of memory this Mac can give a model, \(room)."
+        }
+    }
+}
+
+/// Rates image models against this Mac's memory, and picks which version of one to suggest.
+///
+/// There is no published benchmark of image models across Macs, so nothing is said about speed
+/// until a picture has been made here. See `ImageTimings`.
+public struct ImageEstimator: Sendable {
+    public let hardware: HardwareProfile
+
+    public init(hardware: HardwareProfile) {
+        self.hardware = hardware
+    }
+
+    /// Memory beyond the weights: the engine itself and its buffers, which grow a little with the picture.
+    ///
+    /// Measured with stable-diffusion.cpp on an M3 Pro, as the engine's peak footprint less the file's size:
+    /// 0.34 GB for Stable Diffusion 1.5 (the same at 512 and 1024 pixels square), 0.31 GB for version 2
+    /// at 768, and 1.46 GB for SDXL at 1024. The engine works on a picture in pieces, so the picture's
+    /// size matters far less than the family. The figures here sit a little above what was measured.
+    static func workingBytes(megapixels: Double, family: ImageFamily) -> Int64 {
+        let base: Double = family == .sdxl ? 1_300_000_000 : 300_000_000
+        return Int64(base + 250_000_000 * max(megapixels, 0.1))
+    }
+
+    /// `megapixels` nil rates the model at its own picture size.
+    public func estimate(_ spec: ImageModelSpec, megapixels: Double? = nil) -> ImageEstimate {
+        let native = Double(spec.nativeEdge * spec.nativeEdge) / 1_000_000
+        var estimate = ImageEstimate(fit: .comfortable, weightBytes: spec.bytes,
+                                     workingBytes: Self.workingBytes(megapixels: megapixels ?? native, family: spec.family),
+                                     budgetBytes: hardware.modelBudgetBytes)
+        switch estimate.memoryRatio {
+        case 1...: estimate.fit = .tooLarge
+        case 0.88...: estimate.fit = .tight
+        default: estimate.fit = .comfortable
+        }
+        return estimate
+    }
+
+    /// Picks the version to suggest: the most faithful one that sits comfortably in memory.
+    ///
+    /// A 32-bit file holds the same model as the 16-bit one at twice the size, so it is never the
+    /// pick when anything else fits. Returns nil when nothing fits.
+    public func recommend<ID>(_ candidates: [(id: ID, spec: ImageModelSpec)]) -> ID? {
+        typealias Scored = (id: ID, bits: Double, bytes: Int64, estimate: ImageEstimate)
+        let scored = candidates.compactMap { candidate -> Scored? in
+            let estimate = self.estimate(candidate.spec)
+            guard estimate.fits else { return nil }
+            return (candidate.id, min(ImagePrecision.bits(candidate.spec.precision) ?? 16, 16), candidate.spec.bytes, estimate)
+        }
+        let roomy = scored.filter { $0.estimate.memoryRatio <= 0.6 }
+        let pool = roomy.isEmpty ? scored.filter { $0.estimate.fit == .comfortable } : roomy
+        return (pool.isEmpty ? scored : pool).max { a, b in a.bits != b.bits ? a.bits < b.bits : a.bytes > b.bytes }?.id
+    }
+}
+
+/// How long pictures really took on this Mac, used to say how long the next one will take.
+public struct ImageTimings: Codable, Equatable, Sendable {
+    public struct Sample: Codable, Equatable, Sendable {
+        /// Seconds per drawing step, at `megapixels`.
+        public var secondsPerStep: Double
+        /// Everything that is not a drawing step: reading the prompt and turning the result into pixels.
+        public var otherSeconds: Double
+        public var megapixels: Double
+        public var family: ImageFamily
+    }
+
+    /// The latest measurement for each model, by file path.
+    public var samples: [String: Sample] = [:]
+
+    public init() {}
+
+    /// Records a finished picture. `wasAlreadyLoaded` false means the time includes reading the model from disk, which the next picture will not pay.
+    public mutating func record(modelPath: String, family: ImageFamily, request: ImageRequest, result: ImageResult, wasAlreadyLoaded: Bool) {
+        guard request.steps > 0, result.drawingSeconds > 0, request.megapixels > 0 else { return }
+        var other = max(0, result.seconds - result.drawingSeconds)
+        // Keep the faster of the two when the earlier figure was taken with the model already in memory.
+        if !wasAlreadyLoaded, let known = samples[modelPath] {
+            other = min(other, known.otherSeconds * request.megapixels / known.megapixels)
+        }
+        samples[modelPath] = Sample(secondsPerStep: result.drawingSeconds / Double(request.steps), otherSeconds: other,
+                                    megapixels: request.megapixels, family: family)
+    }
+
+    /// Seconds a picture should take, from this model's last run, or failing that another model of its family.
+    public func expectedSeconds(modelPath: String, spec: ImageModelSpec, request: ImageRequest) -> Double? {
+        var sample = samples[modelPath]
+        var scale = 1.0
+        if sample == nil {
+            // Models of one family do the same work per step; a smaller file only stores it more compactly.
+            sample = samples.filter { $0.value.family == spec.family }.max { $0.key < $1.key }?.value
+            scale = 1.1
+        }
+        guard let sample, sample.megapixels > 0 else { return nil }
+        let ratio = request.megapixels / sample.megapixels
+        // Measured: four times the pixels takes about five and a half times as long per step.
+        return (Double(request.steps) * sample.secondsPerStep * pow(ratio, 1.2) + sample.otherSeconds * ratio) * scale
+    }
+
+    /// "about 15 seconds", "about 2 minutes".
+    public static func describe(seconds: Double) -> String {
+        switch seconds {
+        case ..<1.5: return "about a second"
+        case ..<55: return "about \(Int(seconds.rounded())) seconds"
+        case ..<90: return "about a minute"
+        default: return "about \(Int((seconds / 60).rounded())) minutes"
+        }
+    }
+}

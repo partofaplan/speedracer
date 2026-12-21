@@ -22,6 +22,7 @@ struct SpeedRacerApp: App {
             CommandGroup(after: .sidebar) {
                 OpenModelsCommand()
                 OpenAutomationsCommand()
+                OpenImagesCommand()
             }
         }
 
@@ -38,6 +39,20 @@ struct SpeedRacerApp: App {
                 .frame(minWidth: 880, minHeight: 520)
         }
         .defaultSize(width: 1040, height: 680)
+
+        Window("Images", id: "images") {
+            ImagesView()
+                .environment(state)
+                .frame(minWidth: 820, minHeight: 540)
+        }
+        .defaultSize(width: 1120, height: 760)
+
+        Window("Image Models", id: "image-models") {
+            ImageModelsView()
+                .environment(state)
+                .frame(minWidth: 940, minHeight: 520)
+        }
+        .defaultSize(width: 1180, height: 720)
 
         // Automations keep running with every window closed; this is how to reach them then.
         MenuBarExtra("SpeedRacer", systemImage: state.automations.working == nil ? "bolt.horizontal" : "bolt.horizontal.fill",
@@ -62,6 +77,15 @@ private struct OpenAutomationsCommand: View {
     }
 }
 
+private struct OpenImagesCommand: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Images…") { openWindow(id: "images") }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+    }
+}
+
 private struct OpenModelsCommand: View {
     @Environment(\.openWindow) private var openWindow
 
@@ -76,14 +100,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Needed when the binary is run outside an app bundle, harmless inside one.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        MainActor.assumeIsolated { AppState.shared.automations.activate() }
+        MainActor.assumeIsolated {
+            AppState.shared.automations.activate()
+            AppState.shared.images.activate()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // The engine is a child process holding gigabytes of memory: never leave it behind.
+        // Each engine is a child process holding gigabytes of memory: never leave one behind.
         MainActor.assumeIsolated {
             AppState.shared.engine.stopImmediately()
             AppState.shared.automations.shutDown()
+            AppState.shared.images.shutDown()
         }
     }
 

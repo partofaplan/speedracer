@@ -8,7 +8,8 @@ public struct EngineEndpoint: Sendable, Equatable {
     public var apiKey: String
 }
 
-/// Runs `llama-server` as a background process and keeps one model loaded in it.
+/// Runs an engine's server as a background process and keeps one model loaded in it:
+/// `llama-server` for chat, or `sd-server` for images.
 @MainActor
 @Observable
 public final class EngineServer {
@@ -34,11 +35,15 @@ public final class EngineServer {
 
     /// Names the files this engine records its process id and output in, so two engines can run side by side.
     public let name: String
+    /// The Settings tab that shows this engine's log, for messages that point there.
+    public let settingsTab: String
     @ObservationIgnored private var pidFile: URL { Self.pidFile(name) }
     @ObservationIgnored private var logFile: URL { AppPaths.root.appendingPathComponent("\(name).log") }
+    @ObservationIgnored private var keyFile: URL { AppPaths.root.appendingPathComponent("\(name).key") }
 
-    public init(name: String = "engine") {
+    public init(name: String = "engine", settingsTab: String = "Engine") {
         self.name = name
+        self.settingsTab = settingsTab
     }
 
     private static func pidFile(_ name: String) -> URL { AppPaths.root.appendingPathComponent("\(name).pid") }
@@ -55,8 +60,46 @@ public final class EngineServer {
         }
     }
 
-    /// Loads a model, replacing whatever was loaded. Returns once the engine answers, or throws.
+    /// Loads a chat model, replacing whatever was loaded. Returns once the engine answers, or throws.
     public func start(binary: EngineBinary, model: URL, contextSize: Int, options: LoadOptions = LoadOptions()) async throws {
+        try await launch(binary: binary, model: model, healthPath: "health") { port, key in
+            // The key is passed by environment so it does not show in process listings.
+            var environment = ["LLAMA_API_KEY": key]
+            environment.merge(options.environment) { _, ours in ours }
+            return (Self.arguments(model: model, port: port, contextSize: contextSize, options: options), environment)
+        } loaded: {
+            self.contextSize = contextSize
+            self.loadOptions = options
+        }
+    }
+
+    /// Starts the image engine on a model, replacing whatever was loaded. Returns once the engine answers, or throws.
+    ///
+    /// The image engine reads the model's weights when the first picture is asked for, so this returns quickly.
+    public func startImageServer(binary: EngineBinary, model: URL) async throws {
+        // This engine takes its key from a file, which keeps it out of process listings just the same.
+        let keyFile = keyFile
+        let work = AppPaths.root.appendingPathComponent("\(name)-work", isDirectory: true)
+        try await launch(binary: binary, model: model, healthPath: "sdcpp/v1/capabilities") { port, key in
+            let manager = FileManager.default
+            for folder in ["models", "output"] {
+                try manager.createDirectory(at: work.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
+            }
+            manager.createFile(atPath: keyFile.path, contents: Data(key.utf8), attributes: [.posixPermissions: 0o600])
+            return (Self.imageArguments(model: model, port: port, keyFile: keyFile, workFolder: work), [:])
+        } loaded: {
+            self.contextSize = 0
+            self.loadOptions = LoadOptions()
+        }
+    }
+
+    /// Starts the server process and waits until it answers.
+    ///
+    /// `prepare` gets the port and the access key chosen for this launch and returns the command
+    /// line and any extra environment. `loaded` records what was loaded, once the process is running.
+    private func launch(binary: EngineBinary, model: URL, healthPath: String,
+                        prepare: (_ port: Int, _ key: String) throws -> (arguments: [String], environment: [String: String]),
+                        loaded: () -> Void) async throws {
         await stop()
         generation += 1
         let myGeneration = generation
@@ -76,10 +119,15 @@ public final class EngineServer {
         let process = Process()
         process.executableURL = binary.url
         process.currentDirectoryURL = binary.url.deletingLastPathComponent()
-        process.arguments = Self.arguments(model: model, port: port, contextSize: contextSize, options: options)
         var environment = ProcessInfo.processInfo.environment
-        environment["LLAMA_API_KEY"] = key  // passed by environment so it does not show in process listings
-        environment.merge(options.environment) { _, ours in ours }
+        do {
+            let prepared = try prepare(port, key)
+            process.arguments = prepared.arguments
+            environment.merge(prepared.environment) { _, ours in ours }
+        } catch {
+            state = .failed(message: "Could not start the engine: \(error.localizedDescription)")
+            throw EngineError("Could not start the engine: \(error.localizedDescription)")
+        }
         process.environment = environment
 
         let pipe = Pipe()
@@ -101,8 +149,7 @@ public final class EngineServer {
         }
 
         state = .loading(modelPath: model.path)
-        self.contextSize = contextSize
-        loadOptions = options
+        loaded()
         do {
             try process.run()
         } catch {
@@ -119,7 +166,7 @@ public final class EngineServer {
         while Date() < deadline {
             guard generation == myGeneration else { throw CancellationError() }
             if case .failed(let message) = state { throw EngineError(message) }
-            if await Self.isHealthy(endpoint) {
+            if await Self.isHealthy(endpoint, path: healthPath) {
                 guard generation == myGeneration, process.isRunning else { continue }
                 state = .ready(modelPath: model.path)
                 saveLog()
@@ -142,9 +189,24 @@ public final class EngineServer {
         ] + options.arguments
     }
 
+    static func imageArguments(model: URL, port: Int, keyFile: URL, workFolder: URL) -> [String] {
+        [
+            "--model", model.path,
+            "--listen-ip", "127.0.0.1",
+            "--listen-port", String(port),
+            "--api-key-file", keyFile.path,
+            // The engine can also manage a folder of models and keep its own copies of pictures. The app
+            // does both itself, so these point at folders of the app's that stay empty.
+            "--model-dir", workFolder.appendingPathComponent("models", isDirectory: true).path,
+            "--output-dir", workFolder.appendingPathComponent("output", isDirectory: true).path,
+            "--no-media-view",
+        ]
+    }
+
     /// Unloads the model and ends the engine process.
     public func stop() async {
         generation += 1
+        try? FileManager.default.removeItem(at: keyFile)
         guard let process else {
             if case .loading = state { state = .stopped }
             if case .ready = state { state = .stopped }
@@ -168,6 +230,7 @@ public final class EngineServer {
         if let process, process.isRunning { process.terminate() }
         process = nil
         try? FileManager.default.removeItem(at: pidFile)
+        try? FileManager.default.removeItem(at: keyFile)
     }
 
     private func processEnded(status: Int32, generation endedGeneration: Int) {
@@ -175,28 +238,37 @@ public final class EngineServer {
         process = nil
         endpointValue = nil
         try? FileManager.default.removeItem(at: pidFile)
+        try? FileManager.default.removeItem(at: keyFile)
         if !partialLine.isEmpty {
             log.append(partialLine)
             partialLine = ""
         }
         saveLog()
-        let reason = Self.failureReason(in: log) ?? "The engine stopped unexpectedly (exit code \(status)). See Settings → Engine → Show Engine Log."
+        let reason = Self.failureReason(in: log) ?? "The engine stopped unexpectedly (exit code \(status)). See Settings → \(settingsTab) → Show Engine Log."
         state = .failed(message: reason)
     }
 
     private func appendLog(_ text: String, generation logGeneration: Int) {
         guard logGeneration == generation else { return }
-        var lines = (partialLine + text).components(separatedBy: "\n")
+        // The image engine redraws a progress bar in place: each redraw ends in a carriage return, not a new line.
+        let plain = text.replacingOccurrences(of: "\u{1B}[K", with: "").replacingOccurrences(of: "\r", with: "\n")
+        var lines = (partialLine + plain).components(separatedBy: "\n")
         partialLine = lines.removeLast()
-        log.append(contentsOf: lines.filter { !$0.isEmpty })
+        log.append(contentsOf: lines.filter { !$0.isEmpty && !Self.isProgressBar($0) })
         if log.count > 500 { log.removeFirst(log.count - 500) }
     }
 
-    /// Removes the timestamp and level llama.cpp puts before each line: "0.05.602.473 E srv  text".
+    /// True for one frame of a progress bar, such as "  |=====>      | 4/20 - 1.81it/s".
+    static func isProgressBar(_ line: String) -> Bool {
+        line.range(of: #"^\s*\|[#=> ]*\|"#, options: .regularExpression) != nil
+    }
+
+    /// Removes what the engines put around each line: llama.cpp's timestamp and level
+    /// ("0.05.602.473 E srv  text"), or stable-diffusion.cpp's level and source file ("[E] text --- main.cpp:350").
     static func clean(_ line: String) -> String {
         var text = line.trimmingCharacters(in: .whitespaces)
-        if let range = text.range(of: #"^\d+\.\d+\.\d+\.\d+\s+[A-Z]\s+"#, options: .regularExpression) {
-            text.removeSubrange(range)
+        for pattern in [#"^\d+\.\d+\.\d+\.\d+\s+[A-Z]\s+"#, #"^\[[A-Z]\]\s+"#, #"\s+---\s+\S+:\d+$"#] {
+            if let range = text.range(of: pattern, options: .regularExpression) { text.removeSubrange(range) }
         }
         return text.trimmingCharacters(in: .whitespaces)
     }
@@ -242,9 +314,10 @@ public final class EngineServer {
         try? log.joined(separator: "\n").write(to: logFile, atomically: true, encoding: .utf8)
     }
 
-    private static func isHealthy(_ endpoint: EngineEndpoint) async -> Bool {
-        var request = URLRequest(url: endpoint.baseURL.appendingPathComponent("health"))
+    private static func isHealthy(_ endpoint: EngineEndpoint, path: String) async -> Bool {
+        var request = URLRequest(url: endpoint.baseURL.appendingPathComponent(path))
         request.timeoutInterval = 2
+        request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
         guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
         return (response as? HTTPURLResponse)?.statusCode == 200
     }
@@ -273,8 +346,8 @@ public final class EngineServer {
 
     /// Ends an engine left running by a previous session that crashed.
     ///
-    /// Only a process whose id this app recorded, and which is still a `llama-server`, is touched.
-    public static func reapOrphan(name: String = "engine") {
+    /// Only a process whose id this app recorded, and which is still that engine's server, is touched.
+    public static func reapOrphan(name: String = "engine", program: String = "llama-server") {
         let pidFile = pidFile(name)
         defer { try? FileManager.default.removeItem(at: pidFile) }
         guard let text = try? String(contentsOf: pidFile, encoding: .utf8),
@@ -282,7 +355,7 @@ public final class EngineServer {
         var buffer = [CChar](repeating: 0, count: 4096)
         guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return }
         let path = String(cString: buffer)
-        guard (path as NSString).lastPathComponent == "llama-server" else { return }
+        guard (path as NSString).lastPathComponent == program else { return }
         kill(pid, SIGTERM)
     }
 }

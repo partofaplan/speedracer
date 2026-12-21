@@ -3,7 +3,8 @@
 A macOS chat app for language models that run entirely on your Mac. It manages a local
 [llama.cpp](https://github.com/ggml-org/llama.cpp) server as its background engine, lets you pull
 models from any repository you configure, and tells you how each model will run on your hardware
-before you download it.
+before you download it. It also makes pictures from a description, with image models run by a
+second engine, [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp).
 
 ## What it does
 
@@ -31,6 +32,9 @@ before you download it.
   folder, a time of day, or you), and it carries out an instruction you wrote in plain words, using
   only the folders, websites and saved logins you gave that automation.
   See [Automations](#automations).
+
+- **Pictures.** A window of its own for image models: describe a picture, watch it form, and keep
+  what you make in a gallery. See [Images](#images).
 
 ## Build and run
 
@@ -215,6 +219,56 @@ password before releasing the keychain item. Both happen again after each rebuil
 ad-hoc signed app looks like a new app to macOS every time it is built. Building with a fixed
 signing identity avoids that: `SPEEDRACER_SIGN_IDENTITY="Your Identity Name" scripts/build-app.sh`.
 
+## Images
+
+**Images** (the toolbar button, or ⇧⌘I) makes pictures from a description. It is separate from
+chat: its own window, its own models, and its own engine.
+
+**The engine** is stable-diffusion.cpp. The window offers to install it the first time: a build for
+your Mac (about 50 MB) from the project's GitHub releases, checked against the published SHA-256.
+The published build needs macOS 26 or later. Settings → Images updates it, or points the app at
+your own `sd-server`.
+
+**The models** come from **Image Models** (the button in the Images window), which searches the
+Hugging Face–compatible hubs you have set up. SpeedRacer runs image models that come as one file,
+in safetensors or GGUF format: Stable Diffusion 1.5, Stable Diffusion 2 and SDXL, and the models
+built on them, including the few-step kinds (Turbo, Lightning, LCM). A repository often holds a
+whole model beside its separate parts, add-ons and other editions, and their names do not say which
+is which. So the app reads the start of each candidate file, where its contents are listed, and
+shows only the files that are whole models. A model file already in a folder you added as a
+repository is listed too, and used in place.
+
+Each file is rated for memory (*Fits*, *Tight fit*, *Too large*), and one is recommended: the one
+that keeps the most of the model's detail while sitting comfortably in memory. Nothing is said
+about speed until a picture has been made on your Mac, because there is no benchmark to predict it
+from; after that, the window says how long the next one should take. For scale, on an M3 Pro a
+Stable Diffusion 1.5 picture (512 × 512, 20 steps) takes about 15 seconds and an SDXL picture
+(1024 × 1024, 25 steps) about two minutes.
+
+**Making a picture.** Type what you want and press Return. A rough view of the picture appears as
+it is drawn, and **Stop** abandons it. Beside the prompt:
+
+- **Shape**: square, portrait, landscape, tall or wide. Each keeps about the number of pixels the
+  model was trained on, which is where it draws best.
+- **Options**: the number of steps, how strictly the prompt is followed (guidance), what to leave
+  out, and whether to repeat a picture exactly. Steps and guidance start at what suits the model:
+  a few-step model gets its 4 steps and almost no guidance without your setting them.
+- **Make the same picture again** fixes the seed, the number that picks the random noise a picture
+  starts from. With the same seed, prompt and settings you get the same picture, so you can change
+  one thing and see what it does.
+
+Pictures are kept in the gallery with the prompt, model, seed and settings that made them. *Use Its
+Prompt and Settings* puts those back. A saved picture is a plain PNG: the prompt and the model's
+location on your Mac are kept beside it in the app's folder, not written into the file, so they do
+not travel with a picture you share.
+
+**Memory.** The image model is loaded when you ask for a picture and unloaded after a few idle
+minutes (Settings → Images). Chat, automations and pictures share your Mac's memory: when the
+image model will not fit beside an idle chat or automation model, that model is unloaded and comes
+back with your next message; the same happens the other way round. Nothing in the middle of an
+answer, a job or a picture is interrupted. The request that needs the room is refused with the
+reason, to try again afterwards.
+
 ## Where things are kept
 
 Everything lives in `~/Library/Application Support/SpeedRacer`:
@@ -230,6 +284,13 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 | `Automations/` | The automations, the history of their runs, and the previous versions of files they rewrote (for undo) |
 | `logins.json` | Saved logins: name, site and kind only. The passwords and tokens are in the macOS keychain (service `dev.speedracer.app.logins`) |
 | `automation-engine.log` | The same, for the second engine automations use |
+| `Image Models/` | Downloaded image models, by repository and model. A model file you put here yourself is listed too |
+| `Image Engine/` | The stable-diffusion.cpp build the app installed |
+| `Images/` | The pictures you made: a PNG each, and a JSON file with its prompt and settings |
+| `image-models.json` | The names and sources of downloaded image models |
+| `image-timings.json` | How long pictures took on this Mac, for saying how long the next will take |
+| `image-engine.log` | The image engine's output since it last started |
+| `image-engine-work/` | Empty folders the image engine is pointed at for things the app does itself |
 
 Each engine listens only on `127.0.0.1`, on a port picked at launch, with a key generated for that
 launch. Engines are stopped when the app quits.
@@ -238,7 +299,8 @@ launch. Engines are stopped when the app quits.
 
 ```
 Sources/SpeedRacerCore   hardware detection, estimates, repositories, downloads, engine control,
-                         and automations (triggers, the tool-calling loop, file and web limits, the login vault)
+                         automations (triggers, the tool-calling loop, file and web limits, the login vault),
+                         and images (reading model files, the image engine's API, estimates, the gallery)
 Sources/SpeedRacer       the SwiftUI app
 Sources/srcheck          command-line probe of the core
 Tests/                   unit tests, and a test that renders the app's views to images
@@ -267,8 +329,20 @@ swift run srcheck automations
 swift run srcheck run /path/to/llama-server /path/to/model.gguf \
     --folder /path/to/folder --plan --instruction "Move each file into a subfolder that suits it."
 
-# The tests of the automation runner save to the data folder, so they run only on a scratch one:
+# Image models: what a hub offers, what a repository's or a local file's contents are, and one picture.
+swift run srcheck image-search dreamshaper
+swift run srcheck image-detail stabilityai/stable-diffusion-xl-base-1.0
+swift run srcheck image-inspect /path/to/model.safetensors
+swift run srcheck image /path/to/sd-server /path/to/model.safetensors "a lighthouse at dusk" \
+    --shape landscape --seed 7 --out lighthouse.png
+
+# The tests of the automation runner and the gallery save to the data folder, so they run only on a scratch one:
 SPEEDRACER_HOME=/tmp/speedracer-scratch scripts/test.sh
+
+# The image engine for real: install it, make pictures with a model you have, stop one, unload.
+# Add SPEEDRACER_IMAGE_DOWNLOAD=1 to also download a model (1.6 GB) through the app's own download path.
+SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.gguf \
+    scripts/test.sh --filter ImageCenterLive
 
 # One test uses the real macOS keychain (under a service name of its own, removed afterwards):
 SPEEDRACER_KEYCHAIN_TEST=1 scripts/test.sh --filter CredentialVaultTests
@@ -286,6 +360,16 @@ Line Tools unaided.
 
 - Models must be in GGUF format, the one llama.cpp loads. MLX and safetensors models are not supported.
 - Chat is text only. Image projector files are skipped.
+- Pictures are made from a description only: no editing an existing picture, no add-ons (LoRA,
+  ControlNet), no upscaling.
+- Image models must come as one file. The newer families that come in several parts (Flux, Stable
+  Diffusion 3, Qwen Image, Z-Image and others), which are most of what is popular on Hugging Face
+  now, are recognized and left out. The image engine can run them; the app does not yet fetch and
+  combine their parts.
+- Stable Diffusion 2 came in a 512-pixel and a 768-pixel edition whose files look alike. The app
+  takes the 768 one unless the file's name says `512`, `base` or `turbo`.
+- The published image engine build needs macOS 26 or later on Apple Silicon. On anything else,
+  build stable-diffusion.cpp yourself and set the path to its `sd-server` in Settings → Images.
 - The Ollama registry has no search, so models there are looked up by exact name. Ollama keeps a
   model's chat template outside the model file; if a model from there replies oddly, get the same
   model from a Hugging Face–compatible hub.

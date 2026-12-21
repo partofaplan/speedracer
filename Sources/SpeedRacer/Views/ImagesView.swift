@@ -1,0 +1,700 @@
+import SpeedRacerCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The Images window: pictures made so far on the left, the chosen or current one in the middle,
+/// and the prompt at the bottom.
+struct ImagesView: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        NavigationSplitView {
+            PictureGallery()
+                .navigationSplitViewColumnWidth(min: 190, ideal: 250, max: 380)
+                .safeAreaInset(edge: .bottom, spacing: 0) { ImageEngineStatusView() }
+        } detail: {
+            PictureCanvas()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .textBackgroundColor))
+                .safeAreaInset(edge: .bottom, spacing: 0) { ImageComposer() }
+                .toolbar {
+                    ToolbarItem(placement: .navigation) {
+                        ImageModelPicker()
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            openWindow(id: "image-models")
+                        } label: {
+                            Label("Image Models", systemImage: "square.stack.3d.up")
+                        }
+                        .help("Browse and download image models")
+                    }
+                }
+        }
+        .navigationTitle("Images")
+        .onAppear { state.refreshLibrary() }
+    }
+}
+
+// MARK: - Gallery
+
+private struct PictureGallery: View {
+    @Environment(AppState.self) private var state
+
+    private let columns = [GridItem(.adaptive(minimum: 92, maximum: 180), spacing: 6)]
+
+    var body: some View {
+        let center = state.images
+        if center.pictures.isEmpty {
+            ContentUnavailableView("No Pictures Yet", systemImage: "photo.on.rectangle.angled",
+                                   description: Text("Pictures you make are kept here."))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 6) {
+                    ForEach(center.pictures) { picture in
+                        PictureThumbnail(picture: picture, isSelected: picture.id == center.selectedPictureID && !center.isWorking)
+                            .onTapGesture { center.selectedPictureID = picture.id }
+                            .contextMenu { PictureActions(picture: picture) }
+                    }
+                }
+                .padding(8)
+            }
+        }
+    }
+}
+
+private struct PictureThumbnail: View {
+    @Environment(AppState.self) private var state
+    let picture: GeneratedImage
+    let isSelected: Bool
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image = state.images.thumbnail(for: picture) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Rectangle().fill(.quaternary)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 3))
+            .contentShape(Rectangle())
+            .accessibilityLabel(picture.request.prompt)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .help(picture.request.prompt)
+    }
+}
+
+/// What can be done with a finished picture, for menus.
+private struct PictureActions: View {
+    @Environment(AppState.self) private var state
+    let picture: GeneratedImage
+
+    var body: some View {
+        Button("Use Its Prompt and Settings") { state.images.reuseSettings(of: picture) }
+        Divider()
+        Button("Copy") { PictureExport.copy(picture) }
+        Button("Save As…") { PictureExport.save(picture) }
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([picture.fileURL]) }
+        Divider()
+        Button("Delete", role: .destructive) { state.images.delete(picture) }
+    }
+}
+
+enum PictureExport {
+    @MainActor static func copy(_ picture: GeneratedImage) {
+        guard let image = NSImage(contentsOf: picture.fileURL) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([image])
+    }
+
+    @MainActor static func save(_ picture: GeneratedImage) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = picture.suggestedFileName
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
+            try FileManager.default.copyItem(at: picture.fileURL, to: destination)
+        } catch {
+            AppState.shared.presentError("Could not save the picture", error.localizedDescription)
+        }
+    }
+}
+
+// MARK: - Canvas
+
+/// The middle of the window: the picture being made, the chosen one, or how to get started.
+private struct PictureCanvas: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        let center = state.images
+        VStack(spacing: 0) {
+            if let job = center.job {
+                JobView(job: job)
+            } else if let picture = center.selectedPicture {
+                FinishedPictureView(picture: picture)
+                    .id(picture.id)
+            } else {
+                ImageWelcomeView()
+            }
+            if let error = center.lastError, center.job == nil {
+                // No fixedSize here: inside a split view it makes the window demand the text's height at
+                // its narrowest width, which pushes everything else out of view.
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .lineLimit(4)
+                    .help(error)
+                    .frame(maxWidth: 760, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+            }
+        }
+    }
+}
+
+private struct JobView: View {
+    let job: ImageCenter.Job
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6))
+                if let data = job.preview, let image = NSImage(data: data) {
+                    // The preview is a small, rough reading of the unfinished picture, so it is shown soft.
+                    Image(nsImage: image)
+                        .resizable()
+                        .interpolation(.medium)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                } else {
+                    ProgressView().controlSize(.large)
+                }
+            }
+            .aspectRatio(CGFloat(job.request.width) / CGFloat(job.request.height), contentMode: .fit)
+            .frame(maxWidth: CGFloat(job.request.width), maxHeight: CGFloat(job.request.height))
+
+            VStack(spacing: 6) {
+                if let fraction = job.progress.fraction {
+                    ProgressView(value: fraction).frame(maxWidth: 320)
+                } else {
+                    ProgressView().progressViewStyle(.linear).frame(maxWidth: 320)
+                }
+                Text(job.progress.label)
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Text(job.request.prompt)
+                    .font(.callout)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 520)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct FinishedPictureView: View {
+    @Environment(AppState.self) private var state
+    let picture: GeneratedImage
+    @ViewState private var image: NSImage?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Group {
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .frame(maxWidth: CGFloat(picture.request.width), maxHeight: CGFloat(picture.request.height))
+                        .contextMenu { PictureActions(picture: picture) }
+                        .accessibilityLabel(picture.request.prompt)
+                } else {
+                    RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6))
+                        .aspectRatio(CGFloat(picture.request.width) / CGFloat(picture.request.height), contentMode: .fit)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(picture.request.prompt)
+                    .textSelection(.enabled)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(facts)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    Button("Use Its Prompt and Settings") { state.images.reuseSettings(of: picture) }
+                        .help("Put this picture's prompt, seed and settings back, to make it again or change it a little")
+                    Button("Copy") { PictureExport.copy(picture) }
+                    Button("Save As…") { PictureExport.save(picture) }
+                    Spacer()
+                    Button(role: .destructive) {
+                        state.images.delete(picture)
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    .help("Delete this picture")
+                }
+                .controlSize(.small)
+            }
+            .frame(maxWidth: 760)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 16)
+        .task(id: picture.id) { image = NSImage(contentsOf: picture.fileURL) }
+    }
+
+    private var facts: String {
+        let request = picture.request
+        var parts = [picture.modelName, "\(request.width) × \(request.height)", "\(request.steps) steps",
+                     "guidance \(String(format: "%g", request.guidance))", "seed \(request.seed)"]
+        if let seconds = picture.seconds { parts.append(seconds < 90 ? "\(Int(seconds.rounded())) s" : String(format: "%.1f min", seconds / 60)) }
+        if !request.negativePrompt.isEmpty { parts.append("without: \(request.negativePrompt)") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Shown before there is a picture: the two things needed first.
+struct ImageWelcomeView: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let center = state.images
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Make pictures on this Mac")
+                        .font(.title.weight(.semibold))
+                    Text("Describe a picture and an image model draws it. Nothing you type leaves your computer.")
+                        .foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 14) {
+                    step(done: center.engineBinary != nil, title: "Image engine") { engineStep }
+                    step(done: state.selectedImageModel != nil, title: "Image model") { modelStep }
+                }
+                if center.canGenerate {
+                    Text("Ready. Describe a picture below.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(32)
+            .frame(maxWidth: 640, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func step(done: Bool, title: String, @ViewBuilder content: () -> some View) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                .font(.title3)
+                .foregroundStyle(done ? Color.green : Color.secondary)
+                .frame(width: 30)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.headline)
+                content()
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    @ViewBuilder private var engineStep: some View {
+        if let binary = state.images.engineBinary {
+            Text("stable-diffusion.cpp\(binary.version.map { " \($0)" } ?? "") · \(binary.originLabel)")
+                .foregroundStyle(.secondary)
+        } else {
+            Text("Pictures are drawn by stable-diffusion.cpp, an open-source engine separate from the one used for chat. It is a one-time download of about 50 MB from the project's GitHub releases.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            EngineInstallButton(title: "Install Image Engine", kind: .image)
+        }
+    }
+
+    @ViewBuilder private var modelStep: some View {
+        if let model = state.selectedImageModel {
+            HStack(spacing: 8) {
+                Text(model.name).foregroundStyle(.secondary)
+                ImageFitBadge(estimate: state.images.estimator.estimate(model.spec))
+            }
+        } else if state.images.installed.isEmpty {
+            Text("Pick an image model from Hugging Face. Each one is checked against this Mac's memory before you download it.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Browse Image Models…") { openWindow(id: "image-models") }
+        } else {
+            Text("\(state.images.installed.count) image models are installed. Choose one in the toolbar.")
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - Composer
+
+private struct ImageComposer: View {
+    @Environment(AppState.self) private var state
+    @FocusState private var promptFocused: Bool
+    @ViewState private var showsOptions = false
+
+    var body: some View {
+        @Bindable var state = state
+        @Bindable var center = state.images
+        VStack(spacing: 6) {
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField(placeholder, text: $center.draft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...6)
+                    .font(.body)
+                    .focused($promptFocused)
+                    .onSubmit(generate)
+                    .disabled(state.selectedImageModel == nil || center.engineBinary == nil)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+
+                if center.isWorking {
+                    Button(action: center.cancel) {
+                        Image(systemName: "stop.circle.fill").font(.system(size: 26))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Stop making this picture")
+                    .keyboardShortcut(".", modifiers: .command)
+                } else {
+                    Button(action: generate) {
+                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 26))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(canGenerate ? Color.accentColor : Color.secondary.opacity(0.5))
+                    .disabled(!canGenerate)
+                    .help("Make the picture (Return). Option-Return adds a line.")
+                }
+            }
+            HStack(spacing: 10) {
+                Picker("Shape", selection: $state.settings.images.shape) {
+                    ForEach(ImageShape.allCases) { shape in
+                        Text(shapeLabel(shape)).tag(shape)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .help("The picture's proportions")
+
+                Button {
+                    showsOptions.toggle()
+                } label: {
+                    Label(optionsLabel, systemImage: "slider.horizontal.3")
+                }
+                .popover(isPresented: $showsOptions, arrowEdge: .top) { ImageOptions() }
+                .help("Steps, guidance, seed, and what to leave out")
+
+                Text(footer)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 860)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+        .onAppear { promptFocused = true }
+    }
+
+    private var placeholder: String {
+        if state.images.engineBinary == nil { return "Install the image engine to start" }
+        if state.selectedImageModel == nil { return "Choose an image model to start" }
+        return "Describe a picture"
+    }
+
+    private var canGenerate: Bool {
+        state.images.canGenerate && !state.images.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func generate() {
+        guard canGenerate else { return }
+        state.images.generate(state.images.draft)
+    }
+
+    private func shapeLabel(_ shape: ImageShape) -> String {
+        guard let model = state.selectedImageModel else { return shape.label }
+        let size = shape.size(for: model.spec)
+        return "\(shape.label) · \(size.width) × \(size.height)"
+    }
+
+    /// Says when something is set away from what the model would choose, so it is not forgotten.
+    private var optionsLabel: String {
+        let settings = state.settings.images
+        var changed = 0
+        if settings.steps != nil { changed += 1 }
+        if settings.guidance != nil { changed += 1 }
+        if settings.seed != nil { changed += 1 }
+        if !settings.negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { changed += 1 }
+        return changed == 0 ? "Options" : "Options (\(changed) set)"
+    }
+
+    private var footer: String {
+        guard let model = state.selectedImageModel else { return "" }
+        let request = state.images.request(prompt: "", for: model)
+        var parts = [model.name, "\(request.steps) steps"]
+        if let seconds = state.images.expectedSeconds(request, with: model) { parts.append(ImageTimings.describe(seconds: seconds)) }
+        parts.append("runs entirely on this Mac")
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// The settings behind the Options button.
+struct ImageOptions: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        @Bindable var state = state
+        let recipe = state.selectedImageModel?.recipe ?? ImageRecipe(steps: 20, guidance: 7)
+        let settings = state.settings.images
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent("Steps") {
+                    HStack {
+                        Slider(value: steps(default: recipe.steps), in: Double(ImageRecipe.stepRange.lowerBound)...Double(ImageRecipe.stepRange.upperBound), step: 1)
+                        Text("\(settings.steps ?? recipe.steps)").monospacedDigit().frame(width: 34, alignment: .trailing)
+                    }
+                }
+                LabeledContent("Guidance") {
+                    HStack {
+                        Slider(value: guidance(default: recipe.guidance), in: ImageRecipe.guidanceRange, step: 0.5)
+                        Text(String(format: "%.1f", settings.guidance ?? recipe.guidance)).monospacedDigit().frame(width: 34, alignment: .trailing)
+                    }
+                }
+                HStack {
+                    Text(modelNote(recipe))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button("Use the Model's") {
+                        state.settings.images.steps = nil
+                        state.settings.images.guidance = nil
+                    }
+                    .disabled(settings.steps == nil && settings.guidance == nil)
+                    .help("Go back to the steps and guidance that suit this model")
+                }
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Make the same picture again", isOn: hasSeed)
+                if settings.seed != nil {
+                    LabeledContent("Seed") {
+                        TextField("Seed", value: seed, format: .number.grouping(.never))
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 140)
+                    }
+                }
+                Text("Each picture starts from random noise, chosen by a number called the seed. The same seed, prompt and settings give the same picture, so you can change one thing and see what it does.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Leave out")
+                TextField("For example: blurry, text, extra fingers", text: $state.settings.images.negativePrompt, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1...3)
+                if recipe.guidance < 2, settings.guidance == nil {
+                    Text("This model pays little attention to what is listed here: it runs with almost no guidance.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(16)
+        .frame(width: 380)
+    }
+
+    private func modelNote(_ recipe: ImageRecipe) -> String {
+        let fewStep = state.selectedImageModel?.spec.isFewStep == true
+        let own = "\(recipe.steps) steps, guidance \(String(format: "%g", recipe.guidance))"
+        return fewStep ? "A few-step model, made for \(own). More steps rarely help it."
+                       : "More steps take longer and add detail up to a point. Guidance is how strictly the prompt is followed. This model suits \(own)."
+    }
+
+    private func steps(default fallback: Int) -> Binding<Double> {
+        Binding(get: { Double(state.settings.images.steps ?? fallback) },
+                set: { state.settings.images.steps = Int($0.rounded()) })
+    }
+
+    private func guidance(default fallback: Double) -> Binding<Double> {
+        Binding(get: { state.settings.images.guidance ?? fallback },
+                set: { state.settings.images.guidance = $0 })
+    }
+
+    private var hasSeed: Binding<Bool> {
+        Binding(get: { state.settings.images.seed != nil },
+                set: { state.settings.images.seed = $0 ? (state.images.selectedPicture?.request.seed ?? ImageRequest.randomSeed()) : nil })
+    }
+
+    private var seed: Binding<Int> {
+        Binding(get: { state.settings.images.seed ?? 0 },
+                set: { state.settings.images.seed = min(max($0, ImageSettings.seedRange.lowerBound), ImageSettings.seedRange.upperBound) })
+    }
+}
+
+// MARK: - Toolbar and status
+
+/// The toolbar menu for choosing which installed image model draws.
+struct ImageModelPicker: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Menu {
+            if state.images.installed.isEmpty {
+                Text("No image models installed yet")
+            }
+            ForEach(state.images.installed) { model in
+                Button {
+                    state.images.select(model)
+                } label: {
+                    if model.id == state.settings.images.selectedModelPath {
+                        Label("\(model.name) — \(model.spec.family.label)", systemImage: "checkmark")
+                    } else {
+                        Text("\(model.name) — \(model.spec.family.label)")
+                    }
+                }
+            }
+            Divider()
+            Button("Get More Image Models…") { openWindow(id: "image-models") }
+        } label: {
+            Label(state.selectedImageModel?.name ?? "Choose an Image Model", systemImage: "paintpalette")
+                .labelStyle(.titleAndIcon)
+        }
+        .help("Choose which model draws")
+    }
+}
+
+/// The image engine's state at the foot of the gallery.
+struct ImageEngineStatusView: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        let center = state.images
+        HStack(spacing: 8) {
+            indicator
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            if case .ready = center.engine.state, !center.isWorking {
+                Button {
+                    center.unloadModel()
+                } label: {
+                    Image(systemName: "eject.fill")
+                }
+                .buttonStyle(.borderless)
+                .help("Unload the image model and free its memory")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    @ViewBuilder private var indicator: some View {
+        switch state.images.engine.state {
+        case .loading:
+            ProgressView().controlSize(.small)
+        case .ready:
+            Image(systemName: "circle.fill").foregroundStyle(.green).imageScale(.small)
+        case .failed:
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        case .stopped:
+            Image(systemName: "circle").foregroundStyle(.secondary).imageScale(.small)
+        }
+    }
+
+    private func name(_ path: String) -> String {
+        state.images.installed.first { $0.id == path }?.name ?? (path as NSString).lastPathComponent
+    }
+
+    private var title: String {
+        switch state.images.engine.state {
+        case .loading: return "Starting image engine…"
+        case .ready: return "Image engine ready"
+        case .failed: return "Image engine problem"
+        case .stopped: return state.images.engineBinary == nil ? "Image engine not installed" : "Image engine idle"
+        }
+    }
+
+    private var subtitle: String {
+        switch state.images.engine.state {
+        case .loading(let path), .ready(let path): return name(path)
+        case .failed(let message): return message
+        case .stopped:
+            return state.images.engineBinary == nil ? "Install it to make pictures" : "The model loads when you ask for a picture"
+        }
+    }
+}
+
+/// The colored pill saying how an image model fits this Mac's memory.
+struct ImageFitBadge: View {
+    let estimate: ImageEstimate
+
+    private var color: Color {
+        switch estimate.fit {
+        case .comfortable: return .green
+        case .tight: return .orange
+        case .tooLarge: return .red
+        }
+    }
+
+    private var symbol: String {
+        switch estimate.fit {
+        case .comfortable: return "checkmark.circle.fill"
+        case .tight: return "exclamationmark.triangle.fill"
+        case .tooLarge: return "xmark.octagon.fill"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).imageScale(.small)
+            Text(estimate.fit.label).lineLimit(1)
+        }
+        .font(.caption.weight(.medium))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .foregroundStyle(color)
+        .background(color.opacity(0.14), in: Capsule())
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+}

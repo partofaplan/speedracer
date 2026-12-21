@@ -78,8 +78,21 @@ public enum LocalScan {
         return nil
     }
 
+    /// What image models converted to GGUF call their architecture. The chat engine cannot load them.
+    static let imageArchitectures: Set<String> = [
+        "sd1", "sd2", "sdxl", "sd3", "flux", "aura", "hidream", "cosmos", "ltxv", "hyvid", "wan", "lumina2",
+        "qwen_image", "qwen_image21", "moss_image", "ideogram",
+    ]
+
+    /// Image models come as GGUF files too, and belong in the image library, not among the chat models.
+    private static func isImageModel(_ meta: GGUFMetadata, at url: URL) -> Bool {
+        if let architecture = meta.architecture { return imageArchitectures.contains(architecture.lowercased()) }
+        // Files made by the image engine's own converter say nothing about themselves, so look at what they hold.
+        return CheckpointContents.read(fileAt: url)?.isImageModel == true
+    }
+
     private static func describe(url: URL, relativePath: String, label: String, bytes: Int64) -> Found? {
-        guard let meta = GGUFMetadata.read(fileAt: url) else { return nil }
+        guard let meta = GGUFMetadata.read(fileAt: url), !isImageModel(meta, at: url) else { return nil }
         let named = ParameterCount.parse(from: label)
         var spec = ModelSpec(bytes: bytes, parameterCount: named?.total, activeFraction: named?.activeFraction,
                              quantization: Quantization.parse(from: label))

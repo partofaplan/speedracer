@@ -41,6 +41,7 @@ final class AppState {
     let hardware = HardwareProfile.detect()
     let engine = EngineServer()
     let automations = AutomationCenter()
+    let images = ImageCenter()
 
     var settings: AppSettings { didSet { if settings != oldValue { JSONFile.save(settings, to: AppPaths.settings, ownerOnly: true) } } }
     var calibration: Calibration { didSet { JSONFile.save(calibration, to: AppPaths.calibration) } }
@@ -52,6 +53,8 @@ final class AppState {
     var downloads: [String: DownloadState] = [:]
     /// The conversation an answer is being generated for, if any.
     var generatingConversationID: UUID?
+    /// Why the chat model was not loaded, when something other than the engine stood in the way.
+    private(set) var loadRefusal: String?
     var freeDiskBytes: Int64?
 
     @ObservationIgnored private var generationTask: Task<Void, Never>?
@@ -70,6 +73,7 @@ final class AppState {
             newConversation()
         }
         refreshEngineBinary()
+        images.refreshEngineBinary(customPath: settings.images.customEnginePath)
         refreshLibrary()
     }
 
@@ -99,6 +103,13 @@ final class AppState {
         installed = ModelLibrary.scan(localFolders: settings.repositories)
         freeDiskBytes = AppPaths.freeDiskBytes()
         if selectedModel == nil { settings.selectedModelPath = chatModels.count == 1 ? chatModels[0].id : nil }
+        images.installed = ImageLibrary.scan(localFolders: settings.repositories)
+        if selectedImageModel == nil { settings.images.selectedModelPath = images.installed.count == 1 ? images.installed[0].id : nil }
+    }
+
+    /// The image model pictures are made with.
+    var selectedImageModel: InstalledImageModel? {
+        images.installed.first { $0.id == settings.images.selectedModelPath }
     }
 
     func delete(_ model: InstalledModel) async {
@@ -153,11 +164,18 @@ final class AppState {
     /// Makes sure the selected model is the one loaded. Returns false, with the engine state explaining why, on failure.
     @discardableResult
     func loadSelectedModel() async -> Bool {
+        loadRefusal = nil
         guard let model = selectedModel, let binary = engineBinary else { return false }
         // A model loaded under other settings is loaded again, which is how a change to them takes effect.
         if case .ready(let path) = engine.state, path == model.id, engine.contextSize == contextSize(for: model),
            engine.loadOptions == settings.loading { return true }
         if case .loading(let path) = engine.state, path == model.id { return await waitUntilLoaded() }
+        // The image engine gives way too, unless it is in the middle of a picture.
+        let wanted = estimate(model.spec)
+        if let refusal = await images.giveWay(toBytes: wanted.memoryBytes, budget: wanted.budgetBytes) {
+            loadRefusal = refusal
+            return false
+        }
         // The automation engine gives way: one model is never loaded twice, and chat comes first when memory is short.
         if let held = automations.engine.loadedModelPath {
             let heldBytes = installed.first { $0.id == held }
@@ -257,8 +275,8 @@ final class AppState {
                 persist(conversationID)
             }
             guard await loadSelectedModel(), let endpoint = engine.endpoint else {
-                var reason = "The model could not be loaded."
-                if case .failed(let message) = engine.state { reason = message }
+                var reason = loadRefusal ?? "The model could not be loaded."
+                if loadRefusal == nil, case .failed(let message) = engine.state { reason = message }
                 updateMessage(conversationID, replyID) { $0.error = Task.isCancelled ? "Stopped." : reason }
                 return
             }
@@ -391,18 +409,35 @@ final class AppState {
 
     func download(_ variant: ModelVariant, of model: RepoModel) {
         guard let repo = repository(model.repositoryID), !variant.files.isEmpty else { return }
-        if case .downloading = downloads[variant.id]?.status { return }
+        download(id: variant.id, bytes: variant.bytes) { DownloadJob(variant: variant, model: model, repository: repo) }
+    }
+
+    /// Where an image model's file lives once downloaded.
+    func installedImageModel(for variant: ImageVariant, of model: RepoModel) -> InstalledImageModel? {
+        guard let repo = repository(model.repositoryID) else { return nil }
+        let path = DownloadJob.folder(repository: repo, modelID: model.id, root: AppPaths.imageModels)
+            .appendingPathComponent(DownloadJob.sanitize(variant.file.fileName)).standardizedFileURL.path
+        return images.installed.first { $0.url.standardizedFileURL.path == path }
+    }
+
+    func download(_ variant: ImageVariant, of model: RepoModel) {
+        guard let repo = repository(model.repositoryID) else { return }
+        download(id: variant.id, bytes: variant.bytes) { DownloadJob(variant: variant, model: model, repository: repo) }
+    }
+
+    /// Starts a download, or picks up one that failed, and keeps `downloads` in step with it.
+    private func download(id: String, bytes: Int64, makeJob: () -> DownloadJob) {
+        if case .downloading = downloads[id]?.status { return }
         freeDiskBytes = AppPaths.freeDiskBytes()
-        if let free = freeDiskBytes, free < variant.bytes + (Int64(1) << 30) {
-            downloads[variant.id] = DownloadState(
-                status: .failed("Not enough disk space: this needs \(ByteFormat.gigabytes(variant.bytes)) and \(ByteFormat.gigabytes(free)) is free."),
-                total: variant.bytes)
+        if let free = freeDiskBytes, free < bytes + (Int64(1) << 30) {
+            downloads[id] = DownloadState(
+                status: .failed("Not enough disk space: this needs \(ByteFormat.gigabytes(bytes)) and \(ByteFormat.gigabytes(free)) is free."),
+                total: bytes)
             return
         }
-        let job = downloadJobs[variant.id] ?? DownloadJob(variant: variant, model: model, repository: repo)
-        downloadJobs[variant.id] = job
-        downloads[variant.id] = DownloadState(written: job.completedBytes, total: variant.bytes)
-        let id = variant.id
+        let job = downloadJobs[id] ?? makeJob()
+        downloadJobs[id] = job
+        downloads[id] = DownloadState(written: job.completedBytes, total: bytes)
         job.start(
             progress: { written, speed in
                 guard var state = AppState.shared.downloads[id], state.status == .downloading else { return }
