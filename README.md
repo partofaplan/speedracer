@@ -40,7 +40,8 @@ second engine, [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion
   See [Automations](#automations).
 
 - **Pictures.** A window of its own for image models: describe a picture, watch it form, and keep
-  what you make in a gallery. See [Images](#images).
+  what you make in a gallery. For each model, one page shows the helper files it needs and the
+  style add-ons made for it, to download and switch on. See [Images](#images).
 
 ## Build and run
 
@@ -296,6 +297,56 @@ Prompt and Settings* puts those back. A saved picture is a plain PNG: the prompt
 location on your Mac are kept beside it in the app's folder, not written into the file, so they do
 not travel with a picture you share.
 
+**Starting from a picture.** *Use as Starting Point* on a finished picture makes the next one from
+it. A strip above the prompt shows which picture that is, and how it is used:
+
+- **Keep the Person and Scene.** The model is shown the picture and draws a new one with the same
+  person and place, changed as the prompt says: "the same man, now sitting on a crate mending a
+  net, evening light". The new picture can be any shape. Only a model made for editing as well as
+  drawing can do this, which among the families the app runs is FLUX.2 klein 4B. With another
+  model chosen, the strip offers to switch to one that can, when one is installed.
+- **Draw Over It.** The new picture is drawn on top of the old one, in the same shape, and
+  **Change** sets how far it may move from it. The layout and colours carry over; a face does not,
+  and drifts further the more change is allowed. Every model can do this, and it is quicker than a
+  plain picture because the early steps are skipped (9 of 20 at 40 percent).
+
+*Continue from each new picture* moves the starting point on as pictures are finished, for a run
+of pictures that follow one another. A picture's details say when it was made from another, with a
+link to that one while it is still in the gallery, and *Use Its Prompt and Settings* brings the
+starting point back too.
+
+Measured on the M3 Pro with FLUX.2 klein 4B at about 1024 × 1024: a picture that keeps the person
+and scene took 100 seconds where a plain one took 35 to 40, because the model works on both
+pictures at once, and memory peaked at 10.0 GB instead of 9.7. The app times the two kinds apart,
+so the time it promises for one is not thrown off by the other.
+
+**Add-ons and helpers.** An add-on (a LoRA file) changes how a model draws: a style, a subject, a
+look. Each is made for one family of models and does nothing useful with another, and a hub does
+not sort them that way. So the app does: **Image Models → Add-ons & Helpers** is a page about one
+model you have installed (the puzzle-piece button on its row opens it for that model, as does
+**Find More…** behind the **Add-ons** button under the prompt). It shows:
+
+- **Helpers**: the shared parts the model needs, whether each is on your Mac, and **Get Parts**
+  when one is missing. A one-file model says it needs none.
+- **On This Mac**: the add-ons you have that fit this model, each with a switch and a strength.
+  Add-ons for other models are listed below them, to be seen and removed.
+- **On the hub**: add-ons made for this model's family, most downloaded first, and a search within
+  them. The app reads the start of each file in a repository and offers only those whose layers
+  match the family, so a repository that holds add-ons for several families shows the right ones.
+
+A download is turned on for the model it was chosen for. An add-on is on per model, and stays on
+for every picture that model makes until you turn it off; **Add-ons** under the prompt in the
+Images window has the same switches. Strength 1 is what its maker intended; lower blends it with
+the model's own look. When a maker names words that bring the add-on out, the app keeps them with
+the download and offers them as buttons that add to the prompt. A picture's details say which
+add-ons it was drawn with, and *Use Its Prompt and Settings* turns those back on.
+
+An add-on needs no reload of the model and costs little. Measured on the M3 Pro at 768 × 768, one
+add-on (27 to 185 MB) made a picture 3 to 13 percent slower and took 0.1 to 0.2 GB more memory,
+across the five families tried (all but Stable Diffusion 2). The app has the engine apply add-ons while it draws rather than fold
+them into the model, because folding one into an uncompressed model doubled the engine's memory
+when tried (9.7 GB to 16.4 GB for FLUX.2 klein) and kept it after the add-on was turned off.
+
 **Memory.** The image model is loaded when you ask for a picture and unloaded after a few idle
 minutes (Settings → Images). Chat, automations and pictures share your Mac's memory: when the
 image model will not fit beside an idle chat or automation model, that model is unloaded and comes
@@ -320,9 +371,11 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 | `automation-engine.log` | The same, for the second engine automations use |
 | `Image Models/` | Downloaded image models, by repository and model. A model file you put here yourself is listed too |
 | `Image Models/Parts/` | The files image models share (prompt readers and pixel decoders), one folder per source repository |
+| `Image Models/Add-ons/` | Downloaded add-ons, one folder per source repository. An add-on file you put here yourself is listed too |
 | `Image Engine/` | The stable-diffusion.cpp build the app installed |
 | `Images/` | The pictures you made: a PNG each, and a JSON file with its prompt and settings |
 | `image-models.json` | The names and sources of downloaded image models |
+| `image-addons.json` | The names, sources and prompt words of downloaded add-ons |
 | `image-timings.json` | How long pictures took on this Mac, for saying how long the next will take |
 | `image-engine.log` | The image engine's output since it last started |
 | `image-engine-work/` | Empty folders the image engine is pointed at for things the app does itself |
@@ -372,6 +425,21 @@ swift run srcheck image /path/to/sd-server /path/to/model.safetensors "a lightho
     --shape landscape --seed 7 --out lighthouse.png
 # (For a model that comes in parts, `image` says where it expects the shared parts to be.)
 
+# Add-ons: what a hub offers for a family (sd1, sd2, sdxl, zImage, flux1, flux2Klein4B), which files of a
+# repository fit it, what a local file was made for, what is installed, and a picture drawn with one.
+swift run srcheck addon-search sdxl "pixel art"
+swift run srcheck addon-detail sdxl nerijs/pixel-art-xl
+swift run srcheck addon-inspect /path/to/add-on.safetensors
+swift run srcheck addon-list
+swift run srcheck image /path/to/sd-server /path/to/model.safetensors "a lighthouse at dusk" \
+    --addon pixel-art-xl=0.8 --out lighthouse.png
+
+# A picture that starts from another: keeping its person and scene (FLUX.2 klein), or drawn over it by an amount.
+swift run srcheck image /path/to/sd-server /path/to/flux-2-klein-4b.safetensors \
+    "the same man, now steering a fishing boat" --from fisherman.png --shape tall --out boat.png
+swift run srcheck image /path/to/sd-server /path/to/model.safetensors "the same pier, as an oil painting" \
+    --from fisherman.png --redraw 0.5 --out painting.png
+
 # The tests of the automation runner and the gallery save to the data folder, so they run only on a scratch one:
 SPEEDRACER_HOME=/tmp/speedracer-scratch scripts/test.sh
 
@@ -396,12 +464,43 @@ plugin ships only with Xcode, so views use `@ViewState`, an alias for the same p
 And `scripts/test.sh` exists because SwiftPM does not find the Swift Testing plugin in the Command
 Line Tools unaided.
 
+# An add-on, end to end: find the files a repository has for a model's family, download one, make
+# pictures with it on and off, delete it.
+SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.safetensors \
+    SPEEDRACER_IMAGE_ADDON=owner/repository scripts/test.sh --filter ImageAddOnLive
+
+# Starting from a picture, end to end: keep its person and scene (with a model that can), draw over it,
+# make a run of pictures. A model that comes in parts needs its parts in the scratch folder's Image Models/Parts.
+SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.safetensors \
+    SPEEDRACER_IMAGE_START=1 scripts/test.sh --filter ImageStartingPointLive
+
 ## Limits
 
 - Models must be in GGUF format, the one llama.cpp loads. MLX and safetensors models are not supported.
 - Chat is text only. Image projector files are skipped.
-- Pictures are made from a description only: no editing an existing picture, no add-ons (LoRA,
-  ControlNet), no upscaling.
+- A picture can start from one in the gallery, not from a file of your own, and from one picture
+  at a time. There is no painting over part of a picture (inpainting) and no upscaling.
+- Keeping a picture's person and scene is offered for FLUX.2 klein 4B only. It was tried with the
+  few-step edition; the base edition is the same family and is offered too, untried. FLUX.1's own
+  editing model (Kontext) is not among the models the app runs. What is kept is what the model
+  manages to keep. The likeness held in the pictures tried, each made from one earlier picture; a
+  long run in which each is made from the last was not tried, and such runs usually drift, so
+  starting each from the first picture is the safer way to keep a person the same.
+- Drawing over a picture with a few-step model is coarse, since there are only a few steps to
+  skip: of four steps, the engine drew three at 50 percent change and all four at 75.
+- Add-ons are LoRA files in safetensors format (LoHa and LoKr files are recognised too, but none
+  has been tried). ControlNet, embeddings and upscalers are not supported. The engine reads
+  add-ons only from the app's own folder, so one in a folder you added as a repository is not used
+  in place.
+- An add-on's family is read from the file. When the file does not say, the hub page's word is
+  taken and the row says so. FLUX.1 add-ons in the XLabs layout are not offered: the image engine
+  does not read them. A repository with many files has its first 24 candidates read; the page says
+  how many were not.
+- Add-ons that cut the number of steps a model needs (LCM, Lightning, Hyper-SD, Turbo-Alpha) work,
+  but the app does not change Steps and Guidance for them: it warns, and you set both to what the
+  add-on's page says.
+- The add-on list a page opens with leaves out repositories the hub marks as not for all
+  audiences. A search shows whatever matches.
 - Of the image model families that come in parts, the app runs Z-Image, FLUX.1 and FLUX.2 klein
   4B. Others (Stable Diffusion 3, Qwen Image, FLUX.2 dev and klein 9B, Chroma and more) are left
   out: the image engine can run them, but the app does not know their parts yet. One prompt reader

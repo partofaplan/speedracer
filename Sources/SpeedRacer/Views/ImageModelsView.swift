@@ -19,6 +19,9 @@ struct ImageModelsView: View {
                     Label("Installed", systemImage: "internaldrive")
                         .badge(state.images.installed.count)
                         .tag(BrowserSource.installed)
+                    Label("Add-ons & Helpers", systemImage: "puzzlepiece.extension")
+                        .badge(state.images.addOns.count)
+                        .tag(BrowserSource.addOns)
                 }
                 Section("Hubs") {
                     ForEach(hubs) { hub in
@@ -30,11 +33,16 @@ struct ImageModelsView: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)
         } detail: {
             VStack(spacing: 0) {
-                ImageHardwareSummary()
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                Divider()
+                // The add-ons page is about one model, and says what that model needs in its own heading.
+                if source != .addOns {
+                    ImageHardwareSummary()
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    Divider()
+                }
                 switch source {
+                case .addOns:
+                    ImageAddOnsPane(hubs: hubs)
                 case .repository(let id):
                     if let hub = hubs.first(where: { $0.id == id }) {
                         ImageHubPane(config: hub)
@@ -105,10 +113,12 @@ private struct InstalledImagesPane: View {
                         .padding(.vertical, 4)
                 }
                 SharedPartsRow()
+                AddOnsSummaryRow()
             }
             .listStyle(.inset)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                StorageSummary(bytes: state.images.installed.map(\.spec.bytes), sharedBytes: state.images.sharedParts.reduce(0) { $0 + $1.bytes })
+                StorageSummary(bytes: state.images.installed.map(\.spec.bytes), sharedBytes: state.images.sharedParts.reduce(0) { $0 + $1.bytes },
+                               addOnBytes: state.images.addOns.reduce(0) { $0 + $1.bytes })
             }
             .confirmsDeleting($pendingDelete)
         }
@@ -130,7 +140,7 @@ struct InstalledImageRow: View {
                     Text(model.name).font(.headline).lineLimit(1)
                     ModelStatusPill(isLoaded: state.images.engine.loadedModelPath == model.id, isSelected: isSelected)
                 }
-                Text(ImageModelText.facts(model.spec, extra: [model.source]))
+                Text(ImageModelText.facts(model.spec, extra: [model.source] + (addOnsOn > 0 ? ["\(addOnsOn) add-on\(addOnsOn == 1 ? "" : "s") on"] : [])))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -160,9 +170,16 @@ struct InstalledImageRow: View {
             } else {
                 ImagePartsAction(model: model)
             }
+            Button(action: showAddOns) {
+                Label("Add-ons & Helpers", systemImage: "puzzlepiece.extension")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .help("Find the add-ons and helper files that go with this model")
             InstalledFileButtons(url: model.url, isManaged: model.isManaged) { pendingDelete = .image(model) }
         }
         .contextMenu {
+            Button("Add-ons & Helpers…", action: showAddOns)
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([model.url]) }
             if model.isManaged {
                 Button("Delete…", role: .destructive) { pendingDelete = .image(model) }
@@ -214,6 +231,13 @@ struct SharedPartsRow: View {
 }
 
 extension InstalledImageRow {
+    fileprivate var addOnsOn: Int { state.images.uses(for: model).count }
+
+    fileprivate func showAddOns() {
+        state.showAddOns(for: model)
+        openWindow(id: "image-models")
+    }
+
     fileprivate var missingNote: String {
         let missing = model.missingParts
         let size = ByteFormat.gigabytes(missing.reduce(0) { $0 + $1.bytes })
@@ -222,7 +246,7 @@ extension InstalledImageRow {
 }
 
 /// Fetches the shared parts an installed model lacks, and shows how that is going.
-private struct ImagePartsAction: View {
+struct ImagePartsAction: View {
     @Environment(AppState.self) private var state
     let model: InstalledImageModel
 
@@ -572,6 +596,17 @@ struct ImageModelDetailView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 12)
                 ImageVariantAction(variant: variant, model: detail.model, estimate: estimate)
+            }
+            if let installed = state.installedImageModel(for: variant, of: detail.model) {
+                Divider()
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: "puzzlepiece.extension")
+                        .foregroundStyle(.secondary)
+                    Text("On this Mac. Next, see the add-ons made for \(variant.spec.family.label) models\(variant.spec.family.isSingleFile ? "" : ", and the helper files this one runs with").")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 12)
+                    Button("Add-ons & Helpers…") { state.showAddOns(for: installed) }
+                }
             }
         }
         .padding(14)

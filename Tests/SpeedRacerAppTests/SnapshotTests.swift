@@ -194,6 +194,83 @@ struct SnapshotTests {
         }
         try await render(ImageEngineSettings(), width: 560, height: 560, name: "26-settings-images")
 
+        // The next picture starting from an earlier one: with a model that can keep its person and scene, and with one that cannot.
+        if let source = center.pictures.first(where: { $0.request.width != $0.request.height }) ?? center.pictures.first {
+            let before = state.settings
+            center.selectedPictureID = source.id
+            center.startFrom(source)
+            for model in center.installed where model.isReady {
+                center.select(model)
+                try await render(ImagesView(), width: 1120, height: 760, name: "36-start-from-\(model.spec.family.rawValue)")
+            }
+            if let keeper = center.modelsThatKeep.first {
+                center.select(keeper)
+                center.startingPoint?.use = .redraw
+                center.startingPoint?.change = 0.35
+                try await render(ImagesView(), width: 1120, height: 760, name: "36-start-from-draw-over")
+                try await render(ImagesView(), width: 900, height: 600, name: "36-start-from-small-window")
+                try await render(ImagesView(), width: 1120, height: 760, name: "36-start-from-dark", appearance: .darkAqua)
+                center.startingPoint?.use = .keep
+                // A picture made that way, and one being made.
+                var request = center.request(prompt: "the same lighthouse in a winter storm, waves over the rocks", for: keeper)
+                request.seed = 77
+                let size = (request.width, request.height)
+                try center.add(GeneratedImage(request: request, modelName: keeper.name, modelPath: keeper.id, seconds: 96),
+                               png: try samplePicture(width: size.0, height: size.1, hue: 0.58))
+                try await render(ImagesView(), width: 1120, height: 760, name: "36-made-from-a-picture")
+                var job = ImageCenter.Job(request: request, modelName: keeper.name)
+                job.progress = ImageProgress(stage: .studyingPicture)
+                center.showJob(job)
+                try await render(ImagesView(), width: 1120, height: 760, name: "36-start-from-working")
+                center.showJob(nil)
+                if let made = center.pictures.first { center.delete(made) }
+            }
+            center.clearStartingPoint()
+            state.settings = before
+        }
+
+        // What goes with a model: its helpers, the add-ons here that fit it, and those on the hub.
+        let hubs = state.settings.repositories.filter { $0.kind == .huggingFace }
+        for (index, model) in center.installed.enumerated() {
+            state.showAddOns(for: model)
+            try await render(ImageModelsView(), width: 1180, height: 760, name: "32-addons-page-\(index + 1)-\(model.spec.family.rawValue)", wait: 8)
+        }
+        if let model = center.installed.first(where: { !center.addOns(for: $0).isEmpty }), let addOn = center.addOns(for: model).first {
+            let before = state.settings
+            state.showAddOns(for: model)
+            try await render(ImageModelsView(), width: 1180, height: 760, name: "32-addons-page-dark", wait: 8, appearance: .darkAqua)
+            try await render(InstalledAddOnDetail(addOn: addOn, model: model) {}, width: 640, height: 420, name: "33-addon-off")
+            center.setOn(true, addOn, for: model)
+            center.setStrength(0.7, of: addOn, for: model)
+            center.select(model)
+            try await render(InstalledAddOnDetail(addOn: addOn, model: model) {}, width: 640, height: 460, name: "33-addon-on")
+            try await render(ImageAddOnsPopover(model: model), width: 380, height: 360, name: "34-addons-popover")
+            try await render(ImagesView(), width: 1120, height: 760, name: "34-images-with-add-on")
+            try await render(ImageModelsView(), width: 1180, height: 760, name: "32-addons-page-on", wait: 8)
+            state.imageBrowserSource = .installed
+            try await render(ImageModelsView(), width: 1180, height: 700, name: "25-image-models-installed-add-ons")
+            if let hub = hubs.first {
+                var repo = RepoModel(id: "artificialguybr/pixelartredmond-1-5v-pixel-art-loras-for-sd-1-5", repositoryID: hub.id,
+                                     name: "pixelartredmond-1-5v-pixel-art-loras-for-sd-1-5", author: "artificialguybr")
+                repo.downloads = 3991
+                repo.webURL = URL(string: "https://huggingface.co/\(repo.id)")
+                try await render(AddOnRepoDetailView(repo: repo, config: hub, model: model), width: 720, height: 520, name: "35-addon-on-hub", wait: 8)
+            }
+            state.settings = before
+        }
+        // An add-on made for a model the page is not showing: with a model it fits on this Mac, and without.
+        for model in center.installed {
+            if let stray = center.addOns.first(where: { !$0.fits(model.spec.family) }) {
+                let hasHome = center.installed.contains { stray.fits($0.spec.family) }
+                try await render(InstalledAddOnDetail(addOn: stray, model: model) {}, width: 640, height: 360,
+                                 name: "33-addon-elsewhere-\(hasHome ? "has-model" : "no-model")-\(model.spec.family.rawValue)")
+            }
+        }
+        if let model = center.installed.first(where: { center.addOns(for: $0).isEmpty && $0.isReady }) {
+            try await render(ImageAddOnsPopover(model: model), width: 380, height: 220, name: "34-addons-popover-none")
+        }
+        state.imageBrowserSource = .installed
+
         if let hub = state.settings.repositories.first(where: { $0.kind == .huggingFace }) {
             try await render(ImageHubPane(config: hub), width: 980, height: 700, name: "27-image-hub", wait: 8)
             func model(_ id: String, family: String?) -> RepoModel {

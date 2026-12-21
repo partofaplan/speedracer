@@ -5,6 +5,8 @@ import SwiftUI
 enum BrowserSource: Hashable {
     case installed
     case repository(UUID)
+    /// Image Models only: what goes with one image model.
+    case addOns
 }
 
 struct ModelBrowserView: View {
@@ -103,6 +105,7 @@ struct InstalledPane: View {
     var body: some View {
         let pictureModels = state.images.installed
         let sharedBytes = state.images.sharedParts.reduce(0) { $0 + $1.bytes }
+        let addOnBytes = state.images.addOns.reduce(0) { $0 + $1.bytes }
         if state.installed.isEmpty, pictureModels.isEmpty {
             ContentUnavailableView {
                 Label("No Models Yet", systemImage: "square.stack.3d.up.slash")
@@ -130,14 +133,15 @@ struct InstalledPane: View {
                                 .padding(.vertical, 4)
                         }
                         SharedPartsRow()
+                        AddOnsSummaryRow()
                     } header: {
-                        Text(StorageSummary.heading("Image models", bytes: pictureModels.map(\.spec.bytes) + [sharedBytes]))
+                        Text(StorageSummary.heading("Image models", bytes: pictureModels.map(\.spec.bytes) + [sharedBytes, addOnBytes]))
                     }
                 }
             }
             .listStyle(.inset)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                StorageSummary(bytes: state.installed.map(\.spec.bytes) + pictureModels.map(\.spec.bytes), sharedBytes: sharedBytes)
+                StorageSummary(bytes: state.installed.map(\.spec.bytes) + pictureModels.map(\.spec.bytes), sharedBytes: sharedBytes, addOnBytes: addOnBytes)
             }
             .confirmsDeleting($pendingDelete)
         }

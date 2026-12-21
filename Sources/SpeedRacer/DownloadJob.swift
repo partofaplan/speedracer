@@ -64,6 +64,21 @@ final class DownloadJob {
         for (part, file) in extras { otherFolders[Self.sanitize(file.fileName)] = part.folder }
     }
 
+    /// An add-on, into the add-ons folder. `whenInstalled` gets where the file is within that folder.
+    convenience init(addOn variant: AddOnVariant, record: ImageAddOnRecord, whenInstalled: @escaping (String) -> Void) {
+        let destination = Self.addOnURL(for: variant)
+        self.init(files: [variant.file], headers: variant.headers, folder: destination.deletingLastPathComponent()) { installed in
+            let path = Self.relativePath(of: installed, in: AppPaths.imageAddOns)
+            ImageAddOnLibrary.record(record, forRelativePath: path)
+            whenInstalled(path)
+        }
+    }
+
+    /// Where an add-on's file lives once downloaded.
+    static func addOnURL(for variant: AddOnVariant) -> URL {
+        variant.relativePath.split(separator: "/").reduce(AppPaths.imageAddOns) { $0.appendingPathComponent(sanitize(String($1))) }
+    }
+
     private static func relativePath(of url: URL, in root: URL) -> String {
         let path = url.standardizedFileURL.path
         let prefix = root.standardizedFileURL.path

@@ -33,6 +33,13 @@ usage: srcheck <command>
       --shape <square|portrait|landscape|tall|wide>
       --steps <n>  --guidance <n>  --seed <n>  --negative <text>
       --no-previews                do not ask for a look at the picture while it is drawn
+      --addon <path>[=strength]    apply an add-on from the add-ons folder (repeatable); see addon-list
+      --from <picture.png>         start from a picture: keep its person and scene (FLUX.2 klein), or draw over it
+      --redraw <0.2-0.9>           with --from, draw over the picture, changing it this much (the only way for most models)
+  addon-search <family> [query]    add-ons on Hugging Face for a family: sd1, sd2, sdxl, zImage, flux1 or flux2Klein4B
+  addon-detail <family> <model id> the files of a repository that are add-ons for that family
+  addon-inspect <file>             which family an add-on file on this Mac was made for
+  addon-list                       the add-ons in the app's folder
   automations                      the saved automations and what each may use
   run <llama-server> <model.gguf> --instruction <text> [options]
                                    run one automation job with a model, printing each step
@@ -254,7 +261,35 @@ func run() async -> Int32 {
             settings.guidance = value("--guidance").flatMap(Double.init)
             settings.negativePrompt = value("--negative") ?? ""
             settings.seed = value("--seed").flatMap(Int.init)
-            let request = ImageRequest(prompt: arguments[3], settings: settings, recipe: recipe, size: size)
+            let installed = ImageAddOnLibrary.scan()
+            let uses = try arguments.indices.filter { arguments[$0] == "--addon" && $0 + 1 < arguments.count }.map { index -> ImageAddOnUse in
+                let parts = arguments[index + 1].split(separator: "=", maxSplits: 1).map(String.init)
+                guard let addOn = installed.first(where: { $0.path == parts[0] || $0.name == parts[0] }) else {
+                    throw EngineError("No add-on “\(parts[0])” in \(AppPaths.imageAddOns.path). Run addon-list to see what is there.")
+                }
+                if !addOn.fits(spec.family) { print("note: \(addOn.name): \(addOn.familyLabel)") }
+                return ImageAddOnUse(path: addOn.path, name: addOn.name, strength: parts.count > 1 ? Double(parts[1]) ?? 1 : 1)
+            }
+            var request = ImageRequest(prompt: arguments[3], settings: settings, recipe: recipe, size: size, addOns: uses)
+            var basisPNG: Data?
+            if let from = value("--from") {
+                let data = try Data(contentsOf: URL(fileURLWithPath: from))
+                guard let fromSize = ImageBasisPicture.size(of: data) else { throw EngineError("\(from) is not a picture.") }
+                let asked = ImageBasis(pictureID: UUID(), use: value("--redraw") == nil ? .keep : .redraw,
+                                       change: value("--redraw").flatMap(Double.init) ?? ImageBasis.usualChange)
+                let basis = asked.resolved(for: spec.family)
+                if basis.use != asked.use { print("note: \(spec.family.label) models cannot keep a picture's person and scene, so this one is drawn over.") }
+                if basis.use == .redraw {
+                    // A picture drawn over another keeps its proportions, unless a shape was asked for.
+                    let kept = value("--shape") == nil ? ImageShape.nearest(toWidth: fromSize.width, height: fromSize.height).size(for: spec) : size
+                    request.width = kept.width
+                    request.height = kept.height
+                    basisPNG = ImageBasisPicture.fitted(data, width: request.width, height: request.height)
+                } else {
+                    basisPNG = data
+                }
+                request.basis = basis
+            }
             let missing = spec.family.companions.filter { !$0.isOnDisk }
             guard missing.isEmpty else {
                 throw EngineError("\(spec.family.label) models need parts that are not here:\n" + missing.map { "  \($0.localURL.path)  (\($0.id))" }.joined(separator: "\n"))
@@ -262,7 +297,9 @@ func run() async -> Int32 {
             let estimate = ImageEstimator(hardware: HardwareProfile.detect()).estimate(spec, megapixels: request.megapixels)
             print("\(spec.family.label)\(spec.isFewStep ? " (few-step)" : ""), \(spec.precision ?? "unknown precision"), \(ByteFormat.gigabytes(spec.bytes))"
                 + (spec.family.isSingleFile ? "" : " + \(ByteFormat.gigabytes(spec.family.companionBytes)) of shared parts") + ". \(estimate.explanation)")
-            print("\(request.width)x\(request.height), \(request.steps) steps, guidance \(request.shownGuidance), seed \(request.seed)")
+            print("\(request.width)x\(request.height), \(request.steps) steps, guidance \(request.shownGuidance), seed \(request.seed)"
+                + (uses.isEmpty ? "" : ", with \(uses.map(\.label).joined(separator: ", "))")
+                + (request.basis.map { ", \($0.summary)" } ?? ""))
 
             let engine = EngineServer(name: "srcheck-image-engine", settingsTab: "Images")
             let binary = EngineBinary(url: URL(fileURLWithPath: arguments[1]), origin: .custom, version: nil)
@@ -273,7 +310,7 @@ func run() async -> Int32 {
             var previews = 0
             var last = ""
             do {
-                for try await event in ImageClient.generate(endpoint: endpoint, request: request, previews: !arguments.contains("--no-previews")) {
+                for try await event in ImageClient.generate(endpoint: endpoint, request: request, basisPNG: basisPNG, previews: !arguments.contains("--no-previews")) {
                     switch event {
                     case .progress(let progress):
                         if progress.label != last { print(progress.label) }
@@ -292,6 +329,44 @@ func run() async -> Int32 {
             }
             await engine.stop()
             print("engine state after stop: \(engine.state)")
+
+        case "addon-search" where arguments.count >= 2:
+            guard let hub = repository("hf") as? HuggingFaceRepository else { throw EngineError("no hub") }
+            guard let family = ImageFamily(rawValue: arguments[1]) else { throw EngineError("Families: \(ImageFamily.allCases.map(\.rawValue).joined(separator: ", "))") }
+            let found = try await hub.searchAddOns(arguments.dropFirst(2).joined(separator: " "), for: family)
+            for model in found {
+                print("\(pad(model.id, 72)) \(model.downloads.map { "\($0) downloads" } ?? "")")
+            }
+            print("\(found.count) repositories with add-ons for \(family.label)")
+
+        case "addon-detail" where arguments.count >= 3:
+            guard let hub = repository("hf") as? HuggingFaceRepository else { throw EngineError("no hub") }
+            guard let family = ImageFamily(rawValue: arguments[1]) else { throw EngineError("Families: \(ImageFamily.allCases.map(\.rawValue).joined(separator: ", "))") }
+            let parts = arguments[2].split(separator: "/", maxSplits: 1).map(String.init)
+            let detail = try await hub.addOnDetail(of: RepoModel(id: arguments[2], repositoryID: hub.config.id, name: parts.last ?? arguments[2]), for: family)
+            for variant in detail.variants {
+                print("\(pad(variant.file.fileName, 64)) \(pad(ByteFormat.fileSize(variant.bytes), 10)) "
+                    + (variant.contents.family.map { "file says \($0.label)" } ?? "file does not say; page says \(detail.statedFamily?.label ?? "nothing")"))
+            }
+            print("\(detail.variants.count) add-ons for \(family.label), \(detail.otherFiles) other files, \(detail.uncheckedFiles) not checked. Page names: \(detail.statedFamily?.label ?? "no family the app runs")."
+                + (detail.triggerWords.isEmpty ? "" : " Words to use: \(detail.triggerWords.joined(separator: ", ")).") + (detail.note.map { " \($0)" } ?? ""))
+
+        case "addon-inspect" where arguments.count >= 2:
+            guard let contents = AddOnContents.read(fileAt: URL(fileURLWithPath: arguments[1])) else {
+                print("Not an add-on file the app recognizes.")
+                break
+            }
+            print(contents.family.map { "An add-on for \($0.label) models." }
+                ?? contents.otherFamily.map { "An add-on for \($0), which SpeedRacer does not run." }
+                ?? "An add-on, but its file does not settle which models it fits.")
+
+        case "addon-list":
+            let addOns = ImageAddOnLibrary.scan()
+            for addOn in addOns {
+                print("\(pad(addOn.path, 84)) \(pad(ByteFormat.fileSize(addOn.bytes), 10)) \(addOn.familyLabel)"
+                    + (addOn.triggerWords.isEmpty ? "" : " · words: \(addOn.triggerWords.joined(separator: ", "))"))
+            }
+            print("\(addOns.count) add-ons in \(AppPaths.imageAddOns.path)")
 
         case "automations":
             let saved = AutomationStore.loadAutomations()

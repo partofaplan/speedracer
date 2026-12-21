@@ -86,8 +86,9 @@ public final class EngineServer {
             for folder in ["models", "output"] {
                 try manager.createDirectory(at: work.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
             }
+            try manager.createDirectory(at: AppPaths.imageAddOns, withIntermediateDirectories: true)
             manager.createFile(atPath: keyFile.path, contents: Data(key.utf8), attributes: [.posixPermissions: 0o600])
-            return (Self.imageArguments(files: files, port: port, keyFile: keyFile, workFolder: work), [:])
+            return (Self.imageArguments(files: files, port: port, keyFile: keyFile, workFolder: work, addOnFolder: AppPaths.imageAddOns), [:])
         } loaded: {
             self.contextSize = 0
             self.loadOptions = LoadOptions()
@@ -190,8 +191,14 @@ public final class EngineServer {
         ] + options.arguments
     }
 
-    static func imageArguments(files: ImageModelFiles, port: Int, keyFile: URL, workFolder: URL) -> [String] {
+    static func imageArguments(files: ImageModelFiles, port: Int, keyFile: URL, workFolder: URL, addOnFolder: URL) -> [String] {
         files.arguments + [
+            // The engine looks in this folder afresh for every picture, so an add-on downloaded while it runs is found.
+            "--lora-model-dir", addOnFolder.path,
+            // Left to itself the engine folds an add-on into a second copy of the model's weights, which doubled
+            // the memory a 7.8 GB model held when measured (9.7 GB to 16.4 GB). Applied as it draws instead, an
+            // add-on costs about its own size in memory and made pictures 3 to 12 percent slower.
+            "--lora-apply-mode", "forward",
             "--listen-ip", "127.0.0.1",
             "--listen-port", String(port),
             "--api-key-file", keyFile.path,

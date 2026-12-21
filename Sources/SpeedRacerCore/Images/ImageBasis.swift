@@ -1,0 +1,119 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+/// An earlier picture that the next one starts from, and how it is used.
+public struct ImageBasis: Codable, Hashable, Sendable {
+    public enum Use: String, Codable, CaseIterable, Identifiable, Sendable {
+        /// The model looks at the picture and draws a new one with the same person and place, changed as
+        /// the prompt says. Only models made for editing can do this.
+        case keep
+        /// The new picture is drawn over the old one: its layout and colours carry over, more or less.
+        /// Any model can do this.
+        case redraw
+
+        public var id: String { rawValue }
+
+        public var label: String {
+            switch self {
+            case .keep: return "Keep the Person and Scene"
+            case .redraw: return "Draw Over It"
+            }
+        }
+    }
+
+    /// The picture in the gallery it starts from.
+    public var pictureID: UUID
+    public var use: Use
+    /// For `redraw`: how far the new picture may move from the old one, from 0 (not at all) to 1 (entirely).
+    public var change: Double
+
+    public static let usualChange = 0.6
+    /// Below this the picture barely changes; above it little of the old one is left.
+    public static let changeRange = 0.2...0.9
+
+    public init(pictureID: UUID, use: Use, change: Double = ImageBasis.usualChange) {
+        self.pictureID = pictureID
+        self.use = use
+        self.change = min(max(change, Self.changeRange.lowerBound), Self.changeRange.upperBound)
+    }
+
+    /// The use a model of this family can make of the picture: keeping its person and scene where
+    /// that was asked for and the family can, drawing over it otherwise.
+    public func resolved(for family: ImageFamily) -> ImageBasis {
+        var basis = self
+        if use == .keep, !family.keepsPersonAndScene { basis.use = .redraw }
+        return basis
+    }
+
+    /// "kept the person and scene of an earlier picture", for the facts under a picture.
+    public var summary: String {
+        switch use {
+        case .keep: return "kept the person and scene of an earlier picture"
+        case .redraw: return "drawn over an earlier picture, change \(String(format: "%g", (change * 100).rounded() / 100))"
+        }
+    }
+
+    /// The drawing steps the engine takes when it draws over a picture: it skips the early ones, which
+    /// the old picture stands in for. Measured: 9 of 20 at 0.4, 13 of 20 at 0.65, 3 of 4 at 0.5.
+    public func stepsDrawn(of steps: Int) -> Int {
+        guard use == .redraw else { return steps }
+        return min(steps, max(1, Int((Double(steps) * change).rounded()) + 1))
+    }
+}
+
+extension ImageFamily {
+    /// Whether models of this family can be shown a picture and asked for a new one with the same
+    /// person and place. FLUX.2 klein is made for both drawing and editing; the others only draw.
+    public var keepsPersonAndScene: Bool {
+        self == .flux2Klein4B
+    }
+}
+
+extension ImageShape {
+    /// The shape nearest to a picture's proportions.
+    public static func nearest(toWidth width: Int, height: Int) -> ImageShape {
+        guard width > 0, height > 0 else { return .square }
+        let wanted = log(Double(width) / Double(height))
+        return allCases.min { a, b in
+            let sizeA = a.size(edge: 1024), sizeB = b.size(edge: 1024)
+            return abs(log(Double(sizeA.width) / Double(sizeA.height)) - wanted) < abs(log(Double(sizeB.width) / Double(sizeB.height)) - wanted)
+        } ?? .square
+    }
+}
+
+/// Getting a picture ready to hand to the image engine.
+public enum ImageBasisPicture {
+    /// The picture scaled to fill `width` by `height` exactly, with whatever hangs over the edges cut
+    /// off evenly. The engine would otherwise stretch a picture of other proportions to fit.
+    /// Returns the data untouched when it is already that size, and nil when it is not a picture.
+    public static func fitted(_ data: Data, width: Int, height: Int) -> Data? {
+        guard width > 0, height > 0,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        if image.width == width, image.height == height { return data }
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        let scale = max(Double(width) / Double(image.width), Double(height) / Double(image.height))
+        let scaled = CGSize(width: Double(image.width) * scale, height: Double(image.height) * scale)
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: (Double(width) - scaled.width) / 2, y: (Double(height) - scaled.height) / 2,
+                                       width: scaled.width, height: scaled.height))
+        guard let fitted = context.makeImage() else { return nil }
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, fitted, nil)
+        return CGImageDestinationFinalize(destination) ? output as Data : nil
+    }
+
+    /// The picture's size in pixels.
+    public static func size(of data: Data) -> (width: Int, height: Int)? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue else { return nil }
+        return (width, height)
+    }
+}

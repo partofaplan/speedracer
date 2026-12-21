@@ -72,10 +72,11 @@ public struct ImageEstimator: Sendable {
         return Int64(base + 250_000_000 * max(megapixels, 0.1))
     }
 
-    /// `megapixels` nil rates the model at its own picture size.
-    public func estimate(_ spec: ImageModelSpec, megapixels: Double? = nil) -> ImageEstimate {
+    /// `megapixels` nil rates the model at its own picture size. `addOnBytes` is the size of the add-ons
+    /// applied with it, which the engine holds beside the model: measured at 0.1 to 0.2 GB for add-ons of that size.
+    public func estimate(_ spec: ImageModelSpec, megapixels: Double? = nil, addOnBytes: Int64 = 0) -> ImageEstimate {
         let native = Double(spec.nativeEdge * spec.nativeEdge) / 1_000_000
-        var estimate = ImageEstimate(fit: .comfortable, weightBytes: spec.loadedBytes,
+        var estimate = ImageEstimate(fit: .comfortable, weightBytes: spec.loadedBytes + addOnBytes,
                                      workingBytes: Self.workingBytes(megapixels: megapixels ?? native, family: spec.family),
                                      budgetBytes: hardware.modelBudgetBytes)
         switch estimate.memoryRatio {
@@ -114,36 +115,48 @@ public struct ImageTimings: Codable, Equatable, Sendable {
         public var family: ImageFamily
     }
 
-    /// The latest measurement for each model, by file path.
+    /// The latest measurement for each model, by file path. A model that was shown a picture to keep the
+    /// person and scene of does more work per step, so those runs are kept apart, under `key(_:keeping:)`.
     public var samples: [String: Sample] = [:]
 
     public init() {}
 
+    private static let keepingMark = "#keeping"
+
+    static func key(_ modelPath: String, keeping: Bool) -> String {
+        keeping ? modelPath + keepingMark : modelPath
+    }
+
     /// Records a finished picture. `wasAlreadyLoaded` false means the time includes reading the model from disk, which the next picture will not pay.
     public mutating func record(modelPath: String, family: ImageFamily, request: ImageRequest, result: ImageResult, wasAlreadyLoaded: Bool) {
-        guard request.steps > 0, result.drawingSeconds > 0, request.megapixels > 0 else { return }
+        // A picture drawn over another takes fewer steps than it asks for, and each takes as long as any other.
+        let steps = request.basis?.stepsDrawn(of: request.steps) ?? request.steps
+        guard steps > 0, result.drawingSeconds > 0, request.megapixels > 0 else { return }
+        let key = Self.key(modelPath, keeping: request.basis?.use == .keep)
         var other = max(0, result.seconds - result.drawingSeconds)
         // Keep the faster of the two when the earlier figure was taken with the model already in memory.
-        if !wasAlreadyLoaded, let known = samples[modelPath] {
+        if !wasAlreadyLoaded, let known = samples[key] {
             other = min(other, known.otherSeconds * request.megapixels / known.megapixels)
         }
-        samples[modelPath] = Sample(secondsPerStep: result.drawingSeconds / Double(request.steps), otherSeconds: other,
-                                    megapixels: request.megapixels, family: family)
+        samples[key] = Sample(secondsPerStep: result.drawingSeconds / Double(steps), otherSeconds: other,
+                              megapixels: request.megapixels, family: family)
     }
 
     /// Seconds a picture should take, from this model's last run, or failing that another model of its family.
     public func expectedSeconds(modelPath: String, spec: ImageModelSpec, request: ImageRequest) -> Double? {
-        var sample = samples[modelPath]
+        let keeping = request.basis?.use == .keep
+        var sample = samples[Self.key(modelPath, keeping: keeping)]
         var scale = 1.0
         if sample == nil {
             // Models of one family do the same work per step; a smaller file only stores it more compactly.
-            sample = samples.filter { $0.value.family == spec.family }.max { $0.key < $1.key }?.value
+            sample = samples.filter { $0.value.family == spec.family && $0.key.hasSuffix(Self.keepingMark) == keeping }.max { $0.key < $1.key }?.value
             scale = 1.1
         }
         guard let sample, sample.megapixels > 0 else { return nil }
         let ratio = request.megapixels / sample.megapixels
+        let steps = request.basis?.stepsDrawn(of: request.steps) ?? request.steps
         // Measured: four times the pixels takes about five and a half times as long per step.
-        return (Double(request.steps) * sample.secondsPerStep * pow(ratio, 1.2) + sample.otherSeconds * ratio) * scale
+        return (Double(steps) * sample.secondsPerStep * pow(ratio, 1.2) + sample.otherSeconds * ratio) * scale
     }
 
     /// "about 15 seconds", "about 2 minutes".

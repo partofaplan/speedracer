@@ -45,6 +45,8 @@ final class ImageCenter {
     @ObservationIgnored private let thumbnails = NSCache<NSString, NSImage>()
     /// The size of the last picture asked of the loaded model, for knowing how much memory it holds.
     @ObservationIgnored private var loadedMegapixels: Double?
+    /// The size of the add-ons that picture used, which the engine holds beside the model.
+    @ObservationIgnored private var loadedAddOnBytes: Int64 = 0
 
     init() {
         pictures = ImageStore.loadAll()
@@ -127,10 +129,117 @@ final class ImageCenter {
         }
         do {
             try ImageLibrary.delete(model, among: installed)
+            AppState.shared.settings.images.addOns[model.id] = nil
         } catch {
             AppState.shared.presentError("Could not delete \(model.name)", error.localizedDescription)
         }
         AppState.shared.refreshLibrary()
+    }
+
+    // MARK: Add-ons
+
+    /// The add-on files on this Mac. Set by `AppState.refreshLibrary`.
+    var addOns: [ImageAddOn] = []
+
+    /// The add-ons that can be used with a model: those made for its family.
+    func addOns(for model: InstalledImageModel) -> [ImageAddOn] {
+        addOns.filter { $0.fits(model.spec.family) }
+    }
+
+    /// The add-ons turned on for a model that are still here and still fit it.
+    func uses(for model: InstalledImageModel) -> [ImageAddOnUse] {
+        let fitting = Set(addOns(for: model).map(\.path))
+        return (AppState.shared.settings.images.addOns[model.id] ?? []).filter { fitting.contains($0.path) }
+    }
+
+    func isOn(_ addOn: ImageAddOn, for model: InstalledImageModel) -> Bool {
+        uses(for: model).contains { $0.path == addOn.path }
+    }
+
+    func setOn(_ on: Bool, _ addOn: ImageAddOn, for model: InstalledImageModel) {
+        var uses = AppState.shared.settings.images.addOns[model.id] ?? []
+        uses.removeAll { $0.path == addOn.path }
+        if on { uses.append(ImageAddOnUse(path: addOn.path, name: addOn.name)) }
+        AppState.shared.settings.images.addOns[model.id] = uses.isEmpty ? nil : uses
+    }
+
+    func strength(of addOn: ImageAddOn, for model: InstalledImageModel) -> Double {
+        uses(for: model).first { $0.path == addOn.path }?.strength ?? ImageAddOnUse.usualStrength
+    }
+
+    func setStrength(_ strength: Double, of addOn: ImageAddOn, for model: InstalledImageModel) {
+        guard var uses = AppState.shared.settings.images.addOns[model.id], let index = uses.firstIndex(where: { $0.path == addOn.path }) else { return }
+        uses[index].strength = min(max(strength, ImageAddOnUse.strengthRange.lowerBound), ImageAddOnUse.strengthRange.upperBound)
+        AppState.shared.settings.images.addOns[model.id] = uses
+    }
+
+    /// Whether the prompt being written already has a word an add-on's maker says to use.
+    func draftContains(_ word: String) -> Bool {
+        draft.range(of: word, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+
+    /// Puts such a word at the front of the prompt, where these words are usually written.
+    func addToDraft(_ word: String) {
+        guard !draftContains(word) else { return }
+        let rest = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = rest.isEmpty ? word + ", " : "\(word), \(rest)"
+    }
+
+    private func addOnBytes(_ uses: [ImageAddOnUse]) -> Int64 {
+        uses.reduce(0) { total, use in total + (addOns.first { $0.path == use.path }?.bytes ?? 0) }
+    }
+
+    /// Deletes an add-on and turns it off wherever it was on. The engine finds add-ons afresh for each picture, so nothing needs restarting.
+    func delete(_ addOn: ImageAddOn) {
+        do {
+            try ImageAddOnLibrary.delete(addOn)
+            let app = AppState.shared
+            for (path, uses) in app.settings.images.addOns where uses.contains(where: { $0.path == addOn.path }) {
+                let kept = uses.filter { $0.path != addOn.path }
+                app.settings.images.addOns[path] = kept.isEmpty ? nil : kept
+            }
+        } catch {
+            AppState.shared.presentError("Could not delete \(addOn.name)", error.localizedDescription)
+        }
+        AppState.shared.refreshLibrary()
+    }
+
+    // MARK: Starting from a picture
+
+    /// The picture the next one starts from, and how the user asked for it to be used. Not kept between launches.
+    var startingPoint: ImageBasis?
+    /// Moves the starting point on to each new picture as it is finished, for making a run of them.
+    var continuesFromNewest = false
+
+    var startingPicture: GeneratedImage? {
+        guard let point = startingPoint else { return nil }
+        return pictures.first { $0.id == point.pictureID }
+    }
+
+    /// Makes a picture the one the next starts from, keeping how the last starting point was used.
+    func startFrom(_ picture: GeneratedImage) {
+        startingPoint = ImageBasis(pictureID: picture.id, use: startingPoint?.use ?? .keep, change: startingPoint?.change ?? ImageBasis.usualChange)
+    }
+
+    func clearStartingPoint() {
+        startingPoint = nil
+    }
+
+    /// The starting point as a model can use it: a model that cannot keep a person and scene draws over the picture instead.
+    func basis(for model: InstalledImageModel) -> ImageBasis? {
+        guard let point = startingPoint, startingPicture != nil else { return nil }
+        return point.resolved(for: model.spec.family)
+    }
+
+    /// The shape the next picture has to be: a picture drawn over another keeps that one's proportions.
+    func lockedShape(for model: InstalledImageModel) -> ImageShape? {
+        guard basis(for: model)?.use == .redraw, let source = startingPicture else { return nil }
+        return ImageShape.nearest(toWidth: source.request.width, height: source.request.height)
+    }
+
+    /// Models on this Mac that can keep a picture's person and scene, for offering one when the chosen model cannot.
+    var modelsThatKeep: [InstalledImageModel] {
+        installed.filter { $0.spec.family.keepsPersonAndScene && $0.isReady }
     }
 
     // MARK: Making a picture
@@ -144,7 +253,11 @@ final class ImageCenter {
     /// The picture that the current settings would ask a model for.
     func request(prompt: String, for model: InstalledImageModel) -> ImageRequest {
         let settings = AppState.shared.settings.images
-        return ImageRequest(prompt: prompt, settings: settings, recipe: model.recipe, size: settings.shape.size(for: model.spec))
+        let shape = lockedShape(for: model) ?? settings.shape
+        var request = ImageRequest(prompt: prompt, settings: settings, recipe: model.recipe, size: shape.size(for: model.spec),
+                                   addOns: uses(for: model))
+        request.basis = basis(for: model)
+        return request
     }
 
     /// How long a picture should take, when one has been made on this Mac with this model or one of its family.
@@ -174,9 +287,29 @@ final class ImageCenter {
                 scheduleIdleUnload()
             }
             do {
-                let wasLoaded = try await load(model, binary: binary, megapixels: request.megapixels)
+                // Looked at again here, in case an add-on was removed in Finder since the list was last read.
+                if let gone = request.addOns.first(where: { !FileManager.default.fileExists(atPath: AppPaths.imageAddOns.appendingPathComponent($0.path).path) }) {
+                    throw EngineError("The add-on “\(gone.name)” is no longer on this Mac. Turn it off under Add-ons, or download it again.")
+                }
+                var basisPNG: Data?
+                var megapixels = request.megapixels
+                if let basis = request.basis {
+                    guard let source = pictures.first(where: { $0.id == basis.pictureID }), let data = try? Data(contentsOf: source.fileURL) else {
+                        throw EngineError("The picture to start from is no longer in the gallery. Choose another, or clear the starting point.")
+                    }
+                    switch basis.use {
+                    case .keep:
+                        basisPNG = data
+                        // The model holds the picture it is shown beside the one it draws.
+                        megapixels += source.request.megapixels
+                    case .redraw:
+                        basisPNG = ImageBasisPicture.fitted(data, width: request.width, height: request.height)
+                    }
+                    guard basisPNG != nil else { throw EngineError("The picture to start from could not be read.") }
+                }
+                let wasLoaded = try await load(model, binary: binary, megapixels: megapixels, addOnBytes: addOnBytes(request.addOns))
                 guard let endpoint = engine.endpoint else { throw EngineError("\(model.name) could not be loaded.") }
-                for try await event in ImageClient.generate(endpoint: endpoint, request: request) {
+                for try await event in ImageClient.generate(endpoint: endpoint, request: request, basisPNG: basisPNG) {
                     switch event {
                     case .progress(let progress): job?.progress = progress
                     case .preview(let data): job?.preview = data
@@ -185,8 +318,13 @@ final class ImageCenter {
                         try ImageStore.save(picture, png: result.png)
                         pictures.insert(picture, at: 0)
                         selectedPictureID = picture.id
-                        timings.record(modelPath: model.id, family: model.spec.family, request: request, result: result, wasAlreadyLoaded: wasLoaded)
-                        JSONFile.save(timings, to: AppPaths.imageTimings)
+                        if continuesFromNewest, startingPoint != nil { startingPoint?.pictureID = picture.id }
+                        // A picture with add-ons takes a little longer, so it is not what the next plain one is timed by.
+                        // Nor is one drawn over another, which skips a number of steps the engine does not report exactly.
+                        if request.addOns.isEmpty, request.basis?.use != .redraw {
+                            timings.record(modelPath: model.id, family: model.spec.family, request: request, result: result, wasAlreadyLoaded: wasLoaded)
+                            JSONFile.save(timings, to: AppPaths.imageTimings)
+                        }
                     }
                 }
             } catch {
@@ -211,16 +349,23 @@ final class ImageCenter {
     }
 
     /// Makes sure the model is the one loaded. Returns whether it already was.
-    private func load(_ model: InstalledImageModel, binary: EngineBinary, megapixels: Double) async throws -> Bool {
+    private func load(_ model: InstalledImageModel, binary: EngineBinary, megapixels: Double, addOnBytes: Int64) async throws -> Bool {
+        // Add-ons are read when a picture asks for them, so a loaded model may need more room than it did. Asked again each time.
+        if case .ready(let path) = engine.state, path == model.id {
+            if addOnBytes > loadedAddOnBytes { try await makeRoom(for: model, megapixels: megapixels, addOnBytes: addOnBytes) }
+            loadedMegapixels = megapixels
+            loadedAddOnBytes = max(loadedAddOnBytes, addOnBytes)
+            return true
+        }
         loadedMegapixels = megapixels
-        if case .ready(let path) = engine.state, path == model.id { return true }
+        loadedAddOnBytes = addOnBytes
         // Looked at again here, in case a part was removed since the list was last read.
         let missing = model.spec.family.companions.filter { !$0.isOnDisk }
         guard missing.isEmpty else {
             throw EngineError("\(model.name) needs \(missing.count == 1 ? "a shared part that is" : "\(missing.count) shared parts that are") not on this Mac "
                 + "(\(ByteFormat.gigabytes(missing.reduce(0) { $0 + $1.bytes }))). Get \(missing.count == 1 ? "it" : "them") in the Image Models window.")
         }
-        try await makeRoom(for: model, megapixels: megapixels)
+        try await makeRoom(for: model, megapixels: megapixels, addOnBytes: addOnBytes)
         try await engine.startImageServer(binary: binary, files: model.files)
         return false
     }
@@ -230,18 +375,18 @@ final class ImageCenter {
     /// Memory the loaded image model holds, or zero when none is loaded.
     private var heldBytes: Int64 {
         guard let path = engine.loadedModelPath, let model = installed.first(where: { $0.id == path }) else { return 0 }
-        return estimator.estimate(model.spec, megapixels: loadedMegapixels).memoryBytes
+        return estimator.estimate(model.spec, megapixels: loadedMegapixels, addOnBytes: loadedAddOnBytes).memoryBytes
     }
 
     /// Unloads idle chat and automation models when the picture's model would not fit beside them.
     ///
     /// A chat model comes back by itself with the next message. Nothing that is in the middle of
     /// an answer or a job is interrupted: the picture waits for another try instead.
-    private func makeRoom(for model: InstalledImageModel, megapixels: Double) async throws {
+    private func makeRoom(for model: InstalledImageModel, megapixels: Double, addOnBytes: Int64 = 0) async throws {
         let app = AppState.shared
-        let need = estimator.estimate(model.spec, megapixels: megapixels)
+        let need = estimator.estimate(model.spec, megapixels: megapixels, addOnBytes: addOnBytes)
         guard need.fits else {
-            throw EngineError("\(model.name) is too large for this Mac at this picture size: it needs about "
+            throw EngineError("\(model.name) is too large for this Mac at this picture size\(addOnBytes > 0 ? " with these add-ons" : ""): it needs about "
                 + "\(ByteFormat.gigabytes(need.memoryBytes)) and about \(ByteFormat.gigabytes(need.budgetBytes, decimals: 0)) is available to a model.")
         }
         func chatBytes() -> Int64 {
@@ -302,6 +447,7 @@ final class ImageCenter {
         pictures.removeAll { $0.id == picture.id }
         ImageStore.delete(picture.id)
         thumbnails.removeObject(forKey: picture.id.uuidString as NSString)
+        if startingPoint?.pictureID == picture.id { startingPoint = nil }
         if selectedPictureID == picture.id {
             // Stay where the deleted picture was, so deleting several in a row does not jump about.
             selectedPictureID = index.flatMap { pictures.indices.contains($0) ? pictures[$0].id : pictures.last?.id }
@@ -316,8 +462,14 @@ final class ImageCenter {
         app.settings.images.steps = picture.request.steps
         app.settings.images.guidance = picture.request.shownGuidance
         app.settings.images.seed = picture.request.seed
+        // The picture it started from, when it started from one that is still here.
+        startingPoint = picture.request.basis.flatMap { basis in pictures.contains { $0.id == basis.pictureID } ? basis : nil }
         if let model = installed.first(where: { $0.id == picture.modelPath }) {
             app.settings.images.selectedModelPath = model.id
+            // The add-ons it was made with, less any that have since been deleted.
+            let here = Set(addOns(for: model).map(\.path))
+            let uses = picture.request.addOns.filter { here.contains($0.path) }
+            app.settings.images.addOns[model.id] = uses.isEmpty ? nil : uses
             if let shape = ImageShape.allCases.first(where: { $0.size(for: model.spec) == (picture.request.width, picture.request.height) }) {
                 app.settings.images.shape = shape
             }

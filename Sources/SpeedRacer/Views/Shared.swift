@@ -211,12 +211,14 @@ struct StorageSummary: View {
     let bytes: [Int64]
     /// Files the models share, which are counted in the total but are not models themselves.
     var sharedBytes: Int64 = 0
+    /// Add-ons for image models, counted the same way.
+    var addOnBytes: Int64 = 0
 
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "internaldrive")
                 .foregroundStyle(.secondary)
-            Text(Self.total(bytes, sharedBytes: sharedBytes))
+            Text(Self.total(bytes, sharedBytes: sharedBytes, addOnBytes: addOnBytes))
             if let free = state.freeDiskBytes {
                 Text("· \(ByteFormat.gigabytes(free, decimals: 0)) free on this disk")
                     .foregroundStyle(.secondary)
@@ -231,9 +233,10 @@ struct StorageSummary: View {
         .overlay(alignment: .top) { Divider() }
     }
 
-    static func total(_ bytes: [Int64], sharedBytes: Int64 = 0) -> String {
-        "\(bytes.count) \(bytes.count == 1 ? "model takes" : "models take") \(ByteFormat.gigabytes(bytes.reduce(0, +) + sharedBytes))"
-            + (sharedBytes > 0 ? ", shared parts included" : "")
+    static func total(_ bytes: [Int64], sharedBytes: Int64 = 0, addOnBytes: Int64 = 0) -> String {
+        let extras = [sharedBytes > 0 ? "shared parts" : nil, addOnBytes > 0 ? "add-ons" : nil].compactMap { $0 }
+        return "\(bytes.count) \(bytes.count == 1 ? "model takes" : "models take") \(ByteFormat.gigabytes(bytes.reduce(0, +) + sharedBytes + addOnBytes))"
+            + (extras.isEmpty ? "" : ", \(extras.joined(separator: " and ")) included")
     }
 
     /// "Chat models · 28.4 GB", for a section of a list.

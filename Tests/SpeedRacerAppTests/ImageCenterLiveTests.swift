@@ -284,3 +284,293 @@ struct ImagePartsLiveTests {
         #expect(center.sharedParts.isEmpty)
     }
 }
+
+/// An add-on, from the real hub through the real engine: find the files made for a model's family,
+/// download one, draw with it on and off, delete it.
+///
+/// Needs a model the add-on fits and downloads the add-on itself, so it runs only when asked:
+/// `SPEEDRACER_HOME=/some/empty/folder SPEEDRACER_IMAGE_MODEL=/path/to/model SPEEDRACER_IMAGE_ADDON=owner/repository scripts/test.sh --filter ImageAddOnLive`.
+/// Set `SPEEDRACER_IMAGE_ENGINE` to an `sd-server` to use that instead of downloading one.
+@MainActor
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil
+    && ProcessInfo.processInfo.environment["SPEEDRACER_IMAGE_MODEL"] != nil
+    && ProcessInfo.processInfo.environment["SPEEDRACER_IMAGE_ADDON"] != nil), .serialized)
+struct ImageAddOnLiveTests {
+    private func wait(upTo seconds: Double, until done: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    @Test func downloadsAnAddOnAndDrawsWithIt() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let state = AppState.shared
+        let center = state.images
+        defer { center.shutDown() }
+
+        if let custom = environment["SPEEDRACER_IMAGE_ENGINE"] {
+            state.settings.images.customEnginePath = custom
+            center.refreshEngineBinary(customPath: custom)
+        } else {
+            await center.installEngine()
+        }
+        #expect(center.engineBinary != nil)
+
+        let source = URL(fileURLWithPath: try #require(environment["SPEEDRACER_IMAGE_MODEL"]))
+        let folder = AppPaths.imageModels.appendingPathComponent("By Hand", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = folder.appendingPathComponent(source.lastPathComponent)
+        if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.copyItem(at: source, to: target) }
+        state.refreshLibrary()
+        let model = try #require(center.installed.first { $0.url.lastPathComponent == source.lastPathComponent })
+        center.select(model)
+        #expect(center.canGenerate)
+        #expect(center.addOns.isEmpty)
+
+        func draw() async throws -> GeneratedImage {
+            let before = center.pictures.count
+            center.generate("a lighthouse on a cliff at sunset")
+            try await wait(upTo: 600) { !center.isWorking }
+            #expect(center.lastError == nil)
+            #expect(center.pictures.count == before + 1)
+            return try #require(center.pictures.first)
+        }
+
+        // A picture with nothing added, to compare with.
+        state.settings.images.shape = .square
+        state.settings.images.seed = 21
+        let plain = try await draw()
+        #expect(plain.request.addOns.isEmpty)
+        let plainData = try Data(contentsOf: plain.fileURL)
+        let expectedBefore = center.expectedSeconds(plain.request, with: model)
+        #expect(expectedBefore != nil)
+
+        // The repository, as the Add-ons & Helpers page reads it: only files made for this model's family.
+        let hub = try #require(state.settings.repositories.first { $0.kind == .huggingFace })
+        let id = try #require(environment["SPEEDRACER_IMAGE_ADDON"])
+        let listed = RepoModel(id: id, repositoryID: hub.id, name: String(id.split(separator: "/").last ?? ""), author: id.split(separator: "/").first.map(String.init))
+        let detail = try await HuggingFaceRepository(config: hub).addOnDetail(of: listed, for: model.spec.family)
+        let variant = try #require(detail.variants.first)
+        #expect(variant.contents.fits(model.spec.family, stated: detail.statedFamily))
+        #expect(state.installedAddOn(for: variant) == nil)
+
+        // A download lands in the add-ons folder and is turned on for the model it was chosen for.
+        state.showAddOns(for: model)
+        #expect(state.addOnModel == model)
+        state.download(variant, of: listed, detail: detail, for: model)
+        #expect(state.downloads[variant.id]?.status == .downloading)
+        try await wait(upTo: 1800) { state.downloads[variant.id]?.status != .downloading }
+        #expect(state.downloads[variant.id] == nil, "download ended as \(String(describing: state.downloads[variant.id]))")
+        let addOn = try #require(state.installedAddOn(for: variant))
+        #expect(addOn.url.path.hasPrefix(AppPaths.imageAddOns.path))
+        #expect(addOn.bytes == variant.bytes)
+        #expect(addOn.source == id)
+        #expect(addOn.triggerWords == detail.triggerWords)
+        #expect(addOn.fits(model.spec.family))
+        #expect(center.addOns(for: model) == [addOn])
+        #expect(center.isOn(addOn, for: model))
+        #expect(center.uses(for: model).map(\.path) == [addOn.path])
+        // It is neither an image model nor a chat model to pick.
+        #expect(center.installed.count == 1)
+        #expect(!state.installed.contains { $0.url.path.hasPrefix(AppPaths.imageModels.path) })
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: DownloadJob.stagingRoot.path)) ?? []).isEmpty)
+
+        // The same prompt and seed now give a different picture, without the model being loaded again.
+        center.setStrength(0.9, of: addOn, for: model)
+        let endpoint = try #require(center.engine.endpoint)
+        let styled = try await draw()
+        #expect(styled.request.addOns == [ImageAddOnUse(path: addOn.path, name: addOn.name, strength: 0.9)])
+        let styledData = try Data(contentsOf: styled.fileURL)
+        #expect(styledData != plainData)
+        #expect(center.engine.endpoint == endpoint)
+        #expect(center.engine.loadedModelPath == model.id)
+        if let copy = environment["SPEEDRACER_IMAGE_COPY"] {
+            let folder = URL(fileURLWithPath: copy, isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? plainData.write(to: folder.appendingPathComponent("plain.png"))
+            try? styledData.write(to: folder.appendingPathComponent("with-add-on.png"))
+        }
+        // How long a plain picture takes is not learned from one drawn with an add-on.
+        #expect(center.expectedSeconds(plain.request, with: model) == expectedBefore)
+
+        // Off again, the plain picture comes back exactly.
+        center.setOn(false, addOn, for: model)
+        #expect(center.uses(for: model).isEmpty)
+        let back = try await draw()
+        #expect(back.request.addOns.isEmpty)
+        #expect(try Data(contentsOf: back.fileURL) == plainData)
+
+        // Reusing the styled picture's settings turns its add-on back on, at the strength it had.
+        center.reuseSettings(of: styled)
+        #expect(center.isOn(addOn, for: model))
+        #expect(center.strength(of: addOn, for: model) == 0.9)
+
+        // A file that has gone since the list was read is said plainly, instead of a picture drawn without it.
+        let aside = AppPaths.root.appendingPathComponent("aside.safetensors")
+        try FileManager.default.moveItem(at: addOn.url, to: aside)
+        let count = center.pictures.count
+        center.generate("a lighthouse on a cliff at sunset")
+        try await wait(upTo: 60) { !center.isWorking }
+        #expect(center.pictures.count == count)
+        #expect(center.lastError?.contains("no longer on this Mac") == true)
+        try FileManager.default.moveItem(at: aside, to: addOn.url)
+        center.lastError = nil
+
+        // Deleting it removes the file and its folder and turns it off; the model draws as before.
+        center.delete(addOn)
+        #expect(center.addOns.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: addOn.url.path))
+        #expect(!FileManager.default.fileExists(atPath: addOn.url.deletingLastPathComponent().path))
+        #expect(state.settings.images.addOns[model.id] == nil)
+        #expect(state.installedAddOn(for: variant) == nil)
+        let after = try await draw()
+        #expect(try Data(contentsOf: after.fileURL) == plainData)
+
+        await center.delete(model)
+        #expect(state.settings.images.addOns[model.id] == nil)
+    }
+}
+
+/// Starting a picture from an earlier one, through the real engine: keeping its person and scene with a
+/// model that can, drawing over it with any model, and making a run of pictures that follow one another.
+///
+/// Needs a model, and its shared parts in the scratch folder when it is one that comes in parts:
+/// `SPEEDRACER_HOME=/some/folder SPEEDRACER_IMAGE_MODEL=/path/to/model SPEEDRACER_IMAGE_START=1 scripts/test.sh --filter ImageStartingPointLive`.
+/// Set `SPEEDRACER_IMAGE_ENGINE` to an `sd-server` to use that instead of downloading one, and
+/// `SPEEDRACER_IMAGE_COPY` to a folder to keep the pictures in.
+@MainActor
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil
+    && ProcessInfo.processInfo.environment["SPEEDRACER_IMAGE_MODEL"] != nil
+    && ProcessInfo.processInfo.environment["SPEEDRACER_IMAGE_START"] != nil), .serialized)
+struct ImageStartingPointLiveTests {
+    private func wait(upTo seconds: Double, until done: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    @Test func makesPicturesThatStartFromAnEarlierOne() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let state = AppState.shared
+        let center = state.images
+        defer { center.shutDown() }
+
+        if let custom = environment["SPEEDRACER_IMAGE_ENGINE"] {
+            state.settings.images.customEnginePath = custom
+            center.refreshEngineBinary(customPath: custom)
+        } else {
+            await center.installEngine()
+        }
+        #expect(center.engineBinary != nil)
+
+        let source = URL(fileURLWithPath: try #require(environment["SPEEDRACER_IMAGE_MODEL"]))
+        let folder = AppPaths.imageModels.appendingPathComponent("By Hand", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = folder.appendingPathComponent(source.lastPathComponent)
+        if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.copyItem(at: source, to: target) }
+        state.refreshLibrary()
+        let model = try #require(center.installed.first { $0.url.lastPathComponent == source.lastPathComponent })
+        #expect(model.isReady, "the model's shared parts are not in the scratch folder")
+        center.select(model)
+        #expect(center.canGenerate)
+        let keeps = model.spec.family.keepsPersonAndScene
+
+        func draw(_ prompt: String) async throws -> (picture: GeneratedImage, png: Data) {
+            let before = center.pictures.count
+            center.generate(prompt)
+            try await wait(upTo: 900) { !center.isWorking }
+            #expect(center.lastError == nil)
+            #expect(center.pictures.count == before + 1)
+            let picture = try #require(center.pictures.first)
+            return (picture, try Data(contentsOf: picture.fileURL))
+        }
+        func keep(_ data: Data, as name: String) {
+            guard let copy = environment["SPEEDRACER_IMAGE_COPY"] else { return }
+            let folder = URL(fileURLWithPath: copy, isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? data.write(to: folder.appendingPathComponent(name))
+        }
+
+        // The picture to start from.
+        state.settings.images.shape = .landscape
+        state.settings.images.seed = 31
+        let base = try await draw("photo of an old fisherman with a white beard and a yellow raincoat standing on a wooden pier, fishing boats behind him, overcast morning")
+        #expect(base.picture.request.basis == nil)
+        keep(base.png, as: "1-base.png")
+        let plainRequest = center.request(prompt: "x", for: model)
+        let plainExpected = try #require(center.expectedSeconds(plainRequest, with: model))
+
+        // Chosen as the starting point, it is used the best way the model can.
+        #expect(center.basis(for: model) == nil)
+        center.startFrom(base.picture)
+        #expect(center.startingPicture == base.picture)
+        let basis = try #require(center.basis(for: model))
+        #expect(basis.pictureID == base.picture.id)
+        #expect(basis.use == (keeps ? .keep : .redraw))
+        #expect(center.modelsThatKeep.contains(model) == keeps)
+
+        if keeps {
+            // The person and scene carry into a new picture, which may be another shape.
+            #expect(center.lockedShape(for: model) == nil)
+            state.settings.images.shape = .portrait
+            let asked = center.request(prompt: "x", for: model)
+            #expect((asked.width, asked.height) == ImageShape.portrait.size(for: model.spec))
+            // Nothing is said yet about how long this kind of picture takes.
+            #expect(center.expectedSeconds(asked, with: model) == nil)
+            let kept = try await draw("the same man is now sitting on a crate on the pier mending a fishing net, evening light")
+            #expect(kept.picture.request.basis == ImageBasis(pictureID: base.picture.id, use: .keep))
+            #expect((kept.picture.request.width, kept.picture.request.height) == ImageShape.portrait.size(for: model.spec))
+            #expect(kept.png != base.png)
+            keep(kept.png, as: "2-kept.png")
+            // It is timed apart: slower than a plain picture, which is still expected to take what it did.
+            let keptExpected = try #require(center.expectedSeconds(asked, with: model))
+            #expect(keptExpected > plainExpected)
+            center.clearStartingPoint()
+            state.settings.images.shape = .landscape
+            #expect(center.expectedSeconds(center.request(prompt: "x", for: model), with: model) == plainExpected)
+            center.startFrom(base.picture)
+            center.startingPoint?.use = .redraw
+        }
+
+        // Drawn over, the new picture keeps the old one's shape whatever shape is set, and takes fewer steps.
+        center.startingPoint?.change = 0.5
+        state.settings.images.shape = .tall
+        #expect(center.lockedShape(for: model) == .landscape)
+        let over = center.request(prompt: "x", for: model)
+        #expect(over.basis == ImageBasis(pictureID: base.picture.id, use: .redraw, change: 0.5))
+        #expect((over.width, over.height) == (base.picture.request.width, base.picture.request.height))
+        let drawnOver = try await draw("oil painting of an old fisherman with a white beard and a yellow raincoat standing on a wooden pier, fishing boats behind him, thick brush strokes")
+        #expect(drawnOver.picture.request.basis?.use == .redraw)
+        #expect((drawnOver.picture.request.width, drawnOver.picture.request.height) == (base.picture.request.width, base.picture.request.height))
+        #expect(drawnOver.png != base.png)
+        keep(drawnOver.png, as: "3-drawn-over.png")
+        // A picture drawn over another is not what plain ones are timed by.
+        center.clearStartingPoint()
+        state.settings.images.shape = .landscape
+        #expect(center.expectedSeconds(center.request(prompt: "x", for: model), with: model) == plainExpected)
+
+        // A run of pictures: each new one becomes the next starting point.
+        center.startFrom(drawnOver.picture)
+        center.continuesFromNewest = true
+        let next = try await draw("oil painting of an old fisherman with a white beard and a yellow raincoat on a wooden pier at night, lanterns on the boats")
+        #expect(next.picture.request.basis?.pictureID == drawnOver.picture.id)
+        #expect(center.startingPoint?.pictureID == next.picture.id)
+        keep(next.png, as: "4-next.png")
+        center.continuesFromNewest = false
+
+        // Putting a picture's settings back brings its starting point with them.
+        center.clearStartingPoint()
+        center.reuseSettings(of: drawnOver.picture)
+        #expect(center.startingPoint == drawnOver.picture.request.basis)
+        center.reuseSettings(of: base.picture)
+        #expect(center.startingPoint == nil)
+
+        // A starting picture that is deleted stops being one, and the next picture is made from the description alone.
+        center.startFrom(base.picture)
+        center.delete(base.picture)
+        #expect(center.startingPoint == nil)
+        #expect(center.request(prompt: "x", for: model).basis == nil)
+        center.reuseSettings(of: drawnOver.picture)
+        #expect(center.startingPoint == nil)
+
+        await center.delete(model)
+    }
+}

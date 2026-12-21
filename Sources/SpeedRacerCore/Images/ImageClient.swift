@@ -15,6 +15,10 @@ public struct ImageRequest: Codable, Hashable, Sendable {
     public var scheduler: String?
     /// Guidance for models that take it as a number of their own. `guidance` is 1 for those.
     public var builtInGuidance: Double?
+    /// Add-ons applied to the picture, each at its own strength.
+    public var addOns: [ImageAddOnUse] = []
+    /// The earlier picture this one starts from, when it starts from one.
+    public var basis: ImageBasis?
 
     public init(prompt: String, negativePrompt: String = "", width: Int, height: Int, steps: Int, guidance: Double, seed: Int,
                 sampler: String? = nil, scheduler: String? = nil) {
@@ -29,6 +33,23 @@ public struct ImageRequest: Codable, Hashable, Sendable {
         self.scheduler = scheduler
     }
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        prompt = try container.decode(String.self, forKey: .prompt)
+        negativePrompt = try container.decodeIfPresent(String.self, forKey: .negativePrompt) ?? ""
+        width = try container.decode(Int.self, forKey: .width)
+        height = try container.decode(Int.self, forKey: .height)
+        steps = try container.decode(Int.self, forKey: .steps)
+        guidance = try container.decode(Double.self, forKey: .guidance)
+        seed = try container.decode(Int.self, forKey: .seed)
+        sampler = try container.decodeIfPresent(String.self, forKey: .sampler)
+        scheduler = try container.decodeIfPresent(String.self, forKey: .scheduler)
+        builtInGuidance = try container.decodeIfPresent(Double.self, forKey: .builtInGuidance)
+        // Pictures made before there were add-ons have no list of them.
+        addOns = try container.decodeIfPresent([ImageAddOnUse].self, forKey: .addOns) ?? []
+        basis = try container.decodeIfPresent(ImageBasis.self, forKey: .basis)
+    }
+
     public var megapixels: Double { Double(width * height) / 1_000_000 }
 
     /// A seed for a picture that should not repeat an earlier one.
@@ -41,6 +62,8 @@ public struct ImageProgress: Equatable, Sendable {
         /// Waiting for the engine, or for the model's weights to be read.
         case loading
         case readingPrompt
+        /// Taking in the picture the new one starts from.
+        case studyingPicture
         case drawing(step: Int, of: Int)
         /// Turning the finished result into pixels.
         case finishing
@@ -54,6 +77,7 @@ public struct ImageProgress: Equatable, Sendable {
         switch stage {
         case .loading: return "Loading the model…"
         case .readingPrompt: return "Reading the prompt…"
+        case .studyingPicture: return "Looking at the starting picture…"
         case .drawing(let step, let total): return "Step \(step) of \(total)"
         case .finishing: return "Finishing the picture…"
         }
@@ -87,12 +111,14 @@ public enum ImageEvent: Equatable, Sendable {
 /// Talks to the image engine: hands it a picture to make, follows it, and can call it off.
 public enum ImageClient {
     /// Makes one picture. Ending the stream early calls the job off.
-    public static func generate(endpoint: EngineEndpoint, request: ImageRequest, previews: Bool = true) -> AsyncThrowingStream<ImageEvent, Error> {
+    ///
+    /// `basisPNG` is the picture `request.basis` starts from. A request with a basis and no picture is refused.
+    public static func generate(endpoint: EngineEndpoint, request: ImageRequest, basisPNG: Data? = nil, previews: Bool = true) -> AsyncThrowingStream<ImageEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 var jobID: String?
                 do {
-                    let accepted = try await send(try submissionBody(request, previews: previews), to: "sdcpp/v1/img_gen", endpoint: endpoint)
+                    let accepted = try await send(try submissionBody(request, basisPNG: basisPNG, previews: previews), to: "sdcpp/v1/img_gen", endpoint: endpoint)
                     let job = try status(from: accepted)
                     jobID = job.id
 
@@ -136,7 +162,7 @@ public enum ImageClient {
         }
     }
 
-    static func submissionBody(_ request: ImageRequest, previews: Bool) throws -> Data {
+    static func submissionBody(_ request: ImageRequest, basisPNG: Data? = nil, previews: Bool) throws -> Data {
         var guidance: [String: Any] = ["txt_cfg": request.guidance]
         if let builtIn = request.builtInGuidance { guidance["distilled_guidance"] = builtIn }
         var sampling: [String: Any] = [
@@ -145,7 +171,7 @@ public enum ImageClient {
         ]
         if let sampler = request.sampler { sampling["sample_method"] = sampler }
         if let scheduler = request.scheduler { sampling["scheduler"] = scheduler }
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "prompt": request.prompt,
             "negative_prompt": request.negativePrompt,
             "width": request.width,
@@ -161,6 +187,23 @@ public enum ImageClient {
             // picture, where they travel with it when it is shared. The app keeps them beside the file.
             "embed_image_metadata": false,
         ]
+        // The engine takes add-ons as a list of its own, and does not read them out of the prompt.
+        if !request.addOns.isEmpty {
+            body["lora"] = request.addOns.map { ["path": $0.path, "multiplier": $0.strength] as [String: Any] }
+        }
+        if let basis = request.basis {
+            guard let basisPNG, !basisPNG.isEmpty else { throw EngineError("The picture to start from could not be read.") }
+            let picture = basisPNG.base64EncodedString()
+            switch basis.use {
+            case .keep:
+                // Shown to the model beside the prompt. It draws a whole new picture, of any shape.
+                body["ref_images"] = [picture]
+            case .redraw:
+                // The engine starts from this picture with noise added, and skips the steps that noise replaces.
+                body["init_image"] = picture
+                body["strength"] = basis.change
+            }
+        }
         return try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
     }
 
@@ -205,6 +248,8 @@ public enum ImageClient {
             }
         // The engine reports the newer families' prompt reading, and their first step, as getting ready.
         case "conditioning", "preparing": status.progress = ImageProgress(stage: .readingPrompt)
+        // Reported only when a picture was handed over to start from.
+        case "vae_encode": status.progress = ImageProgress(stage: .studyingPicture)
         case "vae_decode", "encoding", "upscaling": status.progress = ImageProgress(stage: .finishing)
         case "": break
         default: status.progress = ImageProgress(stage: .loading)
@@ -235,6 +280,15 @@ public enum ImageClient {
     /// Says an engine failure in terms of what to do about it, where that is known.
     static func friendly(_ message: String) -> String {
         let lowered = message.lowercased()
+        if lowered.contains("has no matching model weights") {
+            // The engine names the file in quotes: "LoRA '/path/to/file.safetensors' has no matching model weights".
+            let quoted = message.split(separator: "'").dropFirst().first.map(String.init) ?? ""
+            let name = ((quoted as NSString).lastPathComponent as NSString).deletingPathExtension
+            return "\(name.isEmpty ? "An add-on" : "The add-on “\(name)”") was made for a different kind of model, so this one cannot use it. Turn it off under Add-ons and try again."
+        }
+        if lowered.contains("lora has no") {
+            return "One of the add-ons that are turned on is laid out in a way the image engine does not read. Turn add-ons off one at a time under Add-ons to find it."
+        }
         if lowered.contains("out of memory") || lowered.contains("failed to allocate") || lowered.contains("alloc") && lowered.contains("fail") {
             return "The image engine ran out of memory. Try a smaller picture, or a smaller version of the model. (\(message))"
         }

@@ -199,6 +199,8 @@ public struct ImageSettings: Codable, Equatable, Sendable {
     public var negativePrompt: String = ""
     /// A fixed seed repeats a picture exactly. `nil` picks a new one each time.
     public var seed: Int?
+    /// The add-ons turned on for each model, by the model's file path.
+    public var addOns: [String: [ImageAddOnUse]] = [:]
 
     public init() {}
 
@@ -212,6 +214,7 @@ public struct ImageSettings: Codable, Equatable, Sendable {
         guidance = try container.decodeIfPresent(Double.self, forKey: .guidance)
         negativePrompt = try container.decodeIfPresent(String.self, forKey: .negativePrompt) ?? ""
         seed = try container.decodeIfPresent(Int.self, forKey: .seed)
+        addOns = try container.decodeIfPresent([String: [ImageAddOnUse]].self, forKey: .addOns) ?? [:]
     }
 
     /// Seeds the engine takes. It reads a negative one as "pick at random".
@@ -220,11 +223,12 @@ public struct ImageSettings: Codable, Equatable, Sendable {
 
 extension ImageRequest {
     /// The picture a model is asked for, from what the user set and what suits the model.
-    public init(prompt: String, settings: ImageSettings, recipe: ImageRecipe, size: (width: Int, height: Int)) {
+    public init(prompt: String, settings: ImageSettings, recipe: ImageRecipe, size: (width: Int, height: Int), addOns: [ImageAddOnUse] = []) {
         let chosen = settings.guidance ?? recipe.guidance
         self.init(prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
                   width: size.width, height: size.height, steps: settings.steps ?? recipe.steps, guidance: 1,
                   seed: settings.seed ?? ImageRequest.randomSeed(), sampler: recipe.sampler, scheduler: recipe.scheduler)
+        self.addOns = addOns
         switch recipe.guidanceKind {
         case .prompt:
             guidance = chosen
@@ -283,8 +287,9 @@ public enum ImageLibrary {
         var seen = Set<String>()
         var result: [InstalledImageModel] = []
 
-        let partsFolder = AppPaths.imageParts.standardizedFileURL.path + "/"
-        for found in files(in: AppPaths.imageModels) where !found.url.standardizedFileURL.path.hasPrefix(partsFolder)
+        // Parts and add-ons live under the same folder and are not models to pick.
+        let apart = [AppPaths.imageParts, AppPaths.imageAddOns].map { $0.standardizedFileURL.path + "/" }
+        for found in files(in: AppPaths.imageModels) where !apart.contains(where: { found.url.standardizedFileURL.path.hasPrefix($0) })
             && seen.insert(found.url.standardizedFileURL.path).inserted {
             if let record = records[found.relativePath] {
                 var spec = record.spec

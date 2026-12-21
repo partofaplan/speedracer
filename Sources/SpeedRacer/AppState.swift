@@ -59,6 +59,8 @@ final class AppState {
     /// What the Models and Image Models windows show. Kept here so a menu can open either on its Installed list.
     var browserSource: BrowserSource? = .installed
     var imageBrowserSource: BrowserSource? = .installed
+    /// The image model whose add-ons and helpers the Image Models window shows. `nil` means the one pictures are made with.
+    var addOnModelPath: String?
 
     @ObservationIgnored private var generationTask: Task<Void, Never>?
     @ObservationIgnored private var downloadJobs: [String: DownloadJob] = [:]
@@ -108,6 +110,7 @@ final class AppState {
         if selectedModel == nil { settings.selectedModelPath = chatModels.count == 1 ? chatModels[0].id : nil }
         images.installed = ImageLibrary.scan(localFolders: settings.repositories)
         images.sharedParts = ImageLibrary.partsInUse(by: images.installed)
+        images.addOns = ImageAddOnLibrary.scan()
         if selectedImageModel == nil { settings.images.selectedModelPath = images.installed.count == 1 ? images.installed[0].id : nil }
     }
 
@@ -430,6 +433,36 @@ final class AppState {
         let parts = variant.missingParts
         download(id: variant.id, bytes: variant.bytes + parts.reduce(0) { $0 + $1.bytes }) {
             DownloadJob(variant: variant, parts: parts, model: model, repository: repo)
+        }
+    }
+
+    /// The model the add-ons page is about: the one it was opened for, or the one pictures are made with.
+    var addOnModel: InstalledImageModel? {
+        images.installed.first { $0.id == addOnModelPath } ?? selectedImageModel ?? images.installed.first
+    }
+
+    /// Turns the Image Models window to the page of what goes with a model. The caller opens the window.
+    func showAddOns(for model: InstalledImageModel?) {
+        addOnModelPath = model?.id
+        imageBrowserSource = .addOns
+    }
+
+    func installedAddOn(for variant: AddOnVariant) -> ImageAddOn? {
+        let path = DownloadJob.addOnURL(for: variant).standardizedFileURL.path
+        return images.addOns.first { $0.url.standardizedFileURL.path == path }
+    }
+
+    /// Downloads an add-on, and turns it on for the model it was chosen for.
+    func download(_ variant: AddOnVariant, of repo: RepoModel, detail: AddOnDetail, for model: InstalledImageModel) {
+        let record = ImageAddOnRecord(name: variant.label, source: repo.id, family: variant.contents.family ?? detail.statedFamily ?? model.spec.family,
+                                      triggerWords: detail.triggerWords, page: repo.webURL)
+        let modelPath = model.id
+        download(id: variant.id, bytes: variant.bytes) {
+            DownloadJob(addOn: variant, record: record) { path in
+                var uses = AppState.shared.settings.images.addOns[modelPath] ?? []
+                if !uses.contains(where: { $0.path == path }) { uses.append(ImageAddOnUse(path: path, name: record.name)) }
+                AppState.shared.settings.images.addOns[modelPath] = uses
+            }
         }
     }
 

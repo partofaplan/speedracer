@@ -97,6 +97,8 @@ private struct PictureActions: View {
     let picture: GeneratedImage
 
     var body: some View {
+        Button("Use as Starting Point") { state.images.startFrom(picture) }
+            .disabled(state.images.startingPoint?.pictureID == picture.id)
         Button("Use Its Prompt and Settings") { state.images.reuseSettings(of: picture) }
         Divider()
         Button("Copy") { PictureExport.copy(picture) }
@@ -236,7 +238,27 @@ private struct FinishedPictureView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if let origin {
+                    Button("Show the picture it started from") { state.images.selectedPictureID = origin.id }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                }
                 HStack(spacing: 8) {
+                    if state.images.startingPoint?.pictureID == picture.id {
+                        Button {
+                            state.images.clearStartingPoint()
+                        } label: {
+                            Label("Starting Point", systemImage: "checkmark")
+                        }
+                        .help("The next picture starts from this one. Click to make the next from a description alone.")
+                    } else {
+                        Button {
+                            state.images.startFrom(picture)
+                        } label: {
+                            Label("Use as Starting Point", systemImage: "arrow.turn.down.right")
+                        }
+                        .help("Make the next picture from this one: keep its person and scene and change what you describe, or draw over it")
+                    }
                     Button("Use Its Prompt and Settings") { state.images.reuseSettings(of: picture) }
                         .help("Put this picture's prompt, seed and settings back, to make it again or change it a little")
                     Button("Copy") { PictureExport.copy(picture) }
@@ -258,11 +280,19 @@ private struct FinishedPictureView: View {
         .task(id: picture.id) { image = NSImage(contentsOf: picture.fileURL) }
     }
 
+    /// The earlier picture this one was made from, while it is still in the gallery.
+    private var origin: GeneratedImage? {
+        guard let basis = picture.request.basis else { return nil }
+        return state.images.pictures.first { $0.id == basis.pictureID }
+    }
+
     private var facts: String {
         let request = picture.request
         var parts = [picture.modelName, "\(request.width) × \(request.height)", "\(request.steps) steps",
                      "guidance \(String(format: "%g", request.shownGuidance))", "seed \(request.seed)"]
         if let seconds = picture.seconds { parts.append(seconds < 90 ? "\(Int(seconds.rounded())) s" : String(format: "%.1f min", seconds / 60)) }
+        if !request.addOns.isEmpty { parts.append("with \(ImageAddOnText.list(request.addOns))") }
+        if let basis = request.basis { parts.append(basis.summary) }
         if !request.negativePrompt.isEmpty { parts.append("without: \(request.negativePrompt)") }
         return parts.joined(separator: " · ")
     }
@@ -348,11 +378,15 @@ private struct ImageComposer: View {
     @Environment(AppState.self) private var state
     @FocusState private var promptFocused: Bool
     @ViewState private var showsOptions = false
+    @ViewState private var showsAddOns = false
 
     var body: some View {
         @Bindable var state = state
         @Bindable var center = state.images
         VStack(spacing: 6) {
+            if let model = state.selectedImageModel, let picture = center.startingPicture, let basis = center.basis(for: model) {
+                StartingPointStrip(picture: picture, basis: basis, model: model)
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(placeholder, text: $center.draft, axis: .vertical)
                     .textFieldStyle(.plain)
@@ -385,14 +419,15 @@ private struct ImageComposer: View {
                 }
             }
             HStack(spacing: 10) {
-                Picker("Shape", selection: $state.settings.images.shape) {
+                Picker("Shape", selection: lockedShape.map { Binding.constant($0) } ?? $state.settings.images.shape) {
                     ForEach(ImageShape.allCases) { shape in
                         Text(shapeLabel(shape)).tag(shape)
                     }
                 }
                 .labelsHidden()
                 .fixedSize()
-                .help("The picture's proportions")
+                .disabled(lockedShape != nil)
+                .help(lockedShape == nil ? "The picture's proportions" : "A picture drawn over another keeps that picture's proportions")
 
                 Button {
                     showsOptions.toggle()
@@ -401,6 +436,17 @@ private struct ImageComposer: View {
                 }
                 .popover(isPresented: $showsOptions, arrowEdge: .top) { ImageOptions() }
                 .help("Steps, guidance, seed, and what to leave out")
+
+                Button {
+                    showsAddOns.toggle()
+                } label: {
+                    Label(addOnsLabel, systemImage: "puzzlepiece.extension")
+                }
+                .popover(isPresented: $showsAddOns, arrowEdge: .top) {
+                    if let model = state.selectedImageModel { ImageAddOnsPopover(model: model) }
+                }
+                .disabled(state.selectedImageModel == nil)
+                .help("Styles and looks to draw with, from the add-ons that fit this model")
 
                 Text(footer)
                     .font(.caption)
@@ -422,8 +468,16 @@ private struct ImageComposer: View {
 
     private var placeholder: String {
         if state.images.engineBinary == nil { return "Install the image engine to start" }
-        if state.selectedImageModel == nil { return "Choose an image model to start" }
-        return "Describe a picture"
+        guard let model = state.selectedImageModel else { return "Choose an image model to start" }
+        switch state.images.basis(for: model)?.use {
+        case .keep: return "Describe what should be different: “now standing by the window, evening light”"
+        case .redraw: return "Describe the picture as it should be now"
+        case nil: return "Describe a picture"
+        }
+    }
+
+    private var lockedShape: ImageShape? {
+        state.selectedImageModel.flatMap { state.images.lockedShape(for: $0) }
     }
 
     private var canGenerate: Bool {
@@ -454,16 +508,152 @@ private struct ImageComposer: View {
         return changed == 0 ? "Options" : "Options (\(changed) set)"
     }
 
+    /// Says when add-ons are on, so a style left on is not forgotten.
+    private var addOnsLabel: String {
+        let on = state.selectedImageModel.map { state.images.uses(for: $0).count } ?? 0
+        return on == 0 ? "Add-ons" : "Add-ons (\(on) on)"
+    }
+
     private var footer: String {
         guard let model = state.selectedImageModel else { return "" }
         if !model.isReady {
             return "This model needs parts that are not on this Mac. Get them in Image Models."
         }
         let request = state.images.request(prompt: "", for: model)
-        var parts = [model.name, "\(request.steps) steps"]
+        var parts = [model.name, "\(request.basis?.stepsDrawn(of: request.steps) ?? request.steps) steps"]
         if let seconds = state.images.expectedSeconds(request, with: model) { parts.append(ImageTimings.describe(seconds: seconds)) }
         parts.append("runs entirely on this Mac")
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Shown above the prompt while the next picture starts from an earlier one: which picture, and how it is used.
+struct StartingPointStrip: View {
+    @Environment(AppState.self) private var state
+    let picture: GeneratedImage
+    /// The starting point as the chosen model can use it.
+    let basis: ImageBasis
+    let model: InstalledImageModel
+
+    var body: some View {
+        @Bindable var center = state.images
+        let canKeep = model.spec.family.keepsPersonAndScene
+        HStack(alignment: .top, spacing: 10) {
+            Button {
+                center.selectedPictureID = picture.id
+            } label: {
+                Color.clear
+                    .frame(width: 54, height: 54)
+                    .overlay {
+                        if let image = center.thumbnail(for: picture) {
+                            Image(nsImage: image).resizable().scaledToFill()
+                        } else {
+                            Rectangle().fill(.quaternary)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .help("Show this picture")
+            .accessibilityLabel("The starting picture")
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text("The next picture starts from this one")
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Toggle("Continue from each new picture", isOn: $center.continuesFromNewest)
+                        .toggleStyle(.checkbox)
+                        .help("When a picture is finished, start the next from it instead, to make a run of pictures that follow one another")
+                    Button {
+                        center.clearStartingPoint()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Make the next picture from a description alone")
+                    .accessibilityLabel("Clear the starting point")
+                }
+                // Side by side where there is room, one above the other in a narrow window.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        usePicker(canKeep: canKeep)
+                        if basis.use == .redraw { changeSlider }
+                        Spacer(minLength: 0)
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        usePicker(canKeep: canKeep)
+                        if basis.use == .redraw { changeSlider }
+                    }
+                }
+                Text(explanation(canKeep: canKeep))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !canKeep, let other = center.modelsThatKeep.first {
+                    Button("Use \(other.name) to Keep the Person and Scene") {
+                        center.select(other)
+                        center.startingPoint?.use = .keep
+                    }
+                    .help("\(other.name) can be shown a picture and asked for a new one with the same person and place")
+                }
+            }
+        }
+        .controlSize(.small)
+        .padding(8)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    @ViewBuilder private func usePicker(canKeep: Bool) -> some View {
+        if canKeep {
+            Picker("How it is used", selection: use) {
+                ForEach(ImageBasis.Use.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+        } else {
+            Text("Drawn over")
+                .font(.callout.weight(.medium))
+                .fixedSize()
+        }
+    }
+
+    private var changeSlider: some View {
+        HStack(spacing: 8) {
+            Text("Change")
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            Slider(value: change, in: ImageBasis.changeRange, step: 0.05)
+                .frame(width: 150)
+            Text("\(Int((basis.change * 100).rounded()))%")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 36, alignment: .trailing)
+        }
+        .help("How far the new picture may move from this one. A little keeps it nearly as it is; a lot keeps only the rough layout.")
+    }
+
+    private var use: Binding<ImageBasis.Use> {
+        Binding(get: { basis.use }, set: { state.images.startingPoint?.use = $0 })
+    }
+
+    private var change: Binding<Double> {
+        Binding(get: { basis.change }, set: { state.images.startingPoint?.change = $0 })
+    }
+
+    private func explanation(canKeep: Bool) -> String {
+        switch basis.use {
+        case .keep:
+            return "\(model.name) looks at this picture and draws a new one with the same person and place. Say what should be different. It takes two to three times as long as a picture from a description alone."
+        case .redraw where canKeep:
+            return "The new picture is drawn over this one, in the same shape. Its layout and colours carry over; the person's face is not held, and changes more the further the slider goes."
+        case .redraw:
+            let other = state.images.modelsThatKeep.isEmpty ? " A FLUX.2 klein model can keep both; there is one in Image Models." : ""
+            return "\(model.name) can only draw over a picture: the layout and colours carry over, but the person's face is not held.\(other)"
+        }
     }
 }
 

@@ -540,7 +540,8 @@ private func gguf(_ names: [String], type: UInt32 = 8, declared: UInt64? = nil, 
         let model = URL(fileURLWithPath: "/models/My Model.safetensors")
         let key = URL(fileURLWithPath: "/data/image-engine.key")
         let work = URL(fileURLWithPath: "/data/image-engine-work", isDirectory: true)
-        let arguments = EngineServer.imageArguments(files: ImageModelFiles(model: model, family: .sdxl), port: 51234, keyFile: key, workFolder: work)
+        let arguments = EngineServer.imageArguments(files: ImageModelFiles(model: model, family: .sdxl), port: 51234, keyFile: key, workFolder: work,
+                                                    addOnFolder: URL(fileURLWithPath: "/data/Add-ons", isDirectory: true))
         func value(_ flag: String) -> String? { arguments.firstIndex(of: flag).map { arguments[$0 + 1] } }
         #expect(value("--model") == "/models/My Model.safetensors")
         #expect(value("--listen-ip") == "127.0.0.1")
@@ -556,7 +557,8 @@ private func gguf(_ names: [String], type: UInt32 = 8, declared: UInt64? = nil, 
     @Test @MainActor func aModelInPartsIsStartedWithEachPartNamed() {
         let model = URL(fileURLWithPath: "/models/z_image_turbo-Q4_K.gguf")
         let arguments = EngineServer.imageArguments(files: ImageModelFiles(model: model, family: .zImage), port: 51234,
-                                                    keyFile: URL(fileURLWithPath: "/data/k"), workFolder: URL(fileURLWithPath: "/data/w"))
+                                                    keyFile: URL(fileURLWithPath: "/data/k"), workFolder: URL(fileURLWithPath: "/data/w"),
+                                                    addOnFolder: URL(fileURLWithPath: "/data/a", isDirectory: true))
         func value(_ flag: String) -> String? { arguments.firstIndex(of: flag).map { arguments[$0 + 1] } }
         #expect(value("--diffusion-model") == "/models/z_image_turbo-Q4_K.gguf")
         #expect(!arguments.contains("--model"))
