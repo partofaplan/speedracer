@@ -20,6 +20,15 @@ struct SnapshotTests {
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
     }
 
+    /// Offscreen, AppKit cannot draw the translucent highlight a sidebar gives its selected row, and
+    /// leaves a black bar in its place. The plain highlight draws, so renders use that instead.
+    private func plainSelection(in view: NSView) {
+        if let table = view as? NSTableView, table.selectionHighlightStyle == .sourceList {
+            table.selectionHighlightStyle = .regular
+        }
+        view.subviews.forEach(plainSelection)
+    }
+
     private func render(_ view: some View, width: CGFloat, height: CGFloat, name: String, wait: TimeInterval = 1.5,
                         appearance: NSAppearance.Name = .aqua) async throws {
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: height),
@@ -30,6 +39,8 @@ struct SnapshotTests {
         window.orderFrontRegardless()
         // Suspending, rather than blocking, lets the views' own tasks and network loads run meanwhile.
         try await Task.sleep(for: .seconds(wait))
+        settle()
+        plainSelection(in: host)
         settle()
         host.layoutSubtreeIfNeeded()
         let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))

@@ -1,585 +1,611 @@
-# SpeedRacer
+<p align="center">
+  <img src="docs/images/icon.png" width="128" height="128" alt="SpeedRacer's app icon">
+</p>
 
-A macOS chat app for language models that run entirely on your Mac. It manages a local
-[llama.cpp](https://github.com/ggml-org/llama.cpp) server as its background engine, lets you pull
-models from any repository you configure, and tells you how each model will run on your hardware
-before you download it. It also makes pictures from a description, with image models run by a
-second engine, [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp).
+<h1 align="center">SpeedRacer</h1>
 
-## What it does
+<p align="center">
+  <b>Chat with AI models, make pictures and hand off small jobs, all running on your own Mac.</b>
+</p>
 
-- **Chat.** Conversations with streaming answers, Markdown and code blocks, a collapsible view of
-  the model's reasoning when it produces one, and the measured speed of every reply. Conversations
-  are saved locally.
-- **Any repository.** Hugging Face and the Ollama library are set up by default. You can add:
-  - any server that speaks the Hugging Face hub API (a mirror, or a hub your organization hosts),
-    with an optional access token for private or gated models;
-  - any registry that serves Ollama model manifests;
-  - any folder of GGUF files already on your Mac, used in place.
-- **Any model.** Every GGUF model those repositories hold, in any quantization, including files
-  split into parts. Helper files that some repositories ship beside a model (image projectors,
-  draft heads for speculative decoding) are recognized and left out, since they cannot chat by
-  themselves.
-- **Ratings for your Mac.** Each model, and each version of it, gets a verdict (*Runs great*,
-  *Runs well*, *Fits, but slow*, *Tight fit*, *Too large*), an expected speed in tokens per second,
-  the memory it needs against what your Mac can spare, and a plain-language explanation. One
-  version is marked as recommended.
-- **One list of what is installed.** **Models → Installed** shows every chat model and image
-  model on your Mac: its size, whether it is in memory right now or only selected, what they take
-  together and how much disk is free. Each row has a button to show the file in Finder and one to
-  delete it. *Manage Installed Models…* in the model menu of the chat window (and of the Images
-  window) opens the list. Files in folders of your own that you added as repositories are listed
-  but never deleted by the app.
+<p align="center">
+  <a href="https://github.com/partofaplan/speedracer/releases/latest"><b>Download the latest version</b></a>
+  <br>
+  <sub>For Macs with Apple silicon (M1 or later) running macOS 14 Sonoma or later</sub>
+</p>
 
-- **Tuning.** Settings for how a model chooses its words, how long it answers, whether it thinks
-  first, and how it is loaded. See [Adjusting the model](#adjusting-the-model).
+<p align="center">
+  <img src="docs/images/chat.png" width="800" alt="SpeedRacer's chat window. The sidebar lists chats; on the right, a model running on the Mac explains compound interest, with its thought process folded above the answer and its speed shown below it.">
+</p>
 
-- **Automations.** A model can also do a job by itself: something sets it off (a new file in a
-  folder, a time of day, or you), and it carries out an instruction you wrote in plain words, using
-  only the folders, websites and saved logins you gave that automation.
-  See [Automations](#automations).
+SpeedRacer is a Mac app for AI models that run on your computer instead of in the cloud. It finds
+models that suit your Mac, downloads them and runs them for you, with no account and nothing to set
+up by hand. Your chats and pictures stay on your Mac.
 
-- **Pictures.** A window of its own for image models: describe a picture, watch it form, and keep
-  what you make in a gallery. For each model, one page shows the helper files it needs and the
-  style add-ons made for it, to download and switch on. See [Images](#images).
+## What you can do
 
-## Build and run
+- **Chat** with open models such as Qwen, Llama and Gemma. Answers appear as they are written, with
+  formatting and code blocks, and a model that reasons first lets you read its thought process.
+- **Know how a model will run before you download it.** Every model, and every version of it, is
+  rated for your Mac: how fast it will answer, and whether it fits in memory.
+- **Make pictures** from a description, then change them: the same person with a hat on, or in a
+  new pose in the same room.
+- **Hand off small jobs.** An automation can sort new files in Downloads, keep a log or tidy a
+  folder every day, using only the folders and websites you give it. By default it lists the changes
+  it wants to make to your files and waits for your OK.
+- **Tune the answers**: a system prompt, a style from precise to creative, a cap on reply length,
+  and more.
 
-Requires macOS 14 or later and the Xcode Command Line Tools (`xcode-select --install`). Xcode
-itself is not needed.
+## Contents
 
-```sh
-scripts/build-app.sh          # builds build/SpeedRacer.app
-open build/SpeedRacer.app
-```
+- [What you need](#what-you-need)
+- [Install](#install)
+- [Get started](#get-started)
+- [Chat](#chat)
+- [Find and manage models](#find-and-manage-models)
+- [Settings](#settings)
+- [Make pictures](#make-pictures): [change a picture](#change-a-picture), [add-ons](#add-ons)
+- [Automations](#automations)
+- [Privacy and your data](#privacy-and-your-data)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Good to know](#good-to-know)
+- [Update or uninstall](#update-or-uninstall)
+- [For developers](#for-developers)
+- [Credits](#credits)
 
-On first launch the app offers to install its engine: a build of llama.cpp for your Mac
-(about 18 MB), downloaded from the project's GitHub releases and checked against the published
-SHA-256. If `llama-server` is already installed with Homebrew, the app uses that instead. You can
-also point it at your own build in Settings → Engine.
+## What you need
 
-Then open **Models** (the toolbar button, or ⇧⌘M), choose a repository, pick a model, and download
-the version you want.
+- A Mac with Apple silicon (M1 or later).
+- macOS 14 Sonoma or later. Making pictures needs macOS 26 or later.
+- Enough memory for the models you want. Most model names give their size in billions of
+  parameters: Qwen3-8B has 8 billion (8B). SpeedRacer works out what fits for you, but as a rough
+  guide: with 8 GB, small models of 3B to 4B; with 16 GB, models of around 8B; with 32 GB or more,
+  models of 20B to 30B.
+- Disk space for the models: a few gigabytes each, and 20 GB or more for large ones.
+- An internet connection to download the engines and models. After that, chatting and making
+  pictures work offline.
 
-## How the ratings work
+## Install
 
-The app reads the chip, memory, core counts, GPU core count and the amount of memory Metal will
-let one process use.
+1. Go to the [latest release](https://github.com/partofaplan/speedracer/releases/latest) and
+   download the `.dmg` file under **Assets**.
+2. Open it, and drag **SpeedRacer** onto the **Applications** folder beside it.
+3. Open SpeedRacer from your Applications folder.
 
-- **Memory.** Needed memory is the size of the weights, plus the conversation cache (computed from
-  the model's layer count and width, which the app reads from the first few hundred kilobytes of
-  the model file, without downloading the rest), plus the engine's working buffers. That is
-  compared with what the Mac can give a model without starving the system.
-- **Speed.** Token generation on Apple Silicon is limited mostly by how fast weights stream through
-  memory, so time per token grows with the bytes a token touches. The app fits that relationship
-  per chip from the llama.cpp project's
-  [published Apple Silicon benchmarks](https://github.com/ggml-org/llama.cpp/discussions/4167)
-  (M1 through M6). Chips that were never benchmarked use the nearest measured one and say so.
-- **Calibration.** After each reply the engine reports its real speed. The app remembers it per
-  model, shows it in place of the estimate, and scales its estimates for other models by how far
-  off it was.
-- **Recommendation.** Among the versions that fit, the app picks the best quality that stays
-  comfortable in memory and fast. It does not chase quality past the point where the difference is
-  hard to notice, and it recommends nothing when only 1-bit and 2-bit versions fit, since a
-  smaller model would answer better.
-- **Search results** are rated before the file sizes are known, from the model's stated size at
-  4-bit. Selecting a model replaces that first guess with exact figures per version. The two can
-  differ: some models' files hold more than their names suggest.
+### The first time you open it
 
-Estimates are approximate. Mixture-of-experts models (names like `35B-A3B`) and chips without a
-benchmark are marked as rougher guesses.
+SpeedRacer isn't notarized by Apple, so macOS asks you to confirm that you want to open it. You do
+this once for each version you install. On macOS 15 Sequoia or later:
 
-## Adjusting the model
+1. Double-click SpeedRacer in Applications. macOS says it could not verify the app. Close the
+   message (click **Done**, not **Move to Trash**).
+2. Open **System Settings** → **Privacy & Security** and scroll down to **Security**. Next to the line
+   saying SpeedRacer was blocked, click **Open Anyway**. The button is there for about an hour after
+   you tried to open the app.
+3. Click **Open Anyway** again and enter your password. SpeedRacer opens, and from then on it opens
+   like any other app.
 
-Settings (⌘,) has two tabs for this.
+On macOS 14 Sonoma, Control-click SpeedRacer in Applications instead, choose **Open**, and click
+**Open** again. Apple explains both in
+[Open a Mac app from an unknown developer](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac).
 
-**Chat** holds what you tell the model and how much it says back: the system prompt, whether a
-model that reasons may think before it answers, and a cap on the length of a reply. A reply that
-reaches the cap is marked *cut off at the length limit*; thinking counts toward it.
+The release notes list the disk image's SHA-256 checksum, if you want to check your download
+(`shasum -a 256` in Terminal).
+
+## Get started
+
+<p align="center">
+  <img src="docs/images/first-run.png" width="800" alt="SpeedRacer's first window. A box describes the Mac (Apple M3 Pro, 36 GB of memory) and what it can run, followed by two steps: Engine, with an Install Engine button, and Model, with a Browse Models button.">
+</p>
+
+The first window describes your Mac and what it can run, then walks you through two steps:
+
+1. **Install the engine.** Click **Install Engine**. SpeedRacer downloads llama.cpp, the open-source
+   engine that runs the models: about 18 MB from the project's releases on GitHub, checked against
+   its published checksum. If you already have llama.cpp's `llama-server` from Homebrew, SpeedRacer
+   uses that, and this step is already done.
+2. **Get a model.** Click **Browse Models…**. The Models window opens on Hugging Face, with every
+   model rated for your Mac. Search for `qwen3 8b` and select **Qwen3-8B-GGUF** with **Qwen** on the
+   line under its name (other publishers offer copies with the same name, and the Qwen3-VL ones are
+   a different model). On a Mac with 8 GB of memory, search for `gemma 3 4b` instead and select
+   **gemma-3-4b-it-GGUF** with **ggml-org** under its name. The version marked **Recommended for
+   this Mac** is shown in the box at the top of the model's page: click the **Download** button in
+   that box.
+
+When the download finishes, click **Chat** (or **Use**) to load the model and go back to the chat
+window. Type a message in the box at the bottom and press Return. The first answer takes a little
+longer while the model loads into memory.
+
+## Chat
+
+- **Start a chat** with the New Chat button above the list of chats (a pencil on a square), or
+  File → **New Chat** (⌘N). The *New Chat* at the top of the list is an empty chat waiting for your
+  first message, not the button. Chats are saved on your Mac as you go, with the one you last wrote
+  in at the top, and named after the first line of your first message.
+- **Send** with Return. Option-Return starts a new line.
+- **Choose the model** from the menu at the left of the toolbar. Each installed model is listed with
+  its rating, or with its measured speed once it has answered. Choosing one loads it straight away.
+  The menu also has **Manage Installed Models…** and **Get More Models…**.
+- **Read the model's thinking.** A model that reasons before answering shows **Thought process**
+  above its answer: click it to read. You can turn thinking off in Settings → Chat.
+- **Stop** an answer with the round button that takes the place of the send arrow, or with ⌘.
+  (Command-period). What was written so far is kept.
+- **Copy** an answer: point at it and click **Copy**. This copies the answer, not the thinking. Each
+  code block has its own **Copy** button.
+- Under each answer, a grey line shows the model, its speed in tokens per second and the answer's
+  length in tokens, thinking included. A token is a word or a piece of one: 20 tokens are about 15
+  words. It adds *cut off at the length limit* when the answer reached the limit you set in
+  Settings → Chat.
+- **Delete a chat**: right-click it in the sidebar and choose **Delete Chat**. It is deleted straight
+  away, without asking.
+
+The foot of the sidebar shows what the engine is doing: loading a model, ready, idle, or a problem
+with the reason. While a model is loaded, the eject button there unloads it to free its memory; it
+loads again with your next message.
+
+One answer is written at a time, across all your chats.
+
+## Find and manage models
+
+Open **Models** with the stacked-layers button at the top right of the chat window, or View →
+**Models…** (⇧⌘M).
+
+<p align="center">
+  <img src="docs/images/model-ratings.png" width="800" alt="A model's page in the Models window, for Meta Llama 3.1 8B Instruct. The recommended version, Q5_K_M, is rated Runs great at about 21 tokens per second, with a bar showing the memory it needs and a plain explanation. Below it, the model's versions are listed with their size, quality, speed and rating.">
+</p>
+
+### Find a model
+
+- **Hugging Face** lists its 50 most-downloaded models in GGUF, the format the engine runs. Type in
+  the search box and the list updates as you type. Tick **Only models that fit this Mac** to hide the
+  rest.
+- **Ollama Library** has no search: type a model's exact name the way Ollama writes it, such as
+  `llama3.2:3b`, and press Return.
+- **Select a model** to see every version of it rated for your Mac, with the memory it needs, the
+  speed to expect and what each version gives up in quality. Smaller versions are faster and use
+  less memory, at some cost in answer quality. One is usually marked **Recommended for this Mac**:
+  the best quality that stays quick and comfortable in memory. If no version is quick, the one
+  marked can be slow or a tight fit, so check its rating. If nothing worth running fits, none is
+  marked and an orange note says why.
+- **Click Download** in the box at the top, or on the row of the version you want. Downloads carry
+  on if you close the window. If one fails, **Retry** continues where it stopped. A download cut
+  short by quitting SpeedRacer starts over.
+- When it is done, click **Use** to chat with it.
+
+What the ratings mean:
+
+| Rating | Meaning |
+| --- | --- |
+| **Runs great** | Quick (20 tokens a second or more, about 15 words a second) with memory to spare |
+| **Runs well** | Fits, at a comfortable speed |
+| **Fits, but slow** | Fits, but answers at under 6 tokens a second |
+| **Tight fit** | Needs nearly all the memory your Mac can give a model, which can slow down other apps |
+| **Too large** | Needs more memory than your Mac can give a model, so it can't be downloaded |
+
+Speeds are estimated from llama.cpp's published benchmarks for your Mac's chip. Once a model has
+answered, SpeedRacer shows its *measured* speed instead, and uses it to correct its estimates for
+other models. Search results show a first guess from the model's stated size; select a model for
+exact figures per version. Estimates are approximate, and rougher for mixture-of-experts models
+(names like `30B-A3B`). The memory a model needs grows with **Context size** in Settings → Model, so
+changing that changes the ratings.
+
+### Add other places to get models
+
+Hugging Face and the Ollama Library are set up for you. To add another, click **Add Repository…** at
+the foot of the Models sidebar and choose a kind:
+
+- **Hugging Face–compatible hub**, such as a mirror or a hub your organization runs. An **Access
+  token** is optional, for private or gated models.
+- **Ollama-compatible registry**.
+- **Folder on this Mac** that already holds GGUF files. They are used where they are, without being
+  copied, and SpeedRacer never deletes anything from your own folders.
+
+Right-click a repository to **Edit…** or **Remove** it. Models you downloaded from it stay.
+
+### See what's installed, and free up space
+
+<p align="center">
+  <img src="docs/images/models-installed.png" width="800" alt="The Installed list in the Models window: one chat model marked Selected, three image models and their shared parts, each with buttons to use, show in Finder or delete, and the total size and free disk space at the bottom.">
+</p>
+
+**Installed** lists every chat model and image model on your Mac: its size, whether it is
+**In memory** right now or only **Selected**, what they take together and how much disk is free.
+Each row has buttons to use the model, show its file in Finder and delete it. SpeedRacer asks before
+deleting, and unloads a model that is in memory first. **Manage Installed Models…** in the chat
+window's model menu opens this list.
+
+- Files in folders of your own are listed, but SpeedRacer doesn't delete them: show them in Finder
+  to remove them yourself.
+- A file marked in orange is a helper file that some repositories ship beside a model. It can't chat
+  by itself and is safe to delete.
+
+## Settings
+
+Open SpeedRacer → **Settings…** (⌘,).
+
+**Chat** holds what you tell the model and how much it says back:
+
+- **System prompt**: instructions the model gets before every conversation.
+- **Let the model think before answering**, on by default, for models that reason.
+- **Longest reply**: a cap on the length of an answer. Thinking counts toward it, and a token is
+  about three quarters of a word. An answer that reaches the cap is marked *cut off at the length
+  limit*.
 
 **Model** holds how the model chooses its words and how it is loaded:
 
-- **Word choice.** Temperature, top-p, top-k, min-p and repeat penalty; hover over one for what it
-  does. *Style* sets the first four together: Precise, Balanced (the default) or Creative. Moving a
-  slider afterwards shows the style as Custom.
-- **Give the same answer every time** fixes the seed of the model's random choices, so the same
-  conversation with the same settings gets the same answer.
-- **Loading.** Context size, whether the model runs on the GPU, how many CPU threads the engine
-  uses, and whether macOS is asked to keep the model in memory instead of compressing or swapping
-  it out. The ratings assume the GPU; without it a model runs several times slower.
+<p align="center">
+  <img src="docs/images/settings-model.png" width="480" alt="The Model tab in Settings: a Style menu set to Balanced, sliders for temperature, top-p, top-k, min-p and repeat penalty, a switch to give the same answer every time, and the loading options.">
+</p>
 
-Word choice, thinking and the length cap go with each message, so a change applies to your next
-one. The loading settings are fixed when a model loads, so after a change the model is loaded again
-before your next message. They apply to the engine automations use too, except context size, which
-is fixed there; automations otherwise keep settings of their own, chosen for dependable tool use.
+- **Style**: **Precise**, **Balanced** (the default) or **Creative**. It sets Temperature, Top-p,
+  Top-k and Min-p together; move one of those yourself and the style shows **Custom**. **Repeat
+  penalty** is set on its own. Point at a slider to see what it does.
+- **Give the same answer every time** fixes a **Seed**, so the same chat with the same settings gets
+  the same answer.
+- **Context size** (2K to 64K tokens, 8K by default) is how much of the conversation the model can
+  keep in mind. More takes more memory.
+- **Run on the GPU** is on by default. The ratings assume it: without it a model runs several times
+  slower.
+- **CPU threads**, and **Keep the model in memory**, which asks macOS not to compress the model or
+  swap it out.
+- **Restore Defaults** puts this tab back the way a new install has it.
 
-*Restore Defaults* puts the Model tab back as it was in a new install.
+Word choice, thinking and reply length apply from your next message. A change under Loading reloads
+the model before your next message. Automations use the loading settings too, except context size;
+their word choice is set by SpeedRacer for dependable tool use.
+
+**Engine** shows which llama.cpp build is in use. **Check for Update** fetches a newer build of the
+one SpeedRacer installed. You can also point SpeedRacer at your own `llama-server`, open the engine's
+log, or unload the model.
+
+**Images**, **Automations** and **Logins** are covered below.
+
+## Make pictures
+
+<p align="center">
+  <img src="docs/images/images.jpg" width="800" alt="The Images window. A gallery of thumbnails is on the left; in the middle, a picture of an isometric cutaway of a tiny bookshop with warm lamps and rain outside, with its prompt and buttons below it, and the prompt box at the bottom.">
+</p>
+
+Open **Images** with the picture button at the top right of the chat window, or View → **Images…**
+(⇧⌘I). Pictures have their own window, their own models and their own engine, separate from chat.
+They need macOS 26 or later.
+
+### First steps
+
+1. Click **Install Image Engine**. SpeedRacer downloads stable-diffusion.cpp, about 50 MB from the
+   project's releases on GitHub, checked against its published checksum.
+2. Click **Browse Image Models…**. Search, select a model and click **Download**. Each file is rated
+   **Fits**, **Tight fit** or **Too large** for your Mac's memory, and one is recommended.
+   A good first model is **FLUX.2 klein 4B**: search for `flux.2 klein`, choose a 4B one, and
+   download a file without “base” in its name (a base edition takes about five minutes a picture).
+   It makes a 1024 × 1024 picture in under a minute on an M3 Pro, and it can change a picture while
+   keeping its person and scene. On a Mac with 8 GB of memory its files are rated **Too large**, or
+   at best **Tight fit**: choose a Stable Diffusion 1.5 model there instead, which fits but can't
+   keep a picture's person and scene.
+3. Describe a picture in the box at the bottom and press Return.
+
+SpeedRacer runs two kinds of image model:
+
+- **Models that come as one file**: Stable Diffusion 1.5, Stable Diffusion 2 and SDXL, and the many
+  models built on them.
+- **Newer models that come in parts**: Z-Image Turbo, FLUX.1, FLUX.2 klein, FLUX.3 Klein, FLUX.1
+  Kontext and Qwen Image Edit. These draw much better pictures, lettering included. SpeedRacer
+  downloads the shared parts they need along with the model, keeps one copy for every model that
+  uses them, and removes them with the last one. The window says what a download includes before you
+  start it.
+
+**Image Models** searches the Hugging Face–compatible hubs set up in the Models window. A model file
+in a folder you added there is listed too, and used where it is; if it needs shared parts, its row
+offers **Get Parts**.
+
+### Make a picture
+
+- A rough view of the picture appears as it is drawn. Stop it with the stop button or ⌘.
+- The pop-up under the prompt sets the shape: **Square**, **Portrait**, **Landscape**, **Tall** or
+  **Wide**. Each keeps about the number of pixels the model was trained on, which is where it draws
+  best.
+- **Options** sets **Steps** and **Guidance** (how strictly the prompt is followed). Both start at
+  what suits the model, and **Use the Model's** puts them back. **Leave out** lists things to keep
+  out of the picture; models that can't use it say so.
+- **Make the same picture again** fixes the seed, the number that picks the random noise a picture
+  starts from. The same seed, prompt and settings give the same picture, so you can change one thing
+  and see what it does.
+- After your first picture with a model, the line under the prompt says about how long the next one
+  will take. For scale, on an M3 Pro a 1024 × 1024 picture takes about 40 seconds with FLUX.2 klein
+  4B and about 2 minutes with SDXL ([more measurements](docs/DEVELOPMENT.md#images)).
+- The menu at the left of the Images toolbar chooses the model. It also has **Manage Installed Image
+  Models…** and **Get More Image Models…**.
+
+Every picture is kept in the gallery on the left, newest first, with the prompt, model, seed and
+settings that made it. Under a picture:
+
+- **Use as Starting Point** makes the next picture from this one (see below).
+- **Use Its Prompt and Settings** puts back its prompt, seed, settings, model, shape and add-ons, to
+  make it again or change it a little.
+- **Copy**, **Save As…** (a PNG file) and **Delete**, which deletes it straight away without asking.
+  Right-click a picture for **Show in Finder** as well.
+
+### Change a picture
+
+<p align="center">
+  <img src="docs/images/before-after.jpg" width="800" alt="Two pictures side by side: a woman with short red hair in a green rain jacket at a café table, and the same woman in the same café, now wearing a straw hat.">
+  <br>
+  <sub>Left: “Photo of a woman with short red hair in a green rain jacket, sitting at a wooden table in a
+  small cafe…”, in 47 seconds. Right: made from it with <b>Keep the Person and Scene</b> and “the same
+  woman, now wearing a straw hat”, in 1¾ minutes. Both with FLUX.2 klein 4B on an M3 Pro.</sub>
+</p>
+
+1. Click a picture in the gallery, then click **Use as Starting Point** under it. A strip above the
+   prompt shows the picture the next one will start from.
+2. Choose how to use it:
+   - **Keep the Person and Scene**: the model looks at the picture and draws a new one with the same
+     person and place, changed the way you describe. Say what should be different: “the same woman,
+     now wearing a straw hat”, or “now standing by the window, evening light”. The new picture can be
+     any shape. It takes two to three times as long as a picture from a description alone. Only
+     models made for editing can do this: FLUX.2 klein (4B and 9B), FLUX.3 Klein, FLUX.1 Kontext and
+     Qwen Image Edit.
+   - **Draw Over It**: the new picture is drawn on top of the old one, in the same shape. **Change**
+     (20 to 90 percent) sets how far it may move from it: the layout and colours carry over, but a
+     face drifts further the more change you allow. The less change you allow, the quicker it is,
+     since the early steps are skipped. Every model can do this except Qwen Image Edit.
+3. In the box at the bottom, type what you want in place of any earlier prompt, and press Return.
+   With **Draw Over It**, describe the whole picture as it should now be, not only the change.
+
+<p align="center">
+  <img src="docs/images/change-picture.jpg" width="800" alt="The Images window with the café picture chosen as the starting point. The strip above the prompt reads The next picture starts from this one, with Keep the Person and Scene selected, and the prompt says the same woman, now wearing a straw hat.">
+</p>
+
+- With a model that can't keep the person, the strip says so, and offers to switch to one that can
+  when you have one installed with all its parts.
+- **Qwen Image Edit** only changes pictures: make a picture with another model first, then use it
+  as the starting point.
+- Tick **Continue from each new picture** to have each finished picture become the next starting
+  point, for a series that follows on. To keep a person looking the same over many pictures, start
+  each one from the first picture instead: long chains tend to drift.
+- A picture made this way says so in its details, with **Show the picture it started from** while
+  that picture is still in the gallery. **Use Its Prompt and Settings** brings the starting point
+  back too.
+- Only pictures in the gallery can be starting points. The starting point is cleared when you quit
+  SpeedRacer, or delete its picture.
+
+### Add-ons
+
+<p align="center">
+  <img src="docs/images/image-addons.png" width="800" alt="The Add-ons and Helpers page for FLUX.2 klein 4B in the Image Models window: the helper files the model needs, each marked On this Mac, and a list of add-ons made for FLUX.2 klein 4B on Hugging Face.">
+</p>
+
+Add-ons (LoRA files) change how a model draws: a style, a subject, a look. Each is made for one
+family of models and does nothing useful with another, so SpeedRacer checks each file and offers
+only those that fit.
+
+- **Add-ons & Helpers**, in the Image Models window, is a page about one of your models. Open it
+  from the Image Models sidebar, with the puzzle-piece button on an image model's row in
+  **Installed**, or from the **Add-ons** button under the prompt in the Images window: click **Find
+  Add-ons for This Model…** (it reads **Find More…** once you have add-ons for that kind of model).
+  It shows:
+  - **Helpers**: the shared parts the model needs (prompt reader, picture reader, pixel decoder),
+    whether each is on your Mac, and **Get Parts** if one is missing. A model that comes as one file
+    needs none, and says so.
+  - **On This Mac**: the add-ons you have that fit this model. Select one to switch it on or off for
+    this model, set its **Strength**, show it in Finder or delete it. Add-ons you have for other
+    kinds of model are listed under **On This Mac, for Other Models**, to show in Finder or delete.
+  - **On Hugging Face**: add-ons made for this kind of model, most downloaded first, with a search.
+    A download is switched on for the model straight away.
+- The **Add-ons** button under the prompt has the same switches and strengths, for the model you are
+  using. An add-on stays on for every picture that model makes until you turn it off.
+- **Strength** 1 is what the add-on's maker intended. Lower blends it with the model's own look.
+- When a maker names words that bring the add-on out, SpeedRacer offers them as buttons that add
+  them to your prompt.
+- A picture's details say which add-ons it was drawn with, and **Use Its Prompt and Settings** turns
+  them back on.
+- Add-ons cost little: on an M3 Pro, one made a picture 3 to 13 percent slower and used 0.1 to 0.2 GB
+  more memory.
+- Some add-ons cut the number of steps a model needs (names with Lightning, LCM or Hyper). For those,
+  SpeedRacer reminds you to set Steps and Guidance under **Options** to what the add-on's page says.
+
+### Sharing memory
+
+Chat, automations and pictures share your Mac's memory. The image model loads when you ask for a
+picture and unloads after 5 idle minutes (change this in Settings → Images). When a model won't fit
+beside another one that is sitting idle, SpeedRacer unloads the idle one, and it loads again when it
+is next needed. Nothing in the middle of an answer, a job or a picture is interrupted: the request
+that needs the room is turned down with the reason, to try again afterwards.
 
 ## Automations
 
-Open **Automations** (the bolt button in the toolbar, or ⇧⌘A) and choose **New Automation**. You
-can start from a blank one or from an example (sort new files in a folder, keep a log of new files,
-tidy a folder every day). The examples are ordinary automations with the fields filled in; nothing
-in the app is specific to them.
+<p align="center">
+  <img src="docs/images/automations.png" width="800" alt="The Automations window. A run of an automation called Sort Downloads waits for approval: it read an invoice, wants to move it into an Invoices folder, and was refused when it tried to read a file outside its folder. Dismiss and Approve 1 Change buttons are at the right.">
+  <br>
+  <sub>A run waiting for your OK. Its steps show it read an invoice, wants to move it to Invoices,
+  and was refused when it tried to read a file outside the folder it was given.</sub>
+</p>
 
-An automation has:
+An automation is a job you describe in plain words. Something sets it off (a new file in a folder, a
+time of day, or you), and a model on your Mac carries it out, using only the folders, websites and
+saved logins you gave it.
 
-- **An instruction**: the job, in your own words. "When a PDF arrives, read it and move it to
-  Invoices if it is a bill." "Every morning, fetch the build status page and add a line to
-  Status.txt."
-- **A trigger**: a new file arriving in a folder, every so many minutes or hours, every day at a
-  set time, or only when you press **Run Now**. For an automation set off by new files, Run Now
-  asks which files already in the folder to run it for, since its job is about one file at a time.
-- **Limits**: what it may use. A new automation may use nothing.
-- **A model**: by default the one selected for chat. It needs a model that supports tool calling,
-  which most recent chat models do.
+Open **Automations** with the lightning-bolt button at the top right of the chat window, or View →
+**Automations…** (⇧⌘A).
 
-### How a run works
+### Set one up
 
-The model is told the job, what set the run off (for a new file: its name, kind, size, where it was
-downloaded from and the start of its text), and which tools it has. It then works in steps, calling
-one tool at a time and seeing the result, until it replies with a short report:
+1. Click **+ New Automation**. Start from a blank one, or from an example: **Sort New Files in a
+   Folder…**, **Keep a Log of New Files…** or **Tidy a Folder Every Day…**. The examples are ordinary
+   automations with the fields filled in.
+2. Fill in the **Setup** tab:
+   - **What it should do**: the job, as you would explain it to a careful assistant. For example:
+     “When a PDF arrives, read it and move it to Invoices if it is a bill.” Or: “Every morning, fetch
+     the build status page and add a line to Status.txt.”
+   - **When it runs**: **Only when I run it**, **When a file arrives in a folder**, **Repeatedly**
+     (every 5 minutes to every 12 hours) or **Every day at a set time**.
+   - **Files it may use**: click **Add a Folder…** and set each folder to **Read only** or **Read and
+     change**. Choose whether it **May move things to the Trash**, and under **Changes to files**
+     whether to **List them and wait for my OK** (the default) or **Make them straight away**.
+   - **Websites it may use**: the sites it may reach, such as `api.github.com`. It only reads them
+     unless you turn on **May send data to these sites, not only read them**. Tick any saved logins it
+     may use.
+   - **Model**: **Same as chat**, or another model. It needs a model that supports tool calling,
+     which most recent chat models do. **Let the model think before each step** makes it more
+     careful, and several times slower.
 
-| Tool | What it does | Offered when |
-| --- | --- | --- |
-| `list_folder`, `read_file` | Look at a folder; read a text file, PDF or document | a folder is granted |
-| `move_file`, `create_folder`, `write_file`, `append_to_file` | Move or rename, create, write | a folder is granted for changes |
-| `trash_file` | Move to the Trash | *May move things to the Trash* is on |
-| `fetch_url` | Get a page or API response as text | a website or login is granted |
+   A new automation may use nothing until you give it something. An orange list at the top of Setup
+   says what is still missing.
+3. Turn on the **On** switch at the top to let it run by itself. Automations start switched off. (One
+   that runs only when you run it has no switch.)
 
-A tool that was not granted is not offered to the model at all, and every call is checked again by
-the app when it is made. The model never runs commands or programs.
+**Run Now** runs it once, straight away. For an automation that watches a folder, **Run Now** offers
+**For Files I Choose…** or **For Every File Already in the Folder…**.
 
-A run has to fit in the model's context (Settings → Model; 8K by default). The app counts what the
-engine reports after every step. When a run grows past four fifths of the context, the results of
-its earlier steps are shortened, largest first, and the model is told it can ask again. Only the
-start of a file is read (about 2,700 characters with an 8K context). A step the engine cut short
-is never carried out: room is made and the model is asked again.
+An automation that watches a folder runs once for each new file placed directly in it, a few seconds
+after the file has finished arriving. Files that automations put there themselves don't set it off.
 
-Each run is listed under **Runs** with every step, what was refused, what changed, and the model's
-own report. The app's line ("Done, 1 change made") is its own record; the model's report is shown
-beneath it, labelled as the model's. When the record gives reason to doubt a report (nothing was
-changed, or a step was refused), the model is shown the record and asked to finish the job or
-correct the report before the run ends.
+### Check what it did
 
-### Limits on files
+Each run is listed on the **Runs** tab with every step the model took, what was refused, what
+changed, and the model's own report.
 
-- **Only the folders you list**, each either *read only* or *read and change*, with everything
-  inside them. Paths are resolved through `..` and symbolic links before they are checked, so no
-  spelling of a path reaches outside. A link inside a granted folder that leads elsewhere (a cloud
-  drive's shortcut in Downloads, say) is left out of listings and refused if asked for.
-- **Never, whatever is listed:** hidden files and folders (names starting with a dot, which covers
-  `.ssh`, `.env` and the like), your `Library` folder, system folders, and SpeedRacer's own data.
-  The disk as a whole, `/Users` and your whole home folder cannot be granted.
-- **Nothing is overwritten.** A move onto an existing name gets a number appended; a rewritten file
-  has its previous version kept so the change can be undone.
-- **Nothing is deleted.** The strongest removal is a move to the Trash, and only with permission.
-- **Changes wait for your OK** by default: the run lists what it wants to do, and nothing happens
-  until you press **Approve**. Approved changes are checked against the limits as they stand at
-  that moment. *Make them straight away* skips the wait.
-- **Undo** reverses everything a run changed.
+- When changes wait for your OK, click **Approve 1 Change** (or **Approve 3 Changes**, and so on) to
+  make them, or **Dismiss** to turn them down. When several runs are waiting, **Approve All** in the
+  bar below the list approves them all. Approved changes are checked against the automation's limits
+  again first.
+- **Undo** (or **Undo All**) reverses what a run changed.
+- **Try Again** reruns a run that stopped or did not finish. **Clear History** removes finished
+  runs.
 
-File names, file contents and web pages are given to the model as material to work on, with a
-standing instruction that they are not orders. That is a strong habit, not a guarantee: a model can
-still be misled by what it reads. The limits above are what hold regardless, which is why they are
-enforced by the app and not by the model.
+### What an automation can and can't do
 
-### Limits on websites, and saved logins
+SpeedRacer enforces these limits itself, whatever the model asks for:
 
-An automation reaches only the sites you list for it (a site covers its subdomains), only over
-https (plain http is accepted for `localhost`, this Mac itself), and only reads them unless *May
-send data* is on. Redirects to other sites are not followed.
+- It sees only the folders you list, with everything inside them. Hidden files, your Library folder,
+  system folders and SpeedRacer's own data stay out of reach, and it can't be given your whole home
+  folder or disk.
+- It never deletes anything. At most it moves things to the Trash, and only if you allow it.
+- It never overwrites. A rewritten file keeps its previous version, and a file moved onto a name
+  that is taken gets a number added. That is what makes **Undo** possible.
+- It reaches only the websites you list and the sites of the logins you tick, only over https, and
+  only reads them unless you allow it to send data.
+- It can't run commands or programs.
 
-**Settings → Logins** keeps the user names, passwords and tokens you want automations to use:
+Files, documents and web pages are given to the model as material to work on, not as orders to
+follow, but a model can still be misled by what it reads. The limits above hold regardless. Keep
+**List them and wait for my OK** until you have seen a few runs you agree with.
 
-- The secret goes into the macOS keychain, encrypted by the system, as an item belonging to
-  SpeedRacer. It is never written to SpeedRacer's files (`logins.json` holds only the name, the site
-  and the kind of login), and the window never shows it again after you save it.
-- The model never sees it. The model asks for an address; if a login you gave that automation
-  belongs to that site, the app attaches it to the request. Anything that comes back is searched
-  for the secret, which is blanked out before the model reads the response.
-- A login is sent only to the site it was saved for, including across redirects, and only by
-  automations you ticked it for.
+### Saved logins
 
-Four kinds are supported: an API token (`Authorization: Bearer`), an API key in a named header,
-HTTP Basic user name and password, and a simple sign-in form (the user name and password are posted
-to the form's address once per run, and the site's cookie is kept for that run only).
+For sites that need a login, add one in Settings → **Logins** → **Add a Login…**: an API token, an
+API key in a header, a user name and password, or a simple sign-in form. Then tick **Use the login**
+for it in each automation that may use it.
 
-### Models and memory
-
-If the automation's model is the one loaded for chat, they share it; a run that arrives while an
-answer is streaming waits its turn. Otherwise the model is loaded in a second engine when a run
-starts and unloaded after a few idle minutes (Settings → Automations). The app warns when an
-automation's model and the chat model will not fit in memory together. *Let the model think before
-each step* makes a reasoning model more careful and several times slower.
+- The password, token or key is kept in the macOS keychain, never in SpeedRacer's files, and the
+  window never shows it again after you save it.
+- The model never sees it. SpeedRacer adds it to requests for that login's sites, and blanks it out
+  of anything that comes back.
+- It is sent only to the sites it was saved for, and only by automations you ticked it for.
 
 ### Running in the background
 
-Automations run while SpeedRacer is open. Closing its windows leaves it running, with a menu bar
-item while any automation is on; quitting stops them. Settings → Automations can open the app at
-login. A file that arrives, or a scheduled time that passes, while the app is not running is not
-made up later.
+Automations run while SpeedRacer is open. Closing its windows leaves it running, and while any
+automation is on, a bolt in the menu bar shows what is happening, any runs waiting for your OK, and
+recent runs. Quitting stops automations. To have them running after a restart, turn on **Open
+SpeedRacer at login** in Settings → Automations. A file that arrives, or a scheduled time that
+passes, while SpeedRacer isn't running is not made up later. One run happens at a time; others wait
+their turn. A scheduled run is skipped, though, if the same automation is still running or waiting
+its turn when the time comes.
 
-The first time an automation uses Downloads, Desktop or Documents, macOS asks whether SpeedRacer may
-access that folder; the first time it uses a saved login after a rebuild, macOS may ask for your
-password before releasing the keychain item. Both happen again after each rebuild, because an
-ad-hoc signed app looks like a new app to macOS every time it is built. Building with a fixed
-signing identity avoids that: `SPEEDRACER_SIGN_IDENTITY="Your Identity Name" scripts/build-app.sh`.
+The first time an automation uses your Downloads, Desktop or Documents folder, macOS asks whether
+SpeedRacer may access it. Click **Allow**.
 
-## Images
+An automation that uses your chat model shares it with chat. Any other model is loaded separately
+when a run starts and unloaded after a few idle minutes (Settings → Automations). SpeedRacer warns
+you when that model and your chat model won't fit in memory together.
 
-**Images** (the toolbar button, or ⇧⌘I) makes pictures from a description. It is separate from
-chat: its own window, its own models, and its own engine.
+A small model (around 4 billion parameters) handles one-step jobs well but may stop early on jobs
+with several parts. Larger models, or thinking turned on, do better.
 
-**The engine** is stable-diffusion.cpp. The window offers to install it the first time: a build for
-your Mac (about 50 MB) from the project's GitHub releases, checked against the published SHA-256.
-The published build needs macOS 26 or later. Settings → Images updates it, or points the app at
-your own `sd-server`.
+## Privacy and your data
 
-**The models** come from **Image Models** (the button in the Images window), which searches the
-Hugging Face–compatible hubs you have set up. Files may be in safetensors or GGUF format.
-SpeedRacer runs two kinds of image model:
+- Your chats, pictures, automations and models are kept on your Mac, in
+  `~/Library/Application Support/SpeedRacer`.
+- The engines run on your Mac and accept connections only from it.
+- SpeedRacer goes online only to download the engines (from GitHub), to browse and download models
+  (from Hugging Face, the Ollama Library and repositories you add), and to reach the websites you
+  let an automation use. There is no account, and nothing is collected for analytics.
+- Saved logins are kept in the macOS keychain. A repository's access token is kept in a settings file
+  that only your user account can read.
+- Pictures are saved as plain PNG files. The prompt and settings are kept beside them in SpeedRacer's
+  folder, not inside the picture. But **Save As…** suggests a file name made from the start of the
+  prompt, so rename the file if you'd rather not share that.
 
-- **Models that come as one file**: Stable Diffusion 1.5, Stable Diffusion 2 and SDXL, and the
-  models built on them, including the few-step kinds (Turbo, Lightning, LCM).
-- **Models that come in parts**: Z-Image Turbo, FLUX.1 (schnell and dev), FLUX.2 klein 4B and 9B
-  (and their base editions), FLUX.3 Klein, and two made for changing a picture: FLUX.1 Kontext and
-  Qwen Image Edit (see *Starting from a picture*).
-  These are newer and draw much better pictures, lettering included. Each is published
-  as the network that forms the picture alone; the model that reads the prompt and the one that
-  turns the result into pixels are separate files, the same for every model of a family and partly
-  shared between families. SpeedRacer downloads those **shared parts** with the first model that
-  needs them (2.8 GB for Z-Image and FLUX.2 klein 4B, which use the same prompt reader; 4.0 GB for
-  FLUX.1 and Kontext; 5.4 GB for FLUX.2 klein 9B; 2.8 GB for FLUX.3 Klein; 5.8 GB for Qwen Image
-  Edit), keeps one copy, and deletes a part along with the last model that uses it. The window
-  says what a download includes before you start it. The parts are fixed revisions of files that
-  need no account, from the sources the image engine's documentation names.
+## Keyboard shortcuts
 
-A repository often holds a usable model beside add-ons, other editions and files meant for other
-programs, and their names do not say which is which. So the app reads the start of each candidate
-file, where its layers are listed, and shows only the files it can run; the family is told from
-the layers, not the name. A model file already in a folder you added as a repository is listed
-too, and used in place. If such a file belongs to a family that comes in parts, its row offers
-**Get Parts**.
-
-Each file is rated for memory (*Fits*, *Tight fit*, *Too large*), and one is recommended: the one
-that keeps the most of the model's detail while sitting comfortably in memory. Nothing is said
-about speed until a picture has been made on your Mac, because there is no benchmark to predict it
-from; after that, the window says how long the next one should take. For scale, measured on an
-M3 Pro with 36 GB, with the model already downloaded:
-
-| Model (file) | Picture | Time | Memory at peak |
-| --- | --- | --- | --- |
-| Stable Diffusion 1.5 (1.8 GB) | 512 × 512, 20 steps | 15 s | 2.1 GB |
-| SDXL (3.9 GB) | 1024 × 1024, 25 steps | 130 s | 5.4 GB |
-| FLUX.2 klein 4B (2.5 GB + parts) | 1024 × 1024, 4 steps | 40 s | 5.3 GB |
-| FLUX.1 schnell (6.9 GB + parts) | 1024 × 1024, 4 steps | 80 s | 13.0 GB |
-| Z-Image Turbo (3.9 GB + parts) | 1024 × 1024, 9 steps | 120 s | 6.6 GB |
-
-The few-step models of the newer families are the practical ones on a laptop. The full editions
-take 20 steps: FLUX.1 dev at 16 seconds a step and FLUX.2 klein base at 15 (it draws each step
-twice), so a 1024 × 1024 picture takes about five minutes with either.
-
-**Making a picture.** Type what you want and press Return. A rough view of the picture appears as
-it is drawn, and **Stop** abandons it. Beside the prompt:
-
-- **Shape**: square, portrait, landscape, tall or wide. Each keeps about the number of pixels the
-  model was trained on, which is where it draws best.
-- **Options**: the number of steps, how strictly the prompt is followed (guidance), what to leave
-  out, and whether to repeat a picture exactly. Steps and guidance start at what suits the model:
-  a few-step model gets its 4 steps and almost no guidance without your setting them, and choosing
-  a model of another kind puts both back to what suits it. Most few-step models of the newer
-  families are made to run without guidance and cannot be told what to leave out; for those the
-  two settings are switched off, with the reason.
-- **Make the same picture again** fixes the seed, the number that picks the random noise a picture
-  starts from. With the same seed, prompt and settings you get the same picture, so you can change
-  one thing and see what it does.
-
-Pictures are kept in the gallery with the prompt, model, seed and settings that made them. *Use Its
-Prompt and Settings* puts those back. A saved picture is a plain PNG: the prompt and the model's
-location on your Mac are kept beside it in the app's folder, not written into the file, so they do
-not travel with a picture you share.
-
-**Starting from a picture.** *Use as Starting Point* on a finished picture makes the next one from
-it. A strip above the prompt shows which picture that is, and how it is used:
-
-- **Keep the Person and Scene.** The model is shown the picture and draws a new one with the same
-  person and place, changed as the prompt says: "the same man, now sitting on a crate mending a
-  net, evening light". The new picture can be any shape. Only a model made for editing can do
-  this. Among the families the app runs those are FLUX.2 klein (4B and 9B), FLUX.3 Klein, FLUX.1
-  Kontext and Qwen Image Edit. With another model chosen, the strip offers to switch to one that
-  can, when one is installed.
-- **Draw Over It.** The new picture is drawn on top of the old one, in the same shape, and
-  **Change** sets how far it may move from it. The layout and colours carry over; a face does not,
-  and drifts further the more change is allowed. Every model can do this, and it is quicker than a
-  plain picture because the early steps are skipped (9 of 20 at 40 percent).
-
-*Continue from each new picture* moves the starting point on as pictures are finished, for a run
-of pictures that follow one another. A picture's details say when it was made from another, with a
-link to that one while it is still in the gallery, and *Use Its Prompt and Settings* brings the
-starting point back too.
-
-A picture that keeps the person and scene takes two to four times as long as a plain one, because
-the model works on both pictures at once. The app times the two kinds apart, so the time it
-promises for one is not thrown off by the other. Measured on the M3 Pro at 1024 × 1024, from a
-1024 × 1024 picture, with the model already loaded:
-
-| Model (file) | Steps | Changing a picture | A plain picture | Memory at peak |
-| --- | --- | --- | --- | --- |
-| FLUX.2 klein 4B | 4 | 100 s | 35 to 40 s | 10.0 GB |
-| FLUX.2 klein 9B (Q8_0, 10.0 GB + parts) | 4 | 2¼ min | 1 min | 14.2 GB |
-| FLUX.3 Klein (Q8_0, 6.2 GB + parts) | 16 | 6½ min | 2½ min | 9.1 GB |
-| Qwen Image Edit, speed-up folded in (Q4_K, 13.3 GB + parts) | 4 | 4¾ min | does not | about 19 GB |
-| Qwen Image Edit 2511 with the Lightning add-on (Q4_K_M, 12.8 GB + parts) | 4 | 5 min | does not | 20.1 GB |
-| FLUX.1 Kontext dev (Q8_0, 12.7 GB + parts) | 20 | 15 min | 5 min | 19.6 GB |
-
-Loading a model the first time adds 45 to 75 seconds to these. In each picture tried (the same
-person in a new pose, and with a hat added) every one of these models kept the face, clothes and
-room.
-
-The FLUX models also draw from a prompt alone. Qwen Image Edit does not: it only changes pictures,
-so the app asks for a starting point before it will make one, and always keeps the person and
-scene. Some things to know about it:
-
-- The files offered are those of its third release (2511) and of models built on that one, which
-  carry a marker saying how the picture to change is shown to them. The first two releases and
-  the Qwen Image model that draws from a prompt have the same layers without the marker, are
-  started differently, and are not offered.
-- The model as released takes 20 steps and draws each twice, at about 45 seconds a time on the M3
-  Pro: half an hour a picture, which was not sat through. The practical files are the repackagings
-  with the Lightning speed-up folded in (`lightning` or `rapid` in the name), which take 4 steps
-  and are set up that way without your doing anything. The other way is the Lightning add-on from
-  *Add-ons & Helpers* with Steps set to 4 and Guidance to 1. This was
-  tried: a picture took the same time as with a repackaging.
-- Its part that turns the result into pixels is run on the processor, not the graphics chip, where
-  the image engine is slow with it: taking the starting picture in and writing the new one out
-  took 115 seconds that way and 250 the other.
-
-**Add-ons and helpers.** An add-on (a LoRA file) changes how a model draws: a style, a subject, a
-look. Each is made for one family of models and does nothing useful with another, and a hub does
-not sort them that way. So the app does: **Image Models → Add-ons & Helpers** is a page about one
-model you have installed (the puzzle-piece button on its row opens it for that model, as does
-**Find More…** behind the **Add-ons** button under the prompt). It shows:
-
-- **Helpers**: the shared parts the model needs, whether each is on your Mac, and **Get Parts**
-  when one is missing. A one-file model says it needs none.
-- **On This Mac**: the add-ons you have that fit this model, each with a switch and a strength.
-  Add-ons for other models are listed below them, to be seen and removed.
-- **On the hub**: add-ons made for this model's family, most downloaded first, and a search within
-  them. The app reads the start of each file in a repository and offers only those whose layers
-  match the family, so a repository that holds add-ons for several families shows the right ones.
-
-A download is turned on for the model it was chosen for. An add-on is on per model, and stays on
-for every picture that model makes until you turn it off; **Add-ons** under the prompt in the
-Images window has the same switches. Strength 1 is what its maker intended; lower blends it with
-the model's own look. When a maker names words that bring the add-on out, the app keeps them with
-the download and offers them as buttons that add to the prompt. A picture's details say which
-add-ons it was drawn with, and *Use Its Prompt and Settings* turns those back on.
-
-An add-on needs no reload of the model and costs little. Measured on the M3 Pro at 768 × 768, one
-add-on (27 to 185 MB) made a picture 3 to 13 percent slower and took 0.1 to 0.2 GB more memory,
-across the five families tried (all but Stable Diffusion 2). The app has the engine apply add-ons while it draws rather than fold
-them into the model, because folding one into an uncompressed model doubled the engine's memory
-when tried (9.7 GB to 16.4 GB for FLUX.2 klein) and kept it after the add-on was turned off.
-
-**Memory.** The image model is loaded when you ask for a picture and unloaded after a few idle
-minutes (Settings → Images). Chat, automations and pictures share your Mac's memory: when the
-image model will not fit beside an idle chat or automation model, that model is unloaded and comes
-back with your next message; the same happens the other way round. Nothing in the middle of an
-answer, a job or a picture is interrupted. The request that needs the room is refused with the
-reason, to try again afterwards.
-
-## Where things are kept
-
-Everything lives in `~/Library/Application Support/SpeedRacer`:
-
-| Path | Contents |
+| Keys | What they do |
 | --- | --- |
-| `Models/` | Downloaded models, by repository and model |
-| `Engine/` | The llama.cpp build the app installed |
-| `Conversations/` | One JSON file per chat |
-| `settings.json` | Preferences and repositories, readable only by you (it can hold access tokens) |
-| `calibration.json` | Speeds measured on this Mac |
-| `engine.log` | The engine's output from its latest model load, for diagnosing a failed load |
-| `Automations/` | The automations, the history of their runs, and the previous versions of files they rewrote (for undo) |
-| `logins.json` | Saved logins: name, site and kind only. The passwords and tokens are in the macOS keychain (service `dev.speedracer.app.logins`) |
-| `automation-engine.log` | The same, for the second engine automations use |
-| `Image Models/` | Downloaded image models, by repository and model. A model file you put here yourself is listed too |
-| `Image Models/Parts/` | The files image models share (prompt readers and pixel decoders), one folder per source repository |
-| `Image Models/Add-ons/` | Downloaded add-ons, one folder per source repository. An add-on file you put here yourself is listed too |
-| `Image Engine/` | The stable-diffusion.cpp build the app installed |
-| `Images/` | The pictures you made: a PNG each, and a JSON file with its prompt and settings |
-| `image-models.json` | The names and sources of downloaded image models |
-| `image-addons.json` | The names, sources and prompt words of downloaded add-ons |
-| `image-timings.json` | How long pictures took on this Mac, for saying how long the next will take |
-| `image-engine.log` | The image engine's output since it last started |
-| `image-engine-work/` | Empty folders the image engine is pointed at for things the app does itself |
+| ⌘N | New chat |
+| ⇧⌘M | Open Models |
+| ⇧⌘I | Open Images |
+| ⇧⌘A | Open Automations |
+| ⌘, | Open Settings |
+| Return | Send a message, or make a picture |
+| Option-Return | Start a new line |
+| ⌘. | Stop the answer or picture being made |
 
-Each engine listens only on `127.0.0.1`, on a port picked at launch, with a key generated for that
-launch. Engines are stopped when the app quits.
+## Good to know
 
-## Development
+- **Chat models must be in GGUF format**, the one the engine runs; Hugging Face lists only those. MLX
+  and safetensors chat models aren't supported.
+- **Chat is text only.** You can't add pictures or files to a chat.
+- Answers show bold and italic text, headings and code blocks. Tables and list markers appear as
+  plain text.
+- **In a long chat**, once the conversation outgrows about 70 percent of the context size, the oldest
+  messages are left out of what the model sees. If it seems to forget the start, begin a new chat or
+  raise **Context size** in Settings → Model.
+- **Ollama Library** models are looked up by exact name. Ollama keeps a model's chat formatting
+  outside the model file, so if a model from there replies oddly, get the same model from Hugging
+  Face.
+- **A picture** can start from one in the gallery, not from a file of your own, and from one picture
+  at a time. There is no painting over part of a picture, and no upscaling. On macOS 14 or 15,
+  making pictures needs an image engine you build yourself (see the
+  [developer page](docs/DEVELOPMENT.md#limits)).
+- **Automations** work with files, folders and websites. They can't run commands, control other apps
+  or look at images: a picture is judged by its name, size and where it came from.
+- **Saved logins** work through plain web requests, not a browser. Sites that need JavaScript to sign
+  in, a one-time code, a captcha or “Sign in with…” can't be used; services that offer an API token
+  can.
+- The keychain protects saved logins from other apps, not from someone using your unlocked Mac as you.
+- Closing a window doesn't quit SpeedRacer; to quit, choose SpeedRacer → **Quit SpeedRacer** (⌘Q).
+  To bring the chat window back, choose **SpeedRacer** in the **Window** menu.
 
-```
-Sources/SpeedRacerCore   hardware detection, estimates, repositories, downloads, engine control,
-                         automations (triggers, the tool-calling loop, file and web limits, the login vault),
-                         and images (reading model files, the image engine's API, estimates, the gallery)
-Sources/SpeedRacer       the SwiftUI app
-Sources/srcheck          command-line probe of the core
-Tests/                   unit tests, and a test that renders the app's views to images
-```
+## Update or uninstall
 
-```sh
-scripts/test.sh                         # unit tests
+**To update**, quit SpeedRacer first (SpeedRacer → **Quit SpeedRacer**, or ⌘Q; closing its windows
+leaves it running). Then download the new version and drag it to Applications, replacing the old
+one. Your chats, models, pictures and settings are kept. Because SpeedRacer isn't notarized or
+signed with an Apple Developer ID, macOS treats each new version as a new app: it asks you to
+confirm opening it again ([as the first time](#the-first-time-you-open-it)), asks again before an
+automation uses Downloads, Desktop or Documents, and may ask for your password the first time an
+automation uses a saved login.
 
-swift run srcheck hardware              # what this Mac can run
-swift run srcheck search hf "qwen coder"
-swift run srcheck detail hf bartowski/Meta-Llama-3.1-8B-Instruct-GGUF
-swift run srcheck detail ollama llama3.2:3b
+**To uninstall**:
 
-# Load a model and stream one answer, with any of the settings from Settings → Chat and Model:
-swift run srcheck chat /path/to/llama-server /path/to/model.gguf "Name three colors." \
-    --style precise --seed 7 --max-tokens 200 --no-thinking
+1. Delete any saved logins in Settings → Logins, which removes them from the keychain. (If you have
+   already deleted SpeedRacer, open the Keychain Access app with Spotlight, search for
+   “SpeedRacer login”, and delete the items it finds.) If you turned on **Open SpeedRacer at login**,
+   turn it off in Settings → Automations.
+2. Quit SpeedRacer and move it from Applications to the Trash.
+3. To delete everything it kept (chats, models, pictures and automations), choose Go → **Go to
+   Folder…** in the Finder, enter `~/Library/Application Support/SpeedRacer`, and move that folder to
+   the Trash. Models take the most space, so this frees the most.
 
-# Render the app's views to PNG files, to review the UI without launching it:
-SPEEDRACER_SNAPSHOT_DIR=/tmp/speedracer-shots scripts/test.sh --filter SnapshotTests
+## For developers
 
-# List the saved automations and what each may use:
-swift run srcheck automations
+Building from source, how the ratings and engines work, where each file is kept, and the full list
+of limits are on the [developer page](docs/DEVELOPMENT.md).
 
-# Run one automation job from the command line and watch each step. --plan records changes
-# instead of making them; see `srcheck` with no arguments for the other options.
-swift run srcheck run /path/to/llama-server /path/to/model.gguf \
-    --folder /path/to/folder --plan --instruction "Move each file into a subfolder that suits it."
+## Credits
 
-# Image models: what a hub offers, what a repository's or a local file's contents are, and one picture.
-swift run srcheck image-search dreamshaper
-swift run srcheck image-detail stabilityai/stable-diffusion-xl-base-1.0
-swift run srcheck image-inspect /path/to/model.safetensors
-swift run srcheck image /path/to/sd-server /path/to/model.safetensors "a lighthouse at dusk" \
-    --shape landscape --seed 7 --out lighthouse.png
-# (For a model that comes in parts, `image` says where it expects the shared parts to be.)
-
-# Add-ons: what a hub offers for a family (sd1, sd2, sdxl, zImage, flux1, flux2Klein4B, flux2Klein9B,
-# flux3Klein, flux1Kontext, qwenImageEdit), which files of a
-# repository fit it, what a local file was made for, what is installed, and a picture drawn with one.
-swift run srcheck addon-search sdxl "pixel art"
-swift run srcheck addon-detail sdxl nerijs/pixel-art-xl
-swift run srcheck addon-inspect /path/to/add-on.safetensors
-swift run srcheck addon-list
-swift run srcheck image /path/to/sd-server /path/to/model.safetensors "a lighthouse at dusk" \
-    --addon pixel-art-xl=0.8 --out lighthouse.png
-
-# A picture that starts from another: keeping its person and scene (a model made for editing), or drawn over it by an amount.
-swift run srcheck image /path/to/sd-server /path/to/flux-2-klein-4b.safetensors \
-    "the same man, now steering a fishing boat" --from fisherman.png --shape tall --out boat.png
-swift run srcheck image /path/to/sd-server /path/to/model.safetensors "the same pier, as an oil painting" \
-    --from fisherman.png --redraw 0.5 --out painting.png
-
-# The tests of the automation runner and the gallery save to the data folder, so they run only on a scratch one:
-SPEEDRACER_HOME=/tmp/speedracer-scratch scripts/test.sh
-
-# The image engine for real: install it, make pictures with a model you have, stop one, unload.
-# Add SPEEDRACER_IMAGE_DOWNLOAD=1 to also download a model (1.6 GB) through the app's own download path.
-SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.gguf \
-    scripts/test.sh --filter ImageCenterLive
-
-# A model that comes in parts, end to end: download it with its shared parts (about 5 GB), remove a
-# part and fetch it again, make a picture, delete everything.
-SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_PARTS=1 scripts/test.sh --filter ImagePartsLive
-
-# An add-on, end to end: find the files a repository has for a model's family, download one, make
-# pictures with it on and off, delete it.
-SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.safetensors \
-    SPEEDRACER_IMAGE_ADDON=owner/repository scripts/test.sh --filter ImageAddOnLive
-
-# Starting from a picture, end to end: keep its person and scene (with a model that can), draw over it,
-# make a run of pictures. A model that comes in parts needs its parts in the scratch folder's Image Models/Parts.
-SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.safetensors \
-    SPEEDRACER_IMAGE_START=1 scripts/test.sh --filter ImageStartingPointLive
-
-# A model made for editing, end to end: seed the gallery with a picture (any PNG), check that a model
-# that only edits waits for a starting point, then change the picture.
-SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/qwen-image-edit.gguf \
-    SPEEDRACER_IMAGE_BASE=/path/to/picture.png scripts/test.sh --filter ImageEditorLive
-
-# One test uses the real macOS keychain (under a service name of its own, removed afterwards):
-SPEEDRACER_KEYCHAIN_TEST=1 scripts/test.sh --filter CredentialVaultTests
-```
-
-Setting `SPEEDRACER_HOME` makes the app, `srcheck` and the tests use that folder instead of
-`~/Library/Application Support/SpeedRacer`.
-
-Two notes for building without Xcode. In the macOS 27 SDK, `@State` is a macro whose compiler
-plugin ships only with Xcode, so views use `@ViewState`, an alias for the same property wrapper.
-And `scripts/test.sh` exists because SwiftPM does not find the Swift Testing plugin in the Command
-Line Tools unaided.
-
-## Limits
-
-- Models must be in GGUF format, the one llama.cpp loads. MLX and safetensors models are not supported.
-- Chat is text only. Image projector files are skipped.
-- A picture can start from one in the gallery, not from a file of your own, and from one picture
-  at a time. There is no painting over part of a picture (inpainting) and no upscaling.
-- Keeping a picture's person and scene was tried with one file of each family that offers it: the
-  few-step editions of FLUX.2 klein 4B and 9B and FLUX.3 Klein, FLUX.1 Kontext dev, and Qwen Image
-  Edit 2511 both as released (with the Lightning add-on) and as a repackaging with the speed-up
-  folded in. The base editions of the FLUX models are offered too, untried. LongCat Image Edit is
-  not offered: it drew noise with the image engine when tried. What is kept is what the model
-  manages to keep. The likeness held in the pictures tried, each made from one earlier picture; a
-  long run in which each is made from the last was not tried, and such runs usually drift, so
-  starting each from the first picture is the safer way to keep a person the same.
-- Drawing over a picture with a few-step model is coarse, since there are only a few steps to
-  skip: of four steps, the engine drew three at 50 percent change and all four at 75.
-- Add-ons are LoRA files in safetensors format (LoHa and LoKr files are recognised too, but none
-  has been tried). ControlNet, embeddings and upscalers are not supported. The engine reads
-  add-ons only from the app's own folder, so one in a folder you added as a repository is not used
-  in place.
-- An add-on's family is read from the file. When the file does not say, the hub page's word is
-  taken and the row says so. FLUX.1 add-ons in the XLabs layout are not offered: the image engine
-  does not read them. A repository with many files has its first 24 candidates read; the page says
-  how many were not.
-- Add-ons that cut the number of steps a model needs (LCM, Lightning, Hyper-SD, Turbo-Alpha) work,
-  but the app does not change Steps and Guidance for them: it warns, and you set both to what the
-  add-on's page says.
-- The add-on list a page opens with leaves out repositories the hub marks as not for all
-  audiences. A search shows whatever matches.
-- Of the image model families that come in parts, the app runs Z-Image, FLUX.1 and Kontext,
-  FLUX.2 klein 4B and 9B, FLUX.3 Klein and Qwen Image Edit. Others (Stable Diffusion 3, Qwen Image,
-  FLUX.2 dev, Chroma and more) are left out: the image engine can run them, but the app does not know their parts yet. One prompt reader
-  and one pixel decoder is used per family, at a fixed precision; you cannot choose another.
-- The full Z-Image model is not offered, only Z-Image Turbo: with the current image engine build
-  the full model drew blank pictures when tried (unsloth's Q4_K_M file; the same publisher's
-  Turbo file, packed the same way, draws correctly). Its file has the same
-  layers as Turbo's, so the name decides: a Z-Image file is offered when its name says `turbo`.
-  FLUX.2 klein and FLUX.3 Klein and their base editions are told apart the same way, by `base` in
-  the name, and FLUX.1 Kontext from FLUX.1 dev by `kontext`.
-- Files packed for other programs' hardware (names with `nvfp4`, `convrot`, `svdq`, `nunchaku`)
-  and FLUX.1's model for painting over part of a picture (Fill) are not offered.
-- A repository that keeps each release in a folder of its own (`v21`, `v22`, `v23`) has the files
-  of its newest releases read, 16 files in all; older ones are not listed.
-- Shared parts are fetched from the same hub as the model. A mirror that lacks those repositories
-  cannot supply them.
-- Stable Diffusion 2 came in a 512-pixel and a 768-pixel edition whose files look alike. The app
-  takes the 768 one unless the file's name says `512`, `base` or `turbo`.
-- The published image engine build needs macOS 26 or later on Apple Silicon. On anything else,
-  build stable-diffusion.cpp yourself and set the path to its `sd-server` in Settings → Images.
-- The Ollama registry has no search, so models there are looked up by exact name. Ollama keeps a
-  model's chat template outside the model file; if a model from there replies oddly, get the same
-  model from a Hugging Face–compatible hub.
-- llama.cpp publishes macOS builds for Apple Silicon only. On an Intel Mac, install `llama-server`
-  yourself and set its path in Settings.
-- An automation is as good as its model. Small models (around 4 billion parameters) handle
-  one-step jobs well, but stop early on jobs with several parts and now and then mistype a long path
-  (the step is refused and they retry). Larger models, or thinking turned on, do better. Leave
-  *wait for my OK* on until you have seen a few runs you agree with.
-- Automations work with files, folders and websites. They cannot run commands, control other Mac
-  apps, or see images (a picture is judged by its name, size and origin).
-- Website access is plain requests, not a browser. Sites that need JavaScript to sign in, a
-  one-time code, a captcha or "Sign in with…" cannot be used with a saved login; services that
-  offer an API token can.
-- Keychain items are protected by macOS from other apps, not from someone using your unlocked Mac
-  as you. With the ad-hoc signature, macOS may ask for your password to release a login after each
-  rebuild.
-- The app bundle is ad-hoc signed, which is enough to run on the Mac that built it. Distributing it
-  needs a Developer ID signature and notarization.
+SpeedRacer runs chat models with [llama.cpp](https://github.com/ggml-org/llama.cpp) and pictures with
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp). Its speed estimates come from
+the llama.cpp project's
+[published Apple silicon benchmarks](https://github.com/ggml-org/llama.cpp/discussions/4167). Models
+and add-ons are made by their publishers and come with their own licenses: check a model's page for
+what it may be used for.
