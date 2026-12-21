@@ -59,9 +59,12 @@ public enum JSONFile {
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public var systemPrompt: String = ""
-    public var temperature: Double = 0.7
+    /// How the model writes its replies: word choice, length, thinking.
+    public var generation = GenerationOptions()
     /// Tokens of conversation the engine keeps in memory. Larger costs more memory.
     public var contextSize: Int = 8192
+    /// How the engine holds a model: GPU, threads, memory.
+    public var loading = LoadOptions()
     /// A `llama-server` to use instead of the one the app installs.
     public var customEnginePath: String = ""
     public var selectedModelPath: String?
@@ -75,13 +78,21 @@ public struct AppSettings: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let fallback = AppSettings()
         systemPrompt = try container.decodeIfPresent(String.self, forKey: .systemPrompt) ?? fallback.systemPrompt
-        temperature = try container.decodeIfPresent(Double.self, forKey: .temperature) ?? fallback.temperature
+        if let saved = try container.decodeIfPresent(GenerationOptions.self, forKey: .generation) {
+            generation = saved
+        } else if let temperature = try decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(Double.self, forKey: .temperature) {
+            generation.temperature = temperature
+        }
         contextSize = try container.decodeIfPresent(Int.self, forKey: .contextSize) ?? fallback.contextSize
+        loading = try container.decodeIfPresent(LoadOptions.self, forKey: .loading) ?? fallback.loading
         customEnginePath = try container.decodeIfPresent(String.self, forKey: .customEnginePath) ?? ""
         selectedModelPath = try container.decodeIfPresent(String.self, forKey: .selectedModelPath)
         repositories = try container.decodeIfPresent([RepositoryConfig].self, forKey: .repositories) ?? fallback.repositories
         automationIdleMinutes = try container.decodeIfPresent(Int.self, forKey: .automationIdleMinutes) ?? fallback.automationIdleMinutes
     }
+
+    /// Settings files written before there were other word-choice settings kept the temperature at the top level.
+    private enum LegacyKeys: String, CodingKey { case temperature }
 
     public static let idleChoices = [1, 5, 15, 60, 0]
 
@@ -208,6 +219,8 @@ public struct ChatMessage: Codable, Identifiable, Hashable, Sendable {
     public var tokenCount: Int?
     /// Set when generation stopped with an error; shown instead of an answer.
     public var error: String?
+    /// True when the engine ended the reply at a length limit, before the model was done.
+    public var wasCutOff: Bool?
 
     public init(role: Role, content: String) {
         self.role = role

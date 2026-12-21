@@ -23,6 +23,8 @@ public final class EngineServer {
     /// The engine's recent output, newest last.
     public private(set) var log: [String] = []
     public private(set) var contextSize = 0
+    /// How the loaded model was loaded.
+    public private(set) var loadOptions = LoadOptions()
 
     @ObservationIgnored private var process: Process?
     @ObservationIgnored private var endpointValue: EngineEndpoint?
@@ -54,7 +56,7 @@ public final class EngineServer {
     }
 
     /// Loads a model, replacing whatever was loaded. Returns once the engine answers, or throws.
-    public func start(binary: EngineBinary, model: URL, contextSize: Int) async throws {
+    public func start(binary: EngineBinary, model: URL, contextSize: Int, options: LoadOptions = LoadOptions()) async throws {
         await stop()
         generation += 1
         let myGeneration = generation
@@ -74,15 +76,10 @@ public final class EngineServer {
         let process = Process()
         process.executableURL = binary.url
         process.currentDirectoryURL = binary.url.deletingLastPathComponent()
-        process.arguments = [
-            "--model", model.path,
-            "--host", "127.0.0.1",
-            "--port", String(port),
-            "--ctx-size", String(contextSize),
-            "--parallel", "1",
-        ]
+        process.arguments = Self.arguments(model: model, port: port, contextSize: contextSize, options: options)
         var environment = ProcessInfo.processInfo.environment
         environment["LLAMA_API_KEY"] = key  // passed by environment so it does not show in process listings
+        environment.merge(options.environment) { _, ours in ours }
         process.environment = environment
 
         let pipe = Pipe()
@@ -105,6 +102,7 @@ public final class EngineServer {
 
         state = .loading(modelPath: model.path)
         self.contextSize = contextSize
+        loadOptions = options
         do {
             try process.run()
         } catch {
@@ -132,6 +130,16 @@ public final class EngineServer {
         await stop()
         state = .failed(message: "The engine did not finish loading the model in time.")
         throw EngineError("The engine did not finish loading the model in time.")
+    }
+
+    static func arguments(model: URL, port: Int, contextSize: Int, options: LoadOptions) -> [String] {
+        [
+            "--model", model.path,
+            "--host", "127.0.0.1",
+            "--port", String(port),
+            "--ctx-size", String(contextSize),
+            "--parallel", "1",
+        ] + options.arguments
     }
 
     /// Unloads the model and ends the engine process.

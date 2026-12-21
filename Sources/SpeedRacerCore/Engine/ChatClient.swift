@@ -5,11 +5,14 @@ public struct GenerationStats: Sendable, Equatable {
     public var tokensPerSecond: Double?
     /// True when the speed was reported by the engine rather than timed from outside.
     public var isMeasuredByEngine = false
+    /// True when the engine ended the reply at a length limit, before the model was done.
+    public var wasCutOff = false
 
-    public init(tokens: Int? = nil, tokensPerSecond: Double? = nil, isMeasuredByEngine: Bool = false) {
+    public init(tokens: Int? = nil, tokensPerSecond: Double? = nil, isMeasuredByEngine: Bool = false, wasCutOff: Bool = false) {
         self.tokens = tokens
         self.tokensPerSecond = tokensPerSecond
         self.isMeasuredByEngine = isMeasuredByEngine
+        self.wasCutOff = wasCutOff
     }
 }
 
@@ -30,7 +33,7 @@ public enum ChatClient {
         }
     }
 
-    public static func stream(endpoint: EngineEndpoint, turns: [Turn], temperature: Double) -> AsyncThrowingStream<ChatEvent, Error> {
+    public static func stream(endpoint: EngineEndpoint, turns: [Turn], options: GenerationOptions) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -39,13 +42,7 @@ public enum ChatClient {
                     request.timeoutInterval = 60 * 30
                     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
-                    let body: [String: Any] = [
-                        "messages": turns.map { ["role": $0.role, "content": $0.content] },
-                        "stream": true,
-                        "temperature": temperature,
-                        "stream_options": ["include_usage": true],
-                    ]
-                    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                    request.httpBody = try streamBody(turns: turns, options: options)
 
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
                     guard let http = response as? HTTPURLResponse else { throw EngineError("The engine gave no response.") }
@@ -64,6 +61,7 @@ public enum ChatClient {
                             switch event {
                             case .finished(let reported):
                                 if reported.tokens != nil { stats.tokens = reported.tokens }
+                                if reported.wasCutOff { stats.wasCutOff = true }
                                 if reported.tokensPerSecond != nil {
                                     stats.tokensPerSecond = reported.tokensPerSecond
                                     stats.isMeasuredByEngine = true
@@ -90,6 +88,16 @@ public enum ChatClient {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    static func streamBody(turns: [Turn], options: GenerationOptions) throws -> Data {
+        var body: [String: Any] = [
+            "messages": turns.map { ["role": $0.role, "content": $0.content] },
+            "stream": true,
+            "stream_options": ["include_usage": true],
+        ]
+        body.merge(options.requestFields) { _, ours in ours }
+        return try JSONSerialization.data(withJSONObject: body)
     }
 
     /// A whole answer, for requests the app makes on its own behalf.
@@ -323,11 +331,14 @@ public enum ServerSentEvents {
         if let message = errorMessage(in: object) { throw EngineError(message) }
 
         var events: [ChatEvent] = []
-        if let choices = object["choices"] as? [[String: Any]], let delta = choices.first?["delta"] as? [String: Any] {
-            if let reasoning = delta["reasoning_content"] as? String, !reasoning.isEmpty { events.append(.reasoning(reasoning)) }
-            if let content = delta["content"] as? String, !content.isEmpty { events.append(.content(content)) }
-        }
         var stats = GenerationStats()
+        if let choice = (object["choices"] as? [[String: Any]])?.first {
+            if let delta = choice["delta"] as? [String: Any] {
+                if let reasoning = delta["reasoning_content"] as? String, !reasoning.isEmpty { events.append(.reasoning(reasoning)) }
+                if let content = delta["content"] as? String, !content.isEmpty { events.append(.content(content)) }
+            }
+            stats.wasCutOff = choice["finish_reason"] as? String == "length"
+        }
         if let timings = object["timings"] as? [String: Any] {
             stats.tokensPerSecond = (timings["predicted_per_second"] as? NSNumber)?.doubleValue
             stats.tokens = (timings["predicted_n"] as? NSNumber)?.intValue
@@ -335,7 +346,7 @@ public enum ServerSentEvents {
         if stats.tokens == nil, let usage = object["usage"] as? [String: Any] {
             stats.tokens = (usage["completion_tokens"] as? NSNumber)?.intValue
         }
-        if stats.tokens != nil || stats.tokensPerSecond != nil { events.append(.finished(stats)) }
+        if stats.tokens != nil || stats.tokensPerSecond != nil || stats.wasCutOff { events.append(.finished(stats)) }
         return events
     }
 

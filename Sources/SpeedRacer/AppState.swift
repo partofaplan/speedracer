@@ -154,7 +154,9 @@ final class AppState {
     @discardableResult
     func loadSelectedModel() async -> Bool {
         guard let model = selectedModel, let binary = engineBinary else { return false }
-        if case .ready(let path) = engine.state, path == model.id, engine.contextSize == contextSize(for: model) { return true }
+        // A model loaded under other settings is loaded again, which is how a change to them takes effect.
+        if case .ready(let path) = engine.state, path == model.id, engine.contextSize == contextSize(for: model),
+           engine.loadOptions == settings.loading { return true }
         if case .loading(let path) = engine.state, path == model.id { return await waitUntilLoaded() }
         // The automation engine gives way: one model is never loaded twice, and chat comes first when memory is short.
         if let held = automations.engine.loadedModelPath {
@@ -164,7 +166,7 @@ final class AppState {
             if held == model.id || need.memoryBytes + heldBytes > need.budgetBytes { await automations.engine.stop() }
         }
         do {
-            try await engine.start(binary: binary, model: model.url, contextSize: contextSize(for: model))
+            try await engine.start(binary: binary, model: model.url, contextSize: contextSize(for: model), options: settings.loading)
             return true
         } catch {
             return false
@@ -275,7 +277,7 @@ final class AppState {
                 }
             }
             do {
-                for try await event in ChatClient.stream(endpoint: endpoint, turns: turns, temperature: settings.temperature) {
+                for try await event in ChatClient.stream(endpoint: endpoint, turns: turns, options: settings.generation) {
                     switch event {
                     case .content(let piece): pendingContent += piece
                     case .reasoning(let piece): pendingReasoning += piece
@@ -284,6 +286,7 @@ final class AppState {
                         updateMessage(conversationID, replyID) { message in
                             message.tokensPerSecond = stats.tokensPerSecond
                             message.tokenCount = stats.tokens
+                            if stats.wasCutOff { message.wasCutOff = true }
                         }
                         record(stats, for: model)
                     }
@@ -330,8 +333,9 @@ final class AppState {
     private func record(_ stats: GenerationStats, for model: InstalledModel) {
         guard let speed = stats.tokensPerSecond else { return }
         let raw = Estimator(hardware: hardware).estimate(model.spec, requestedContext: settings.contextSize)
-        // Short answers and outside timing are too noisy to calibrate on.
+        // Short answers and outside timing are too noisy to calibrate on, and the estimates are for a model on the GPU.
         let reliable = stats.isMeasuredByEngine && (stats.tokens ?? 0) >= 24 && raw.fits && model.spec.activeFraction == nil
+            && engine.loadOptions.usesGPU
         calibration.record(modelPath: model.id, measured: speed, rawEstimate: raw.tokensPerSecond, isReliable: reliable)
     }
 
@@ -343,7 +347,7 @@ final class AppState {
     private static func friendly(_ error: Error) -> String {
         let text = error.localizedDescription
         if text.localizedCaseInsensitiveContains("context size") || text.localizedCaseInsensitiveContains("context length") {
-            return "This conversation no longer fits in the model's context. Start a new chat, or raise the context size in Settings."
+            return "This conversation no longer fits in the model's context. Start a new chat, or raise the context size in Settings → Model."
         }
         if (error as? URLError)?.code == .cannotConnectToHost || (error as? URLError)?.code == .networkConnectionLost {
             return "The engine stopped responding. Send the message again to reload the model."

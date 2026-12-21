@@ -370,7 +370,7 @@ public enum AutomationAgent {
         func need(_ messages: [[String: Any]]) -> Int {
             Int(Double(toolBytes + size(messages)) * tokensPerByte) + reserve
         }
-        let outOfRoom = "The job needed more working memory than the model's context allows. Give it less to read at once, or raise the context size in Settings → Chat."
+        let outOfRoom = "The job needed more working memory than the model's context allows. Give it less to read at once, or raise the context size in Settings → Model."
         var seen: [String: Int] = [:]
         var steps: [RunStep] = []
         var checked = false

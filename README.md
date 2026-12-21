@@ -24,6 +24,9 @@ before you download it.
   the memory it needs against what your Mac can spare, and a plain-language explanation. One
   version is marked as recommended.
 
+- **Tuning.** Settings for how a model chooses its words, how long it answers, whether it thinks
+  first, and how it is loaded. See [Adjusting the model](#adjusting-the-model).
+
 - **Automations.** A model can also do a job by itself: something sets it off (a new file in a
   folder, a time of day, or you), and it carries out an instruction you wrote in plain words, using
   only the folders, websites and saved logins you gave that automation.
@@ -75,6 +78,32 @@ let one process use.
 Estimates are approximate. Mixture-of-experts models (names like `35B-A3B`) and chips without a
 benchmark are marked as rougher guesses.
 
+## Adjusting the model
+
+Settings (⌘,) has two tabs for this.
+
+**Chat** holds what you tell the model and how much it says back: the system prompt, whether a
+model that reasons may think before it answers, and a cap on the length of a reply. A reply that
+reaches the cap is marked *cut off at the length limit*; thinking counts toward it.
+
+**Model** holds how the model chooses its words and how it is loaded:
+
+- **Word choice.** Temperature, top-p, top-k, min-p and repeat penalty; hover over one for what it
+  does. *Style* sets the first four together: Precise, Balanced (the default) or Creative. Moving a
+  slider afterwards shows the style as Custom.
+- **Give the same answer every time** fixes the seed of the model's random choices, so the same
+  conversation with the same settings gets the same answer.
+- **Loading.** Context size, whether the model runs on the GPU, how many CPU threads the engine
+  uses, and whether macOS is asked to keep the model in memory instead of compressing or swapping
+  it out. The ratings assume the GPU; without it a model runs several times slower.
+
+Word choice, thinking and the length cap go with each message, so a change applies to your next
+one. The loading settings are fixed when a model loads, so after a change the model is loaded again
+before your next message. They apply to the engine automations use too, except context size, which
+is fixed there; automations otherwise keep settings of their own, chosen for dependable tool use.
+
+*Restore Defaults* puts the Model tab back as it was in a new install.
+
 ## Automations
 
 Open **Automations** (the bolt button in the toolbar, or ⇧⌘A) and choose **New Automation**. You
@@ -110,7 +139,7 @@ one tool at a time and seeing the result, until it replies with a short report:
 A tool that was not granted is not offered to the model at all, and every call is checked again by
 the app when it is made. The model never runs commands or programs.
 
-A run has to fit in the model's context (Settings → Chat; 8K by default). The app counts what the
+A run has to fit in the model's context (Settings → Model; 8K by default). The app counts what the
 engine reports after every step. When a run grows past four fifths of the context, the results of
 its earlier steps are shortened, largest first, and the model is told it can ask again. Only the
 start of a file is read (about 2,700 characters with an 8K context). A step the engine cut short
@@ -222,6 +251,10 @@ swift run srcheck hardware              # what this Mac can run
 swift run srcheck search hf "qwen coder"
 swift run srcheck detail hf bartowski/Meta-Llama-3.1-8B-Instruct-GGUF
 swift run srcheck detail ollama llama3.2:3b
+
+# Load a model and stream one answer, with any of the settings from Settings → Chat and Model:
+swift run srcheck chat /path/to/llama-server /path/to/model.gguf "Name three colors." \
+    --style precise --seed 7 --max-tokens 200 --no-thinking
 
 # Render the app's views to PNG files, to review the UI without launching it:
 SPEEDRACER_SNAPSHOT_DIR=/tmp/speedracer-shots scripts/test.sh --filter SnapshotTests

@@ -434,7 +434,8 @@ final class AutomationCenter {
             }
         }
         working?.stage = "Loading \(model.name)"
-        try await engine.start(binary: binary, model: model.url, contextSize: app.estimator.contextSize(for: model.spec, requested: Self.contextSize))
+        try await engine.start(binary: binary, model: model.url, contextSize: app.estimator.contextSize(for: model.spec, requested: Self.contextSize),
+                               options: app.settings.loading)
         guard let endpoint = engine.endpoint else { throw EngineError("\(model.name) could not be loaded.") }
         return (endpoint, engine.contextSize)
     }

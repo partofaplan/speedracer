@@ -7,6 +7,8 @@ struct SettingsView: View {
         TabView {
             ChatSettings()
                 .tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }
+            ModelSettings()
+                .tabItem { Label("Model", systemImage: "slider.horizontal.3") }
             EngineSettings()
                 .tabItem { Label("Engine", systemImage: "engine.combustion") }
             AutomationSettings()
@@ -14,7 +16,7 @@ struct SettingsView: View {
             LoginSettings()
                 .tabItem { Label("Logins", systemImage: "key") }
         }
-        .frame(width: 560, height: 440)
+        .frame(width: 560, height: 500)
     }
 }
 
@@ -36,26 +38,168 @@ private struct ChatSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                LabeledContent("Temperature") {
-                    HStack {
-                        Slider(value: $state.settings.temperature, in: 0...1.5, step: 0.05)
-                        Text(String(format: "%.2f", state.settings.temperature))
-                            .monospacedDigit()
-                            .frame(width: 36, alignment: .trailing)
+                Toggle("Let the model think before answering", isOn: $state.settings.generation.allowsThinking)
+                Picker("Longest reply", selection: $state.settings.generation.maxTokens) {
+                    ForEach(GenerationOptions.maxTokenChoices, id: \.self) { tokens in
+                        Text(tokens == 0 ? "No limit" : "\(tokens.formatted()) tokens").tag(tokens)
                     }
                 }
-                Picker("Context size", selection: $state.settings.contextSize) {
-                    ForEach(AppSettings.contextChoices, id: \.self) { size in
-                        Text("\(Format.context(size)) tokens").tag(size)
-                    }
-                }
+            } header: {
+                Text("Replies")
             } footer: {
-                Text("Lower temperature gives steadier answers, higher gives more varied ones. Context size is how much conversation the model keeps in mind: larger sizes use more memory, which the ratings in the model browser take into account. A change applies the next time a model loads.")
+                Text("Thinking only concerns models that reason before they answer: without it they reply sooner and with less care. A reply that reaches the limit is cut off there, and thinking counts toward it. A token is about three quarters of a word.")
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
     }
+}
+
+/// How the model chooses its words, and how the engine loads it.
+struct ModelSettings: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        @Bindable var state = state
+        Form {
+            Section {
+                Picker("Style", selection: style) {
+                    ForEach(AnswerStyle.allCases) { style in
+                        Text(style.label).tag(AnswerStyle?.some(style))
+                    }
+                    if AnswerStyle.matching(state.settings.generation) == nil {
+                        Divider()
+                        Text("Custom").tag(AnswerStyle?.none)
+                    }
+                }
+                TuningSlider(title: "Temperature", value: $state.settings.generation.temperature, range: 0...2, step: 0.05,
+                             help: "How adventurous the wording is. Low gives steady, predictable answers; high gives varied ones, and past about 1.3 they start to ramble.")
+                TuningSlider(title: "Top-p", value: $state.settings.generation.topP, range: 0.05...1, step: 0.05, offValue: 1,
+                             help: "Keeps the likeliest next words that together cover this share of the probability, and drops the rest. 1 switches it off.")
+                TuningSlider(title: "Top-k", value: topK, range: 0...200, step: 5, decimals: 0, offValue: 0,
+                             help: "Keeps only this many of the likeliest next words. 0 switches it off.")
+                TuningSlider(title: "Min-p", value: $state.settings.generation.minP, range: 0...0.3, step: 0.01, offValue: 0,
+                             help: "Drops any word less than this fraction as likely as the likeliest one. 0 switches it off.")
+                TuningSlider(title: "Repeat penalty", value: $state.settings.generation.repeatPenalty, range: 1...1.5, step: 0.01, offValue: 1,
+                             help: "Discourages words the model has just used. Raise it a little if answers loop or repeat themselves; too much makes the wording strained. 1 switches it off.")
+            } header: {
+                Text("Word choice")
+            } footer: {
+                Text("The model picks each next word from a list of likely ones. Temperature sets how readily it takes a less likely word; top-p, top-k and min-p shorten the list it picks from. A style sets all four. These apply from your next message.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Give the same answer every time", isOn: hasSeed)
+                if state.settings.generation.seed != nil {
+                    TextField("Seed", value: seed, format: .number.grouping(.never))
+                }
+            } footer: {
+                Text("Normally the model's choices have chance in them, so asking twice gives two answers. With a seed, the same conversation and settings give the same answer; another seed gives another.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Picker("Context size", selection: $state.settings.contextSize) {
+                    ForEach(AppSettings.contextChoices, id: \.self) { size in
+                        Text("\(Format.context(size)) tokens").tag(size)
+                    }
+                }
+                Toggle("Run on the GPU", isOn: $state.settings.loading.usesGPU)
+                Picker("CPU threads", selection: $state.settings.loading.threads) {
+                    ForEach(threadChoices, id: \.self) { count in
+                        Text(threadLabel(count)).tag(count)
+                    }
+                }
+                Toggle("Keep the model in memory", isOn: $state.settings.loading.keepsInMemory)
+            } header: {
+                Text("Loading")
+            } footer: {
+                Text("Context size is how much conversation the model keeps in mind: larger sizes use more memory, which the ratings in the model browser take into account. Those ratings assume the GPU; without it a model runs several times slower, and that is when the thread count matters. Keeping the model in memory stops macOS from compressing or swapping it out while other apps are busy. A change here reloads the model before your next message.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Button("Restore Defaults", action: restoreDefaults)
+                    .disabled(isDefault)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private var style: Binding<AnswerStyle?> {
+        Binding(get: { AnswerStyle.matching(state.settings.generation) },
+                set: { $0?.apply(to: &state.settings.generation) })
+    }
+
+    private var topK: Binding<Double> {
+        Binding(get: { Double(state.settings.generation.topK) }, set: { state.settings.generation.topK = Int($0.rounded()) })
+    }
+
+    private var hasSeed: Binding<Bool> {
+        Binding(get: { state.settings.generation.seed != nil }, set: { state.settings.generation.seed = $0 ? 1 : nil })
+    }
+
+    private var seed: Binding<Int> {
+        Binding(get: { state.settings.generation.seed ?? 1 },
+                set: { state.settings.generation.seed = min(max($0, GenerationOptions.seedRange.lowerBound), GenerationOptions.seedRange.upperBound) })
+    }
+
+    private var threadChoices: [Int] {
+        LoadOptions.threadChoices(performanceCores: state.hardware.performanceCores, efficiencyCores: state.hardware.efficiencyCores,
+                                  current: state.settings.loading.threads)
+    }
+
+    private func threadLabel(_ count: Int) -> String {
+        if count == 0 { return "Automatic" }
+        let hardware = state.hardware
+        // On Macs with a single kind of core the two counts are the same, and "all" says it better.
+        if count == hardware.performanceCores + hardware.efficiencyCores { return "\(count) (all cores)" }
+        if count == hardware.performanceCores { return "\(count) (the performance cores)" }
+        return "\(count)"
+    }
+
+    /// This tab's settings as they are in a fresh install. Thinking and reply length belong to the Chat tab.
+    private var defaults: AppSettings {
+        var settings = state.settings
+        let fresh = AppSettings()
+        var generation = fresh.generation
+        generation.allowsThinking = settings.generation.allowsThinking
+        generation.maxTokens = settings.generation.maxTokens
+        settings.generation = generation
+        settings.contextSize = fresh.contextSize
+        settings.loading = fresh.loading
+        return settings
+    }
+
+    private var isDefault: Bool { state.settings == defaults }
+
+    private func restoreDefaults() { state.settings = defaults }
+}
+
+/// A labeled slider with its value beside it, reading "Off" at the value that disables the setting.
+private struct TuningSlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    var decimals = 2
+    var offValue: Double?
+    let help: String
+
+    var body: some View {
+        LabeledContent(title) {
+            HStack {
+                Slider(value: $value, in: range, step: step)
+                Text(label)
+                    .monospacedDigit()
+                    .foregroundStyle(isOff ? .secondary : .primary)
+                    .frame(width: 36, alignment: .trailing)
+            }
+        }
+        .help(help)
+    }
+
+    private var isOff: Bool { offValue.map { abs(value - $0) < step / 2 } ?? false }
+
+    private var label: String { isOff ? "Off" : String(format: "%.\(decimals)f", value) }
 }
 
 private struct EngineSettings: View {

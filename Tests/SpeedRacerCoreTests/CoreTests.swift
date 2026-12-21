@@ -411,6 +411,128 @@ private func llamaHeader() -> GGUFBuilder {
             try ServerSentEvents.events(fromLine: #"data: {"error":{"code":400,"message":"the request exceeds the available context size"}}"#)
         }
     }
+
+    @Test func noticesAReplyCutOffAtTheLengthLimit() throws {
+        // The reason arrives on its own line, before the one that carries the token counts.
+        let cut = try ServerSentEvents.events(fromLine: #"data: {"choices":[{"delta":{},"finish_reason":"length"}]}"#)
+        #expect(cut == [.finished(GenerationStats(wasCutOff: true))])
+        #expect(try ServerSentEvents.events(fromLine: #"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#).isEmpty)
+    }
+}
+
+@Suite struct TuningTests {
+    private func fields(_ options: GenerationOptions) throws -> [String: Any] {
+        let body = try ChatClient.streamBody(turns: [ChatClient.Turn(role: "user", content: "Hi")], options: options)
+        return try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+    }
+
+    @Test func sendsEveryWordChoiceSettingWithARequest() throws {
+        var options = GenerationOptions()
+        options.temperature = 0.3
+        options.topP = 0.8
+        options.topK = 20
+        options.minP = 0.1
+        options.repeatPenalty = 1.1
+        let body = try fields(options)
+        #expect(body["temperature"] as? Double == 0.3)
+        #expect(body["top_p"] as? Double == 0.8)
+        #expect(body["top_k"] as? Int == 20)
+        #expect(body["min_p"] as? Double == 0.1)
+        #expect(body["repeat_penalty"] as? Double == 1.1)
+        #expect(body["stream"] as? Bool == true)
+        #expect((body["messages"] as? [[String: String]])?.first?["content"] == "Hi")
+    }
+
+    @Test func leavesOutWhatIsNotSet() throws {
+        let body = try fields(GenerationOptions())
+        // No seed means a new one per reply, no limit means the model decides, and thinking is the model's default.
+        #expect(body["seed"] == nil)
+        #expect(body["max_tokens"] == nil)
+        #expect(body["reasoning_effort"] == nil)
+        #expect(body["chat_template_kwargs"] == nil)
+    }
+
+    @Test func sendsSeedLimitAndThinking() throws {
+        var options = GenerationOptions()
+        options.seed = 7
+        options.maxTokens = 512
+        options.allowsThinking = false
+        let body = try fields(options)
+        #expect(body["seed"] as? Int == 7)
+        #expect(body["max_tokens"] as? Int == 512)
+        #expect(body["reasoning_effort"] as? String == "none")
+        #expect((body["chat_template_kwargs"] as? [String: Bool])?["enable_thinking"] == false)
+        // The engine reads its largest seed as "pick one at random", which a fixed seed must never mean.
+        options.seed = Int(UInt32.max)
+        #expect(try fields(options)["seed"] as? Int == Int(UInt32.max) - 1)
+    }
+
+    @Test func stylesSetWordChoiceAndNothingElse() {
+        var options = GenerationOptions()
+        #expect(AnswerStyle.matching(options) == .balanced)
+        options.repeatPenalty = 1.15
+        options.maxTokens = 512
+        AnswerStyle.precise.apply(to: &options)
+        #expect(options.temperature == 0.2)
+        #expect(options.repeatPenalty == 1.15)
+        #expect(options.maxTokens == 512)
+        #expect(AnswerStyle.matching(options) == .precise)
+        // A slider lands a hair off its step; a real change is no longer the style.
+        options.temperature = 0.2 + 1e-9
+        #expect(AnswerStyle.matching(options) == .precise)
+        options.temperature = 0.25
+        #expect(AnswerStyle.matching(options) == nil)
+    }
+
+    @Test func readsSettingsSavedBeforeThereWereTuningSettings() throws {
+        let old = #"{"contextSize": 16384, "systemPrompt": "Be brief.", "temperature": 0.35}"#
+        let settings = try JSONDecoder().decode(AppSettings.self, from: Data(old.utf8))
+        #expect(settings.generation.temperature == 0.35)
+        #expect(settings.generation.topK == 40)
+        #expect(settings.generation.allowsThinking)
+        #expect(settings.contextSize == 16384)
+        #expect(settings.loading == LoadOptions())
+    }
+
+    @Test func settingsSurviveSavingAndLoading() throws {
+        var settings = AppSettings()
+        AnswerStyle.creative.apply(to: &settings.generation)
+        settings.generation.seed = 42
+        settings.generation.allowsThinking = false
+        settings.loading.threads = 6
+        settings.loading.keepsInMemory = true
+        let loaded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        #expect(loaded == settings)
+        // A file missing some of the newer settings takes the defaults for those.
+        let partial = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"generation": {"temperature": 1.2}, "loading": {"threads": 4}}"#.utf8))
+        #expect(partial.generation.temperature == 1.2)
+        #expect(partial.generation.topP == 0.95)
+        #expect(partial.loading.threads == 4)
+        #expect(partial.loading.usesGPU)
+    }
+
+    @Test @MainActor func loadSettingsReachTheEngine() {
+        let model = URL(fileURLWithPath: "/models/x.gguf")
+        let plain = EngineServer.arguments(model: model, port: 5000, contextSize: 8192, options: LoadOptions())
+        #expect(plain == ["--model", "/models/x.gguf", "--host", "127.0.0.1", "--port", "5000", "--ctx-size", "8192", "--parallel", "1"])
+        #expect(LoadOptions().environment.isEmpty)
+
+        var options = LoadOptions()
+        options.usesGPU = false
+        options.threads = 6
+        options.keepsInMemory = true
+        let tuned = EngineServer.arguments(model: model, port: 5000, contextSize: 8192, options: options)
+        #expect(Array(tuned.suffix(4)) == ["--n-gpu-layers", "0", "--threads", "6"])
+        // Both spellings of the keep-in-memory switch, for engines before and after it was renamed.
+        #expect(options.environment == ["LLAMA_ARG_MLOCK": "1", "LLAMA_ARG_LOAD_MODE": "mmap+mlock"])
+    }
+
+    @Test func offersThreadCountsThatSuitTheMac() {
+        #expect(LoadOptions.threadChoices(performanceCores: 6, efficiencyCores: 6) == [0, 1, 2, 4, 6, 8, 10, 12])
+        #expect(LoadOptions.threadChoices(performanceCores: 5, efficiencyCores: 6) == [0, 1, 2, 4, 5, 6, 8, 10, 11])
+        // A count saved on another Mac stays selectable.
+        #expect(LoadOptions.threadChoices(performanceCores: 4, efficiencyCores: 4, current: 12) == [0, 1, 2, 4, 6, 8, 12])
+    }
 }
 
 @Suite struct EngineTests {

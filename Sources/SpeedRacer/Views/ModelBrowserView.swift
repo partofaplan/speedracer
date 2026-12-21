@@ -578,7 +578,7 @@ struct ModelDetailView: View {
         } else if !estimate.isConfident {
             text += " Treat the speed as a rough guide."
         }
-        text += " Memory assumes a \(Format.context(estimate.contextSize))-token context (change it in Settings)."
+        text += " Memory assumes a \(Format.context(estimate.contextSize))-token context (change it in Settings → Model)."
         return text
     }
 

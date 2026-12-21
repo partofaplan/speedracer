@@ -12,7 +12,17 @@ usage: srcheck <command>
   local <folder>                   GGUF files in a folder
   release                          which engine build would be installed
   fetch <url> <file>               download a file with the app's downloader and print its SHA-256
-  chat <llama-server> <model.gguf> <prompt>   load a model and stream one answer
+  chat <llama-server> <model.gguf> <prompt> [options]
+                                   load a model and stream one answer
+      --style <precise|balanced|creative>   a named set of the four word-choice settings below
+      --temperature <n>  --top-p <n>  --top-k <n>  --min-p <n>  --repeat-penalty <n>
+      --seed <n>                   give the same answer every time
+      --max-tokens <n>             cut the reply off at this length
+      --no-thinking                answer without reasoning first
+      --context <tokens>           engine context size (default 4096)
+      --cpu                        keep the model off the GPU
+      --threads <n>                CPU threads for the engine
+      --keep-in-memory             ask macOS not to compress or swap the model
   automations                      the saved automations and what each may use
   run <llama-server> <model.gguf> --instruction <text> [options]
                                    run one automation job with a model, printing each step
@@ -126,19 +136,43 @@ func run() async -> Int32 {
             print("sha256 \(try Checksum.sha256(of: destination))")
 
         case "chat" where arguments.count >= 4:
-            let engine = EngineServer()
+            func value(_ flag: String) -> String? {
+                arguments.indices.first { arguments[$0] == flag && $0 + 1 < arguments.count }.map { arguments[$0 + 1] }
+            }
+            var options = GenerationOptions()
+            if let name = value("--style") {
+                guard let style = AnswerStyle(rawValue: name) else { throw EngineError("--style takes precise, balanced or creative") }
+                style.apply(to: &options)
+            }
+            options.temperature = value("--temperature").flatMap(Double.init) ?? options.temperature
+            options.topP = value("--top-p").flatMap(Double.init) ?? options.topP
+            options.topK = value("--top-k").flatMap(Int.init) ?? options.topK
+            options.minP = value("--min-p").flatMap(Double.init) ?? options.minP
+            options.repeatPenalty = value("--repeat-penalty").flatMap(Double.init) ?? options.repeatPenalty
+            options.seed = value("--seed").flatMap(Int.init)
+            options.maxTokens = value("--max-tokens").flatMap(Int.init) ?? 0
+            options.allowsThinking = !arguments.contains("--no-thinking")
+            var loading = LoadOptions()
+            loading.usesGPU = !arguments.contains("--cpu")
+            loading.threads = value("--threads").flatMap(Int.init) ?? 0
+            loading.keepsInMemory = arguments.contains("--keep-in-memory")
+
+            // A name of its own, so this never takes over the record of an engine the app is running.
+            let engine = EngineServer(name: "srcheck-engine")
             let binary = EngineBinary(url: URL(fileURLWithPath: arguments[1]), origin: .custom, version: nil)
             let started = Date()
-            try await engine.start(binary: binary, model: URL(fileURLWithPath: arguments[2]), contextSize: 4096)
+            try await engine.start(binary: binary, model: URL(fileURLWithPath: arguments[2]),
+                                   contextSize: value("--context").flatMap(Int.init) ?? 4096, options: loading)
             print(String(format: "engine ready in %.1fs", Date().timeIntervalSince(started)))
             guard let endpoint = engine.endpoint else { throw EngineError("no endpoint") }
             let turns = [ChatClient.Turn(role: "user", content: arguments[3])]
-            for try await event in ChatClient.stream(endpoint: endpoint, turns: turns, temperature: 0.7) {
+            for try await event in ChatClient.stream(endpoint: endpoint, turns: turns, options: options) {
                 switch event {
                 case .content(let text): print(text, terminator: "")
                 case .reasoning(let text): print("[thinking: \(text)]", terminator: "")
                 case .finished(let stats):
-                    print("\n-- \(stats.tokens ?? 0) tokens, \(stats.tokensPerSecond.map { String(format: "%.1f", $0) } ?? "?") tok/s, reported by engine: \(stats.isMeasuredByEngine)")
+                    print("\n-- \(stats.tokens ?? 0) tokens, \(stats.tokensPerSecond.map { String(format: "%.1f", $0) } ?? "?") tok/s, reported by engine: \(stats.isMeasuredByEngine)"
+                        + (stats.wasCutOff ? ", cut off at the length limit" : ""))
                 }
                 fflush(stdout)
             }

@@ -185,6 +185,7 @@ struct MessageRow: View {
         if let name = message.modelName { parts.append(name) }
         if let speed = message.tokensPerSecond { parts.append("\(RunEstimate.format(speed)) tok/s") }
         if let tokens = message.tokenCount { parts.append("\(tokens) tokens") }
+        if message.wasCutOff == true { parts.append("cut off at the length limit") }
         return parts.joined(separator: " · ")
     }
 }
