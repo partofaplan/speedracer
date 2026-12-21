@@ -9,15 +9,16 @@ enum BrowserSource: Hashable {
 
 struct ModelBrowserView: View {
     @Environment(AppState.self) private var state
-    @ViewState private var source: BrowserSource? = .installed
     @ViewState private var editing: RepositoryConfig?
 
     var body: some View {
+        @Bindable var state = state
+        let source = state.browserSource
         NavigationSplitView {
-            List(selection: $source) {
+            List(selection: $state.browserSource) {
                 Section("On This Mac") {
                     Label("Installed", systemImage: "internaldrive")
-                        .badge(state.installed.count)
+                        .badge(state.installed.count + state.images.installed.count)
                         .tag(BrowserSource.installed)
                 }
                 Section("Repositories") {
@@ -27,7 +28,7 @@ struct ModelBrowserView: View {
                             .contextMenu {
                                 Button("Edit…") { editing = repository }
                                 Button("Remove", role: .destructive) {
-                                    if source == .repository(repository.id) { source = .installed }
+                                    if source == .repository(repository.id) { state.browserSource = .installed }
                                     state.removeRepository(repository.id)
                                 }
                             }
@@ -70,13 +71,16 @@ struct ModelBrowserView: View {
         .sheet(item: $editing) { repository in
             RepositoryEditor(original: repository) { saved in
                 state.save(saved)
-                source = .repository(saved.id)
+                state.browserSource = .repository(saved.id)
             }
         }
         .onAppear {
             state.refreshLibrary()
             // With nothing installed yet, open on the first place to get a model.
-            if state.installed.isEmpty, let first = state.settings.repositories.first { source = .repository(first.id) }
+            if state.installed.isEmpty, state.images.installed.isEmpty, state.browserSource == .installed,
+               let first = state.settings.repositories.first {
+                state.browserSource = .repository(first.id)
+            }
         }
     }
 
@@ -91,13 +95,15 @@ struct ModelBrowserView: View {
 
 // MARK: - Installed
 
+/// Every model on this Mac, of both kinds: what each takes up, which is in memory, and a way to remove it.
 struct InstalledPane: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
-    @ViewState private var pendingDelete: InstalledModel?
+    @ViewState private var pendingDelete: InstalledItem?
 
     var body: some View {
-        if state.installed.isEmpty {
+        let pictureModels = state.images.installed
+        let sharedBytes = state.images.sharedParts.reduce(0) { $0 + $1.bytes }
+        if state.installed.isEmpty, pictureModels.isEmpty {
             ContentUnavailableView {
                 Label("No Models Yet", systemImage: "square.stack.3d.up.slash")
             } description: {
@@ -105,21 +111,35 @@ struct InstalledPane: View {
             }
         } else {
             List {
-                ForEach(state.installed) { model in
-                    InstalledRow(model: model, pendingDelete: $pendingDelete)
-                        .padding(.vertical, 4)
+                Section {
+                    ForEach(state.installed) { model in
+                        InstalledRow(model: model, pendingDelete: $pendingDelete)
+                            .padding(.vertical, 4)
+                    }
+                    if state.installed.isEmpty {
+                        Text("None yet. Choose a repository on the left to find one.")
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text(StorageSummary.heading("Chat models", bytes: state.installed.map(\.spec.bytes)))
+                }
+                if !pictureModels.isEmpty {
+                    Section {
+                        ForEach(pictureModels) { model in
+                            InstalledImageRow(model: model, pendingDelete: $pendingDelete)
+                                .padding(.vertical, 4)
+                        }
+                        SharedPartsRow()
+                    } header: {
+                        Text(StorageSummary.heading("Image models", bytes: pictureModels.map(\.spec.bytes) + [sharedBytes]))
+                    }
                 }
             }
             .listStyle(.inset)
-            .confirmationDialog(
-                "Delete \(pendingDelete?.name ?? "this model")?", isPresented: .init(
-                    get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-                presenting: pendingDelete
-            ) { model in
-                Button("Delete", role: .destructive) { Task { await state.delete(model) } }
-            } message: { model in
-                Text("This frees \(ByteFormat.gigabytes(model.spec.bytes)). You can download it again later.")
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                StorageSummary(bytes: state.installed.map(\.spec.bytes) + pictureModels.map(\.spec.bytes), sharedBytes: sharedBytes)
             }
+            .confirmsDeleting($pendingDelete)
         }
     }
 }
@@ -128,22 +148,17 @@ private struct InstalledRow: View {
     @Environment(AppState.self) private var state
     @Environment(\.openWindow) private var openWindow
     let model: InstalledModel
-    @Binding var pendingDelete: InstalledModel?
+    @Binding var pendingDelete: InstalledItem?
 
     var body: some View {
         let estimate = state.estimate(model.spec)
         let isSelected = state.settings.selectedModelPath == model.id
+        let isLoaded = state.engine.loadedModelPath == model.id || state.automations.engine.loadedModelPath == model.id
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(model.name).font(.headline).lineLimit(1)
-                    if isSelected {
-                        Text("In use")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.18), in: Capsule())
-                    }
+                    ModelStatusPill(isLoaded: isLoaded, isSelected: isSelected)
                 }
                 Text(facts)
                     .font(.callout)
@@ -173,17 +188,13 @@ private struct InstalledRow: View {
                 .disabled(state.engineBinary == nil)
                 .help(state.engineBinary == nil ? "Install the engine first" : "Load this model and chat with it")
             }
-            Menu {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([model.url]) }
-                if model.isManaged {
-                    Button("Delete…", role: .destructive) { pendingDelete = model }
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
+            InstalledFileButtons(url: model.url, isManaged: model.isManaged) { pendingDelete = .chat(model) }
+        }
+        .contextMenu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([model.url]) }
+            if model.isManaged {
+                Button("Delete…", role: .destructive) { pendingDelete = .chat(model) }
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
         }
     }
 

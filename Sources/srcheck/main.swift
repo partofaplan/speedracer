@@ -212,7 +212,7 @@ func run() async -> Int32 {
                 let estimate = estimator.estimate(variant.spec)
                 let recipe = variant.recipe
                 print("\(pad(variant.file.fileName, 52)) \(pad(ByteFormat.gigabytes(variant.bytes), 9)) \(pad(variant.spec.family.label, 21)) "
-                    + "\(pad(variant.spec.precision ?? "?", 6)) \(pad(estimate.fit.label, 10)) \(recipe.steps) steps, guidance \(recipe.guidance)"
+                    + "\(pad(variant.spec.precision ?? "?", 6)) \(pad(estimate.fit.label, 10)) needs \(pad(ByteFormat.gigabytes(estimate.memoryBytes), 8)) \(recipe.steps) steps, guidance \(recipe.guidance)"
                     + (variant.id == pick ? "  <- recommended" : ""))
             }
             print("\(detail.variants.count) usable, \(detail.unusableFiles) other model files" + (detail.note.map { ". \($0)" } ?? ""))
@@ -225,7 +225,16 @@ func run() async -> Int32 {
             }
             print("family: \(contents.family?.label ?? "unknown"), precision: \(contents.precision ?? "unknown")")
             print("picture model: \(contents.hasPictureModel), prompt reader: \(contents.hasPromptReader), pixel decoder: \(contents.hasPixelDecoder)")
-            print(contents.problem ?? "A whole model: it can make pictures by itself.")
+            if let problem = contents.problem {
+                print(problem)
+            } else if let family = contents.family, !family.isSingleFile {
+                print("The picture network of a \(family.label) model. It runs with these shared parts:")
+                for part in family.companions {
+                    print("  \(part.role.label): \(part.id) (\(ByteFormat.gigabytes(part.bytes)))\(part.isOnDisk ? ", on this Mac" : "")")
+                }
+            } else {
+                print("A whole model: it can make pictures by itself.")
+            }
 
         case "image" where arguments.count >= 4:
             func value(_ flag: String) -> String? {
@@ -240,18 +249,25 @@ func run() async -> Int32 {
             let recipe = ImageRecipe.suggested(for: spec, name: modelURL.lastPathComponent)
             let shape = value("--shape").flatMap(ImageShape.init(rawValue:)) ?? .square
             let size = shape.size(for: spec)
-            let request = ImageRequest(
-                prompt: arguments[3], negativePrompt: value("--negative") ?? "", width: size.width, height: size.height,
-                steps: value("--steps").flatMap(Int.init) ?? recipe.steps, guidance: value("--guidance").flatMap(Double.init) ?? recipe.guidance,
-                seed: value("--seed").flatMap(Int.init) ?? ImageRequest.randomSeed(), sampler: recipe.sampler, scheduler: recipe.scheduler)
+            var settings = ImageSettings()
+            settings.steps = value("--steps").flatMap(Int.init)
+            settings.guidance = value("--guidance").flatMap(Double.init)
+            settings.negativePrompt = value("--negative") ?? ""
+            settings.seed = value("--seed").flatMap(Int.init)
+            let request = ImageRequest(prompt: arguments[3], settings: settings, recipe: recipe, size: size)
+            let missing = spec.family.companions.filter { !$0.isOnDisk }
+            guard missing.isEmpty else {
+                throw EngineError("\(spec.family.label) models need parts that are not here:\n" + missing.map { "  \($0.localURL.path)  (\($0.id))" }.joined(separator: "\n"))
+            }
             let estimate = ImageEstimator(hardware: HardwareProfile.detect()).estimate(spec, megapixels: request.megapixels)
-            print("\(spec.family.label), \(spec.precision ?? "unknown precision"), \(ByteFormat.gigabytes(spec.bytes)). \(estimate.explanation)")
-            print("\(request.width)x\(request.height), \(request.steps) steps, guidance \(request.guidance), seed \(request.seed)")
+            print("\(spec.family.label)\(spec.isFewStep ? " (few-step)" : ""), \(spec.precision ?? "unknown precision"), \(ByteFormat.gigabytes(spec.bytes))"
+                + (spec.family.isSingleFile ? "" : " + \(ByteFormat.gigabytes(spec.family.companionBytes)) of shared parts") + ". \(estimate.explanation)")
+            print("\(request.width)x\(request.height), \(request.steps) steps, guidance \(request.shownGuidance), seed \(request.seed)")
 
             let engine = EngineServer(name: "srcheck-image-engine", settingsTab: "Images")
             let binary = EngineBinary(url: URL(fileURLWithPath: arguments[1]), origin: .custom, version: nil)
             let started = Date()
-            try await engine.startImageServer(binary: binary, model: modelURL)
+            try await engine.startImageServer(binary: binary, files: ImageModelFiles(model: modelURL, family: spec.family))
             print(String(format: "engine ready in %.1fs", Date().timeIntervalSince(started)))
             guard let endpoint = engine.endpoint else { throw EngineError("no endpoint") }
             var previews = 0

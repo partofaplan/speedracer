@@ -12,6 +12,8 @@ final class DownloadJob {
     let headers: [String: String]
     /// The library folder the files end up in.
     let folder: URL
+    /// Files that go somewhere else, by the name they are stored under: the parts image models share.
+    private var otherFolders: [String: URL] = [:]
     /// Notes the model in its library's index, once its files are in place. Gets the first file's final location.
     private let record: (URL) -> Void
 
@@ -42,13 +44,24 @@ final class DownloadJob {
         }
     }
 
-    /// An image model, into the image library.
-    convenience init(variant: ImageVariant, model: RepoModel, repository: RepositoryConfig) {
-        self.init(files: [variant.file], headers: variant.headers,
+    /// An image model, into the image library, with the shared parts of its family that are not here yet.
+    convenience init(variant: ImageVariant, parts: [ImageCompanion] = [], model: RepoModel, repository: RepositoryConfig) {
+        let hub = HuggingFaceRepository(config: repository)
+        let extras = parts.compactMap { part in hub.url(for: part).map { (part, VariantFile(url: $0, fileName: part.fileName, bytes: part.bytes)) } }
+        self.init(files: [variant.file] + extras.map(\.1), headers: variant.headers,
                   folder: Self.folder(repository: repository, modelID: model.id, root: AppPaths.imageModels)) { installed in
             ImageLibrary.record(ImageDownloadRecord(name: variant.label, source: repository.name, spec: variant.spec),
                                 forRelativePath: Self.relativePath(of: installed, in: AppPaths.imageModels))
         }
+        for (part, file) in extras { otherFolders[Self.sanitize(file.fileName)] = part.folder }
+    }
+
+    /// Shared parts alone, for an image model that is here without them.
+    convenience init(parts: [ImageCompanion], repository: RepositoryConfig) {
+        let hub = HuggingFaceRepository(config: repository)
+        let extras = parts.compactMap { part in hub.url(for: part).map { (part, VariantFile(url: $0, fileName: part.fileName, bytes: part.bytes)) } }
+        self.init(files: extras.map(\.1), headers: hub.downloadHeaders, folder: AppPaths.imageParts) { _ in }
+        for (part, file) in extras { otherFolders[Self.sanitize(file.fileName)] = part.folder }
     }
 
     private static func relativePath(of url: URL, in root: URL) -> String {
@@ -122,10 +135,11 @@ final class DownloadJob {
             progress(completedBytes, 0)
         }
 
-        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
         for file in files {
             let name = Self.sanitize(file.fileName)
-            let destination = folder.appendingPathComponent(name)
+            let home = otherFolders[name] ?? folder
+            try manager.createDirectory(at: home, withIntermediateDirectories: true)
+            let destination = home.appendingPathComponent(name)
             try? manager.removeItem(at: destination)
             try manager.moveItem(at: staging.appendingPathComponent(name), to: destination)
         }

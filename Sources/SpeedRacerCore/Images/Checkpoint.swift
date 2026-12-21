@@ -1,14 +1,22 @@
 import Foundation
 
-/// The kinds of image model the app can run from a single file.
+/// The kinds of image model the app can run.
+///
+/// The first three come as one file that holds everything. The newer ones are published as the
+/// network that forms the picture alone, and share their other parts with each other: the app
+/// fetches those once and keeps them beside the models. See `ImageCompanion`.
 public enum ImageFamily: String, Codable, CaseIterable, Sendable {
     case sd1, sd2, sdxl
+    case zImage, flux1, flux2Klein4B
 
     public var label: String {
         switch self {
         case .sd1: return "Stable Diffusion 1.5"
         case .sd2: return "Stable Diffusion 2"
         case .sdxl: return "SDXL"
+        case .zImage: return "Z-Image Turbo"
+        case .flux1: return "FLUX.1"
+        case .flux2Klein4B: return "FLUX.2 klein 4B"
         }
     }
 
@@ -16,16 +24,119 @@ public enum ImageFamily: String, Codable, CaseIterable, Sendable {
     public var nativeEdge: Int {
         switch self {
         case .sd1, .sd2: return 512
-        case .sdxl: return 1024
+        case .sdxl, .zImage, .flux1, .flux2Klein4B: return 1024
         }
+    }
+
+    /// True when a model of this family is one file with everything in it.
+    public var isSingleFile: Bool { companions.isEmpty }
+
+    /// The other files a model of this family needs, which are the same for every model of the family.
+    public var companions: [ImageCompanion] {
+        switch self {
+        case .sd1, .sd2, .sdxl: return []
+        case .zImage: return [.qwen3, .fluxDecoder]
+        case .flux1: return [.clipL, .t5, .fluxDecoder]
+        case .flux2Klein4B: return [.qwen3, .flux2Decoder]
+        }
+    }
+
+    public var companionBytes: Int64 { companions.reduce(0) { $0 + $1.bytes } }
+}
+
+/// What a separate part of an image model does.
+public enum ImagePartRole: String, Codable, CaseIterable, Sendable {
+    /// A language model that reads the prompt.
+    case llm
+    /// Two older prompt readers that FLUX.1 uses together.
+    case clipL, t5xxl
+    /// Turns the finished result into pixels.
+    case vae
+
+    /// The image engine's option for a file with this job.
+    var flag: String {
+        switch self {
+        case .llm: return "--llm"
+        case .clipL: return "--clip_l"
+        case .t5xxl: return "--t5xxl"
+        case .vae: return "--vae"
+        }
+    }
+
+    public var label: String { self == .vae ? "pixel decoder" : "prompt reader" }
+}
+
+/// A file that models of a family need beside their own, and where the app gets it.
+///
+/// Each is a fixed revision of a file that anyone may download without an account, chosen from
+/// those the image engine's own documentation names. The originals of some sit in repositories
+/// that ask for a sign-in, which is why the copies used here are other people's.
+public struct ImageCompanion: Identifiable, Hashable, Sendable {
+    public var role: ImagePartRole
+    /// The repository on a Hugging Face–compatible hub, as "owner/name".
+    public var repository: String
+    public var revision: String
+    public var path: String
+    public var bytes: Int64
+
+    public var id: String { "\(repository)/\(path)" }
+    public var fileName: String { (path as NSString).lastPathComponent }
+
+    /// The folder the file is kept in on this Mac: one per repository, so equal names never collide.
+    public var folder: URL {
+        AppPaths.imageParts.appendingPathComponent(repository.replacingOccurrences(of: "/", with: " - "), isDirectory: true)
+    }
+
+    public var localURL: URL { folder.appendingPathComponent(fileName) }
+
+    /// True when the whole file is here.
+    public var isOnDisk: Bool {
+        let size = (try? FileManager.default.attributesOfItem(atPath: localURL.path)[.size] as? NSNumber)?.int64Value
+        return size == bytes
+    }
+
+    /// Qwen3 4B, an ordinary chat model that Z-Image and FLUX.2 klein 4B both read prompts with.
+    static let qwen3 = ImageCompanion(
+        role: .llm, repository: "unsloth/Qwen3-4B-Instruct-2507-GGUF", revision: "a06e946bb6b655725eafa393f4a9745d460374c9",
+        path: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", bytes: 2_497_281_120)
+    /// The FLUX.1 decoder, which Z-Image uses too.
+    static let fluxDecoder = ImageCompanion(
+        role: .vae, repository: "Comfy-Org/z_image_turbo", revision: "6fc90a3b1b653e935a0d175e260736de25b84df5",
+        path: "split_files/vae/ae.safetensors", bytes: 335_304_388)
+    static let flux2Decoder = ImageCompanion(
+        role: .vae, repository: "Comfy-Org/flux2-klein-4B", revision: "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965",
+        path: "split_files/vae/flux2-vae.safetensors", bytes: 336_211_292)
+    static let clipL = ImageCompanion(
+        role: .clipL, repository: "comfyanonymous/flux_text_encoders", revision: "6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5",
+        path: "clip_l.safetensors", bytes: 246_144_152)
+    static let t5 = ImageCompanion(
+        role: .t5xxl, repository: "city96/t5-v1_1-xxl-encoder-gguf", revision: "005a6ea51a7d0b84d677b3e633bb52a8c85a83d9",
+        path: "t5-v1_1-xxl-encoder-Q5_K_M.gguf", bytes: 3_386_856_640)
+}
+
+/// The files the image engine is started with for one model.
+public struct ImageModelFiles: Hashable, Sendable {
+    public var model: URL
+    public var family: ImageFamily
+
+    public init(model: URL, family: ImageFamily) {
+        self.model = model
+        self.family = family
+    }
+
+    /// The engine's options for these files. A file with everything in it goes in whole; otherwise
+    /// each part is named for the job it does.
+    var arguments: [String] {
+        if family.isSingleFile { return ["--model", model.path] }
+        return ["--diffusion-model", model.path] + family.companions.flatMap { [$0.role.flag, $0.localURL.path] }
     }
 }
 
 /// What a model file holds, worked out from the names of its tensors.
 ///
 /// An image model has three parts: one that reads the prompt, one that forms the picture, and one
-/// that turns the result into pixels. The app runs files that hold all three. Many repositories
-/// ship the parts separately, and those files look the same from outside.
+/// that turns the result into pixels. Older families ship all three in one file. Newer ones ship
+/// the picture network alone, and the app supplies the rest when it knows the family.
 public struct CheckpointContents: Equatable, Sendable {
     public var hasPictureModel = false
     public var hasPromptReader = false
@@ -33,18 +144,26 @@ public struct CheckpointContents: Equatable, Sendable {
     public var family: ImageFamily?
     /// How the weights are stored, for example "Q8_0" or "F16", when the file says.
     public var precision: String?
+    /// Whether the model was made to finish in a few steps, when the file's own layers settle it.
+    public var isFewStep: Bool?
 
     public init() {}
 
-    /// True when the file can make pictures by itself, with a kind of model the app knows.
+    /// True when the file holds all three parts, of a kind of model the app knows.
     public var isComplete: Bool { family != nil && hasPictureModel && hasPromptReader && hasPixelDecoder }
+
+    /// True when the app can make pictures with the file: alone, or with the parts it fetches for the family.
+    public var isRunnable: Bool {
+        guard let family else { return false }
+        return family.isSingleFile ? isComplete : hasPictureModel
+    }
 
     /// True when the file is some part of an image model, even one the app cannot use.
     public var isImageModel: Bool { hasPictureModel || hasPixelDecoder || hasPromptReader }
 
     /// Why the file cannot be used, in a sentence. `nil` when it can.
     public var problem: String? {
-        if isComplete { return nil }
+        if isRunnable { return nil }
         if hasPictureModel, hasPromptReader, hasPixelDecoder {
             return "A kind of image model SpeedRacer does not run yet."
         }
@@ -52,7 +171,7 @@ public struct CheckpointContents: Equatable, Sendable {
             var missing: [String] = []
             if !hasPromptReader { missing.append("the part that reads the prompt") }
             if !hasPixelDecoder { missing.append("the part that turns the result into pixels") }
-            return "Only part of a model: it lacks \(missing.joined(separator: " and ")). SpeedRacer runs single-file models for now."
+            return "Only part of a model: it lacks \(missing.joined(separator: " and ")), and it is not of a family SpeedRacer knows how to complete."
         }
         if hasPixelDecoder || hasPromptReader { return "A part of an image model, not one that makes pictures by itself." }
         return "Not an image model SpeedRacer recognizes."
@@ -64,10 +183,17 @@ public struct CheckpointContents: Equatable, Sendable {
         var contents = CheckpointContents()
         var classicNetwork = false, firstReader = false, secondReader = false, plainReader = false, openReader = false
         var readerWidth: Int?, loneReaderWidth: Int?
+        var bare = BareNetwork()
         for name in tensorNames {
             if name.hasPrefix("model.diffusion_model.") {
                 contents.hasPictureModel = true
                 if name.hasPrefix("model.diffusion_model.input_blocks.") { classicNetwork = true }
+                bare.note(String(name.dropFirst("model.diffusion_model.".count)), shape: shapes[name])
+            } else if bare.note(name, shape: shapes[name]) {
+                continue
+            } else if name.hasPrefix("text_encoders.") || name.hasPrefix("vae.") {
+                // A newer family packed into one file, which is not how the app loads those.
+                bare.hasOtherParts = true
             } else if name.hasPrefix("first_stage_model.") {
                 contents.hasPixelDecoder = true
             } else if name.hasPrefix("cond_stage_model.") {
@@ -103,8 +229,57 @@ public struct CheckpointContents: Equatable, Sendable {
             // A few version 2 models are saved in the newer layout, with their one reader in the first place.
             // SDXL's refiner looks the same but for the reader's width, and cannot make pictures from a prompt alone.
             else if firstReader, loneReaderWidth == 1024 { contents.family = .sd2 }
+        } else if !contents.hasPromptReader, !contents.hasPixelDecoder, let found = bare.family {
+            contents.hasPictureModel = true
+            contents.family = found.family
+            contents.isFewStep = found.isFewStep
         }
         return contents
+    }
+
+    /// The marks of a newer family's picture network, which is published without the other parts.
+    ///
+    /// The families share most of their layer names, so they are told apart by how wide the layers
+    /// are that take in the prompt and the picture: each family reads prompts with a different
+    /// model, and that model's width shows there.
+    private struct BareNetwork {
+        var doubleBlocks = false, singleBlocks = false, pooledPrompt = false, guidance = false
+        var captions = false, refiner = false, hasOtherParts = false
+        var promptWidths: [Int] = [], pictureWidths: [Int] = [], captionWidths: [Int] = []
+
+        /// Takes a tensor's name, less any prefix. Returns whether it belongs to one of these networks.
+        @discardableResult
+        mutating func note(_ name: String, shape: [Int]?) -> Bool {
+            if name.hasPrefix("double_blocks.") { doubleBlocks = true }
+            else if name.hasPrefix("single_blocks.") { singleBlocks = true }
+            else if name.hasPrefix("vector_in.") { pooledPrompt = true }
+            else if name.hasPrefix("guidance_in.") { guidance = true }
+            else if name.hasPrefix("noise_refiner.") { refiner = true }
+            else if name == "txt_in.weight" { promptWidths = shape ?? [] }
+            else if name == "img_in.weight" { pictureWidths = shape ?? [] }
+            else if name.hasPrefix("cap_embedder.") {
+                captions = true
+                if name == "cap_embedder.1.weight" { captionWidths = shape ?? [] }
+            } else {
+                return false
+            }
+            return true
+        }
+
+        var family: (family: ImageFamily, isFewStep: Bool?)? {
+            if hasOtherParts { return nil }
+            if doubleBlocks, singleBlocks {
+                // FLUX.1 reads prompts with T5 (4096 wide) and CLIP. Its full version takes the guidance as an input;
+                // the few-step one has no such layer. The editing versions take in a wider picture.
+                if pooledPrompt, promptWidths.contains(4096), pictureWidths.contains(64) { return (.flux1, !guidance) }
+                // FLUX.2 klein 4B reads prompts with Qwen3 4B, three layers of it side by side.
+                if !pooledPrompt, promptWidths.contains(7680), pictureWidths.contains(128) { return (.flux2Klein4B, nil) }
+                return nil
+            }
+            // Z-Image, which also reads prompts with Qwen3 4B. Lumina 2 has the same layers at another width.
+            if captions, refiner, captionWidths.contains(2560) { return (.zImage, nil) }
+            return nil
+        }
     }
 
     // MARK: Reading files
@@ -180,7 +355,7 @@ enum SafetensorsHeader {
             names.append(name)
             let entry = value as? [String: Any]
             if let type = entry?["dtype"] as? String { types[type, default: 0] += 1 }
-            if name.hasSuffix(GGUFMetadata.shapeSuffix), let shape = entry?["shape"] as? [NSNumber] { shapes[name] = shape.map(\.intValue) }
+            if GGUFMetadata.keepsShape(of: name), let shape = entry?["shape"] as? [NSNumber] { shapes[name] = shape.map(\.intValue) }
         }
         return (names, types.max { $0.value < $1.value }?.key, shapes)
     }

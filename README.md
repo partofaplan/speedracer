@@ -24,6 +24,12 @@ second engine, [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion
   *Runs well*, *Fits, but slow*, *Tight fit*, *Too large*), an expected speed in tokens per second,
   the memory it needs against what your Mac can spare, and a plain-language explanation. One
   version is marked as recommended.
+- **One list of what is installed.** **Models → Installed** shows every chat model and image
+  model on your Mac: its size, whether it is in memory right now or only selected, what they take
+  together and how much disk is free. Each row has a button to show the file in Finder and one to
+  delete it. *Manage Installed Models…* in the model menu of the chat window (and of the Images
+  window) opens the list. Files in folders of your own that you added as repositories are listed
+  but never deleted by the app.
 
 - **Tuning.** Settings for how a model chooses its words, how long it answers, whether it thinks
   first, and how it is loaded. See [Adjusting the model](#adjusting-the-model).
@@ -230,20 +236,45 @@ The published build needs macOS 26 or later. Settings → Images updates it, or 
 your own `sd-server`.
 
 **The models** come from **Image Models** (the button in the Images window), which searches the
-Hugging Face–compatible hubs you have set up. SpeedRacer runs image models that come as one file,
-in safetensors or GGUF format: Stable Diffusion 1.5, Stable Diffusion 2 and SDXL, and the models
-built on them, including the few-step kinds (Turbo, Lightning, LCM). A repository often holds a
-whole model beside its separate parts, add-ons and other editions, and their names do not say which
-is which. So the app reads the start of each candidate file, where its contents are listed, and
-shows only the files that are whole models. A model file already in a folder you added as a
-repository is listed too, and used in place.
+Hugging Face–compatible hubs you have set up. Files may be in safetensors or GGUF format.
+SpeedRacer runs two kinds of image model:
+
+- **Models that come as one file**: Stable Diffusion 1.5, Stable Diffusion 2 and SDXL, and the
+  models built on them, including the few-step kinds (Turbo, Lightning, LCM).
+- **Models that come in parts**: Z-Image Turbo, FLUX.1 (schnell and dev) and FLUX.2 klein 4B
+  (and its base edition). These are newer and draw much better pictures, lettering included. Each is published
+  as the network that forms the picture alone; the model that reads the prompt and the one that
+  turns the result into pixels are separate files, the same for every model of a family and partly
+  shared between families. SpeedRacer downloads those **shared parts** with the first model that
+  needs them (2.8 GB for Z-Image and FLUX.2 klein, which use the same prompt reader; 4.0 GB for
+  FLUX.1), keeps one copy, and deletes a part along with the last model that uses it. The window
+  says what a download includes before you start it. The parts are fixed revisions of files that
+  need no account, from the sources the image engine's documentation names.
+
+A repository often holds a usable model beside add-ons, other editions and files meant for other
+programs, and their names do not say which is which. So the app reads the start of each candidate
+file, where its layers are listed, and shows only the files it can run; the family is told from
+the layers, not the name. A model file already in a folder you added as a repository is listed
+too, and used in place. If such a file belongs to a family that comes in parts, its row offers
+**Get Parts**.
 
 Each file is rated for memory (*Fits*, *Tight fit*, *Too large*), and one is recommended: the one
 that keeps the most of the model's detail while sitting comfortably in memory. Nothing is said
 about speed until a picture has been made on your Mac, because there is no benchmark to predict it
-from; after that, the window says how long the next one should take. For scale, on an M3 Pro a
-Stable Diffusion 1.5 picture (512 × 512, 20 steps) takes about 15 seconds and an SDXL picture
-(1024 × 1024, 25 steps) about two minutes.
+from; after that, the window says how long the next one should take. For scale, measured on an
+M3 Pro with 36 GB, with the model already downloaded:
+
+| Model (file) | Picture | Time | Memory at peak |
+| --- | --- | --- | --- |
+| Stable Diffusion 1.5 (1.8 GB) | 512 × 512, 20 steps | 15 s | 2.1 GB |
+| SDXL (3.9 GB) | 1024 × 1024, 25 steps | 130 s | 5.4 GB |
+| FLUX.2 klein 4B (2.5 GB + parts) | 1024 × 1024, 4 steps | 40 s | 5.3 GB |
+| FLUX.1 schnell (6.9 GB + parts) | 1024 × 1024, 4 steps | 80 s | 13.0 GB |
+| Z-Image Turbo (3.9 GB + parts) | 1024 × 1024, 9 steps | 120 s | 6.6 GB |
+
+The few-step models of the newer families are the practical ones on a laptop. The full editions
+take 20 steps: FLUX.1 dev at 16 seconds a step and FLUX.2 klein base at 15 (it draws each step
+twice), so a 1024 × 1024 picture takes about five minutes with either.
 
 **Making a picture.** Type what you want and press Return. A rough view of the picture appears as
 it is drawn, and **Stop** abandons it. Beside the prompt:
@@ -252,7 +283,10 @@ it is drawn, and **Stop** abandons it. Beside the prompt:
   model was trained on, which is where it draws best.
 - **Options**: the number of steps, how strictly the prompt is followed (guidance), what to leave
   out, and whether to repeat a picture exactly. Steps and guidance start at what suits the model:
-  a few-step model gets its 4 steps and almost no guidance without your setting them.
+  a few-step model gets its 4 steps and almost no guidance without your setting them, and choosing
+  a model of another kind puts both back to what suits it. Most few-step models of the newer
+  families are made to run without guidance and cannot be told what to leave out; for those the
+  two settings are switched off, with the reason.
 - **Make the same picture again** fixes the seed, the number that picks the random noise a picture
   starts from. With the same seed, prompt and settings you get the same picture, so you can change
   one thing and see what it does.
@@ -285,6 +319,7 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 | `logins.json` | Saved logins: name, site and kind only. The passwords and tokens are in the macOS keychain (service `dev.speedracer.app.logins`) |
 | `automation-engine.log` | The same, for the second engine automations use |
 | `Image Models/` | Downloaded image models, by repository and model. A model file you put here yourself is listed too |
+| `Image Models/Parts/` | The files image models share (prompt readers and pixel decoders), one folder per source repository |
 | `Image Engine/` | The stable-diffusion.cpp build the app installed |
 | `Images/` | The pictures you made: a PNG each, and a JSON file with its prompt and settings |
 | `image-models.json` | The names and sources of downloaded image models |
@@ -335,6 +370,7 @@ swift run srcheck image-detail stabilityai/stable-diffusion-xl-base-1.0
 swift run srcheck image-inspect /path/to/model.safetensors
 swift run srcheck image /path/to/sd-server /path/to/model.safetensors "a lighthouse at dusk" \
     --shape landscape --seed 7 --out lighthouse.png
+# (For a model that comes in parts, `image` says where it expects the shared parts to be.)
 
 # The tests of the automation runner and the gallery save to the data folder, so they run only on a scratch one:
 SPEEDRACER_HOME=/tmp/speedracer-scratch scripts/test.sh
@@ -343,6 +379,10 @@ SPEEDRACER_HOME=/tmp/speedracer-scratch scripts/test.sh
 # Add SPEEDRACER_IMAGE_DOWNLOAD=1 to also download a model (1.6 GB) through the app's own download path.
 SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.gguf \
     scripts/test.sh --filter ImageCenterLive
+
+# A model that comes in parts, end to end: download it with its shared parts (about 5 GB), remove a
+# part and fetch it again, make a picture, delete everything.
+SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_PARTS=1 scripts/test.sh --filter ImagePartsLive
 
 # One test uses the real macOS keychain (under a service name of its own, removed afterwards):
 SPEEDRACER_KEYCHAIN_TEST=1 scripts/test.sh --filter CredentialVaultTests
@@ -362,10 +402,19 @@ Line Tools unaided.
 - Chat is text only. Image projector files are skipped.
 - Pictures are made from a description only: no editing an existing picture, no add-ons (LoRA,
   ControlNet), no upscaling.
-- Image models must come as one file. The newer families that come in several parts (Flux, Stable
-  Diffusion 3, Qwen Image, Z-Image and others), which are most of what is popular on Hugging Face
-  now, are recognized and left out. The image engine can run them; the app does not yet fetch and
-  combine their parts.
+- Of the image model families that come in parts, the app runs Z-Image, FLUX.1 and FLUX.2 klein
+  4B. Others (Stable Diffusion 3, Qwen Image, FLUX.2 dev and klein 9B, Chroma and more) are left
+  out: the image engine can run them, but the app does not know their parts yet. One prompt reader
+  and one pixel decoder is used per family, at a fixed precision; you cannot choose another.
+- The full Z-Image model is not offered, only Z-Image Turbo: with the current image engine build
+  the full model drew blank pictures when tried (unsloth's Q4_K_M file; the same publisher's
+  Turbo file, packed the same way, draws correctly). Its file has the same
+  layers as Turbo's, so the name decides: a Z-Image file is offered when its name says `turbo`.
+  FLUX.2 klein and its base edition are told apart the same way, by `base` in the name.
+- Files packed for other programs' hardware (names with `nvfp4`, `convrot`, `svdq`, `nunchaku`)
+  and FLUX.1's editing models (Kontext, Fill) are not offered.
+- Shared parts are fetched from the same hub as the model. A mirror that lacks those repositories
+  cannot supply them.
 - Stable Diffusion 2 came in a 512-pixel and a 768-pixel edition whose files look alike. The app
   takes the 768 one unless the file's name says `512`, `base` or `turbo`.
 - The published image engine build needs macOS 26 or later on Apple Silicon. On anything else,

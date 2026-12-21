@@ -170,3 +170,117 @@ struct ImageCenterLiveTests {
         #expect(state.selectedImageModel == nil)
     }
 }
+
+/// A model that comes in parts, from the real hub through the real engine: download with its shared
+/// parts, lose a part and fetch it again, draw, delete.
+///
+/// Downloads about 5 GB, so it runs only when asked:
+/// `SPEEDRACER_HOME=/some/empty/folder SPEEDRACER_IMAGE_PARTS=1 scripts/test.sh --filter ImagePartsLive`.
+/// Set `SPEEDRACER_IMAGE_ENGINE` to an `sd-server` to use that instead of downloading one.
+@MainActor
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil
+    && ProcessInfo.processInfo.environment["SPEEDRACER_IMAGE_PARTS"] != nil), .serialized)
+struct ImagePartsLiveTests {
+    private func wait(upTo seconds: Double, until done: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    @Test func downloadsAModelWithItsPartsAndDrawsWithIt() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let state = AppState.shared
+        let center = state.images
+        defer { center.shutDown() }
+
+        if let custom = environment["SPEEDRACER_IMAGE_ENGINE"] {
+            state.settings.images.customEnginePath = custom
+            center.refreshEngineBinary(customPath: custom)
+        } else {
+            await center.installEngine()
+        }
+        #expect(center.engineBinary != nil)
+
+        // The smallest file of a small family, found the way the Image Models window finds it.
+        let hub = try #require(state.settings.repositories.first { $0.kind == .huggingFace })
+        let listed = RepoModel(id: "leejet/FLUX.2-klein-4B-GGUF", repositoryID: hub.id, name: "FLUX.2-klein-4B-GGUF", author: "leejet")
+        let detail = try await HuggingFaceRepository(config: hub).imageDetail(of: listed)
+        let variant = try #require(detail.variants.first)
+        #expect(variant.spec.family == .flux2Klein4B)
+        #expect(variant.spec.isFewStep)
+        #expect(variant.missingParts.count == 2)
+        #expect(center.estimator.estimate(variant.spec).weightBytes == variant.bytes + ImageFamily.flux2Klein4B.companionBytes)
+
+        // One download brings the file and both parts, each to its own place.
+        state.download(variant, of: listed)
+        #expect(state.downloads[variant.id]?.total == variant.bytes + ImageFamily.flux2Klein4B.companionBytes)
+        try await wait(upTo: 3600) { state.downloads[variant.id]?.status != .downloading }
+        #expect(state.downloads[variant.id] == nil, "download ended as \(String(describing: state.downloads[variant.id]))")
+        var model = try #require(state.installedImageModel(for: variant, of: listed))
+        #expect(model.isReady)
+        #expect(model.spec.family == .flux2Klein4B)
+        #expect(ImageFamily.flux2Klein4B.companions.allSatisfy { $0.isOnDisk })
+        #expect(center.sharedParts.count == 2)
+        #expect(variant.missingParts.isEmpty)
+        // The parts are neither image models nor chat models to pick.
+        #expect(center.installed.count == 1)
+        #expect(!state.installed.contains { $0.url.path.hasPrefix(AppPaths.imageModels.path) })
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: DownloadJob.stagingRoot.path)) ?? []).isEmpty)
+        #expect(state.selectedImageModel == model)
+        #expect(center.canGenerate)
+
+        // A part that goes missing is noticed, said plainly, and can be fetched alone.
+        let decoder = try #require(ImageFamily.flux2Klein4B.companions.first { $0.role == .vae })
+        try FileManager.default.removeItem(at: decoder.localURL)
+        center.generate("a paper boat")
+        try await wait(upTo: 30) { !center.isWorking }
+        #expect(center.lastError?.contains("not on this Mac") == true)
+        #expect(center.pictures.isEmpty)
+        state.refreshLibrary()
+        model = try #require(center.installed.first)
+        #expect(!model.isReady)
+        #expect(model.missingParts == [decoder])
+        #expect(!center.canGenerate)
+        state.downloadParts(for: model)
+        let partsID = AppState.partsDownloadID(model)
+        #expect(state.downloads[partsID]?.total == decoder.bytes)
+        try await wait(upTo: 1800) { state.downloads[partsID]?.status != .downloading }
+        #expect(state.downloads[partsID] == nil, "parts download ended as \(String(describing: state.downloads[partsID]))")
+        model = try #require(center.installed.first)
+        #expect(model.isReady)
+        #expect(center.canGenerate)
+
+        // A picture. Guidance and a list of things to avoid, left over from another model, are not sent to this one.
+        state.settings.images.guidance = 7
+        state.settings.images.negativePrompt = "fog"
+        state.settings.images.seed = 5
+        center.lastError = nil
+        center.generate("a paper boat on a puddle reflecting city lights at night, macro photo")
+        var sawPreview = false, sawDrawing = false
+        try await wait(upTo: 600) {
+            if center.job?.preview != nil { sawPreview = true }
+            if case .drawing = center.job?.progress.stage { sawDrawing = true }
+            return !center.isWorking
+        }
+        #expect(center.lastError == nil)
+        let picture = try #require(center.pictures.first)
+        #expect(picture.request.steps == 4)
+        #expect(picture.request.guidance == 1)
+        #expect(picture.request.negativePrompt.isEmpty)
+        #expect(sawDrawing)
+        #expect(sawPreview)
+        let image = try #require(NSBitmapImageRep(data: try Data(contentsOf: picture.fileURL)))
+        #expect(image.pixelsWide == 1024 && image.pixelsHigh == 1024)
+        #expect(center.engine.loadedModelPath == model.id)
+        if let copy = environment["SPEEDRACER_IMAGE_COPY"] {
+            try? FileManager.default.copyItem(at: picture.fileURL, to: URL(fileURLWithPath: copy))
+        }
+
+        // Deleting the only model that uses the parts takes them with it.
+        await center.delete(model)
+        #expect(center.installed.isEmpty)
+        #expect(center.engine.loadedModelPath == nil)
+        #expect(!ImageFamily.flux2Klein4B.companions.contains { $0.isOnDisk })
+        #expect(!FileManager.default.fileExists(atPath: AppPaths.imageParts.path))
+        #expect(center.sharedParts.isEmpty)
+    }
+}

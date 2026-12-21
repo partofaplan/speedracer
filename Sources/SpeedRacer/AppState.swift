@@ -56,6 +56,9 @@ final class AppState {
     /// Why the chat model was not loaded, when something other than the engine stood in the way.
     private(set) var loadRefusal: String?
     var freeDiskBytes: Int64?
+    /// What the Models and Image Models windows show. Kept here so a menu can open either on its Installed list.
+    var browserSource: BrowserSource? = .installed
+    var imageBrowserSource: BrowserSource? = .installed
 
     @ObservationIgnored private var generationTask: Task<Void, Never>?
     @ObservationIgnored private var downloadJobs: [String: DownloadJob] = [:]
@@ -104,6 +107,7 @@ final class AppState {
         freeDiskBytes = AppPaths.freeDiskBytes()
         if selectedModel == nil { settings.selectedModelPath = chatModels.count == 1 ? chatModels[0].id : nil }
         images.installed = ImageLibrary.scan(localFolders: settings.repositories)
+        images.sharedParts = ImageLibrary.partsInUse(by: images.installed)
         if selectedImageModel == nil { settings.images.selectedModelPath = images.installed.count == 1 ? images.installed[0].id : nil }
     }
 
@@ -422,7 +426,27 @@ final class AppState {
 
     func download(_ variant: ImageVariant, of model: RepoModel) {
         guard let repo = repository(model.repositoryID) else { return }
-        download(id: variant.id, bytes: variant.bytes) { DownloadJob(variant: variant, model: model, repository: repo) }
+        // The parts a family shares are fetched with its first model, from the same hub.
+        let parts = variant.missingParts
+        download(id: variant.id, bytes: variant.bytes + parts.reduce(0) { $0 + $1.bytes }) {
+            DownloadJob(variant: variant, parts: parts, model: model, repository: repo)
+        }
+    }
+
+    /// The download that fetches the shared parts an installed image model lacks.
+    static func partsDownloadID(_ model: InstalledImageModel) -> String { "image-parts:" + model.id }
+
+    /// Fetches the shared parts an installed image model lacks, from the first hub.
+    func downloadParts(for model: InstalledImageModel) {
+        let parts = model.missingParts
+        guard !parts.isEmpty else { return }
+        guard let repo = settings.repositories.first(where: { $0.kind == .huggingFace }) else {
+            presentError("No hub to get the parts from", "Add a Hugging Face–compatible repository in the Models window, then try again.")
+            return
+        }
+        download(id: Self.partsDownloadID(model), bytes: parts.reduce(0) { $0 + $1.bytes }) {
+            DownloadJob(parts: parts, repository: repo)
+        }
     }
 
     /// Starts a download, or picks up one that failed, and keeps `downloads` in step with it.

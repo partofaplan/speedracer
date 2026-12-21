@@ -60,7 +60,7 @@ struct MainView: View {
                         } label: {
                             Label("Models", systemImage: "square.stack.3d.up")
                         }
-                        .help("Browse and download models")
+                        .help("See, remove and download models")
                     }
                 }
         }
@@ -91,7 +91,16 @@ struct ModelPicker: View {
                 }
             }
             Divider()
-            Button("Get More Models…") { openWindow(id: "models") }
+            Button("Manage Installed Models…") {
+                state.browserSource = .installed
+                openWindow(id: "models")
+            }
+            Button("Get More Models…") {
+                if state.browserSource == .installed, let first = state.settings.repositories.first {
+                    state.browserSource = .repository(first.id)
+                }
+                openWindow(id: "models")
+            }
         } label: {
             Label(state.selectedModel?.name ?? "Choose a Model", systemImage: "cpu")
                 .labelStyle(.titleAndIcon)

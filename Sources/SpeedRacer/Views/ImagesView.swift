@@ -261,7 +261,7 @@ private struct FinishedPictureView: View {
     private var facts: String {
         let request = picture.request
         var parts = [picture.modelName, "\(request.width) × \(request.height)", "\(request.steps) steps",
-                     "guidance \(String(format: "%g", request.guidance))", "seed \(request.seed)"]
+                     "guidance \(String(format: "%g", request.shownGuidance))", "seed \(request.seed)"]
         if let seconds = picture.seconds { parts.append(seconds < 90 ? "\(Int(seconds.rounded())) s" : String(format: "%.1f min", seconds / 60)) }
         if !request.negativePrompt.isEmpty { parts.append("without: \(request.negativePrompt)") }
         return parts.joined(separator: " · ")
@@ -444,16 +444,21 @@ private struct ImageComposer: View {
     /// Says when something is set away from what the model would choose, so it is not forgotten.
     private var optionsLabel: String {
         let settings = state.settings.images
+        // Settings the chosen model has no use for are not sent to it, so they are not counted either.
+        let kind = state.selectedImageModel?.recipe.guidanceKind ?? .prompt
         var changed = 0
         if settings.steps != nil { changed += 1 }
-        if settings.guidance != nil { changed += 1 }
+        if settings.guidance != nil, kind != .fixed { changed += 1 }
         if settings.seed != nil { changed += 1 }
-        if !settings.negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { changed += 1 }
+        if kind == .prompt, !settings.negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { changed += 1 }
         return changed == 0 ? "Options" : "Options (\(changed) set)"
     }
 
     private var footer: String {
         guard let model = state.selectedImageModel else { return "" }
+        if !model.isReady {
+            return "This model needs parts that are not on this Mac. Get them in Image Models."
+        }
         let request = state.images.request(prompt: "", for: model)
         var parts = [model.name, "\(request.steps) steps"]
         if let seconds = state.images.expectedSeconds(request, with: model) { parts.append(ImageTimings.describe(seconds: seconds)) }
@@ -479,9 +484,15 @@ struct ImageOptions: View {
                     }
                 }
                 LabeledContent("Guidance") {
-                    HStack {
-                        Slider(value: guidance(default: recipe.guidance), in: ImageRecipe.guidanceRange, step: 0.5)
-                        Text(String(format: "%.1f", settings.guidance ?? recipe.guidance)).monospacedDigit().frame(width: 34, alignment: .trailing)
+                    if recipe.guidanceKind == .fixed {
+                        Text("Not used by this model")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        HStack {
+                            Slider(value: guidance(default: recipe.guidance), in: ImageRecipe.guidanceRange, step: 0.5)
+                            Text(String(format: "%.1f", settings.guidance ?? recipe.guidance)).monospacedDigit().frame(width: 34, alignment: .trailing)
+                        }
                     }
                 }
                 HStack {
@@ -494,7 +505,7 @@ struct ImageOptions: View {
                         state.settings.images.steps = nil
                         state.settings.images.guidance = nil
                     }
-                    .disabled(settings.steps == nil && settings.guidance == nil)
+                    .disabled(settings.steps == nil && (settings.guidance == nil || recipe.guidanceKind == .fixed))
                     .help("Go back to the steps and guidance that suit this model")
                 }
             }
@@ -520,7 +531,13 @@ struct ImageOptions: View {
                 TextField("For example: blurry, text, extra fingers", text: $state.settings.images.negativePrompt, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(1...3)
-                if recipe.guidance < 2, settings.guidance == nil {
+                    .disabled(recipe.guidanceKind != .prompt)
+                if recipe.guidanceKind != .prompt {
+                    Text("This model draws from the prompt alone, so it has no use for a list of things to avoid. Say what you do want in the prompt instead.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if recipe.guidance < 2, settings.guidance == nil {
                     Text("This model pays little attention to what is listed here: it runs with almost no guidance.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -534,6 +551,7 @@ struct ImageOptions: View {
 
     private func modelNote(_ recipe: ImageRecipe) -> String {
         let fewStep = state.selectedImageModel?.spec.isFewStep == true
+        if recipe.guidanceKind == .fixed { return "A few-step model, made for \(recipe.steps) steps. More steps rarely help it." }
         let own = "\(recipe.steps) steps, guidance \(String(format: "%g", recipe.guidance))"
         return fewStep ? "A few-step model, made for \(own). More steps rarely help it."
                        : "More steps take longer and add detail up to a point. Guidance is how strictly the prompt is followed. This model suits \(own)."
@@ -577,19 +595,33 @@ struct ImageModelPicker: View {
                     state.images.select(model)
                 } label: {
                     if model.id == state.settings.images.selectedModelPath {
-                        Label("\(model.name) — \(model.spec.family.label)", systemImage: "checkmark")
+                        Label(title(model), systemImage: "checkmark")
                     } else {
-                        Text("\(model.name) — \(model.spec.family.label)")
+                        Text(title(model))
                     }
                 }
             }
             Divider()
-            Button("Get More Image Models…") { openWindow(id: "image-models") }
+            Button("Manage Installed Image Models…") {
+                state.imageBrowserSource = .installed
+                openWindow(id: "image-models")
+            }
+            Button("Get More Image Models…") {
+                if state.imageBrowserSource == .installed,
+                   let first = state.settings.repositories.first(where: { $0.kind == .huggingFace }) {
+                    state.imageBrowserSource = .repository(first.id)
+                }
+                openWindow(id: "image-models")
+            }
         } label: {
             Label(state.selectedImageModel?.name ?? "Choose an Image Model", systemImage: "paintpalette")
                 .labelStyle(.titleAndIcon)
         }
         .help("Choose which model draws")
+    }
+
+    private func title(_ model: InstalledImageModel) -> String {
+        "\(model.name) — \(model.spec.family.label)" + (model.isReady ? "" : " (needs parts)")
     }
 }
 

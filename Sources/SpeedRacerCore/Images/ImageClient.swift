@@ -13,6 +13,8 @@ public struct ImageRequest: Codable, Hashable, Sendable {
     /// The engine's names for how each step is taken. `nil` leaves the choice to the engine.
     public var sampler: String?
     public var scheduler: String?
+    /// Guidance for models that take it as a number of their own. `guidance` is 1 for those.
+    public var builtInGuidance: Double?
 
     public init(prompt: String, negativePrompt: String = "", width: Int, height: Int, steps: Int, guidance: Double, seed: Int,
                 sampler: String? = nil, scheduler: String? = nil) {
@@ -135,9 +137,11 @@ public enum ImageClient {
     }
 
     static func submissionBody(_ request: ImageRequest, previews: Bool) throws -> Data {
+        var guidance: [String: Any] = ["txt_cfg": request.guidance]
+        if let builtIn = request.builtInGuidance { guidance["distilled_guidance"] = builtIn }
         var sampling: [String: Any] = [
             "sample_steps": max(1, request.steps),
-            "guidance": ["txt_cfg": request.guidance],
+            "guidance": guidance,
         ]
         if let sampler = request.sampler { sampling["sample_method"] = sampler }
         if let scheduler = request.scheduler { sampling["scheduler"] = scheduler }
@@ -199,7 +203,8 @@ public enum ImageClient {
             } else {
                 status.progress = ImageProgress(stage: .loading)
             }
-        case "conditioning": status.progress = ImageProgress(stage: .readingPrompt)
+        // The engine reports the newer families' prompt reading, and their first step, as getting ready.
+        case "conditioning", "preparing": status.progress = ImageProgress(stage: .readingPrompt)
         case "vae_decode", "encoding", "upscaling": status.progress = ImageProgress(stage: .finishing)
         case "": break
         default: status.progress = ImageProgress(stage: .loading)

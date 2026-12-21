@@ -4,7 +4,6 @@ import SwiftUI
 /// The Image Models window: the image models on this Mac, and the hubs to get more from.
 struct ImageModelsView: View {
     @Environment(AppState.self) private var state
-    @ViewState private var source: BrowserSource? = .installed
 
     /// Image models are looked for on hubs only. Folders on this Mac are read for the Installed list.
     private var hubs: [RepositoryConfig] {
@@ -12,8 +11,10 @@ struct ImageModelsView: View {
     }
 
     var body: some View {
+        @Bindable var state = state
+        let source = state.imageBrowserSource
         NavigationSplitView {
-            List(selection: $source) {
+            List(selection: $state.imageBrowserSource) {
                 Section("On This Mac") {
                     Label("Installed", systemImage: "internaldrive")
                         .badge(state.images.installed.count)
@@ -42,14 +43,16 @@ struct ImageModelsView: View {
                         ContentUnavailableView("Repository removed", systemImage: "questionmark.folder")
                     }
                 default:
-                    InstalledImagesPane(firstHub: hubs.first) { source = .repository($0) }
+                    InstalledImagesPane(firstHub: hubs.first) { state.imageBrowserSource = .repository($0) }
                 }
             }
         }
         .navigationTitle("Image Models")
         .onAppear {
             state.refreshLibrary()
-            if state.images.installed.isEmpty, let first = hubs.first { source = .repository(first.id) }
+            if state.images.installed.isEmpty, state.imageBrowserSource == .installed, let first = hubs.first {
+                state.imageBrowserSource = .repository(first.id)
+            }
         }
     }
 }
@@ -67,7 +70,7 @@ private struct ImageHardwareSummary: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(state.hardware.summary)
                     .font(.headline)
-                Text("About \(ByteFormat.gigabytes(state.hardware.modelBudgetBytes, decimals: 0)) is available to a model. SpeedRacer runs image models that come as one file: Stable Diffusion 1.5, 2 and SDXL, and the many models built on them.")
+                Text("About \(ByteFormat.gigabytes(state.hardware.modelBudgetBytes, decimals: 0)) is available to a model. SpeedRacer runs Stable Diffusion 1.5, 2 and SDXL models, which come as one file, and Z-Image Turbo, FLUX.1 and FLUX.2 klein 4B, whose shared parts it fetches for you.")
                     .foregroundStyle(.secondary)
                     .lineLimit(3)
             }
@@ -82,7 +85,7 @@ private struct InstalledImagesPane: View {
     @Environment(AppState.self) private var state
     let firstHub: RepositoryConfig?
     let open: (UUID) -> Void
-    @ViewState private var pendingDelete: InstalledImageModel?
+    @ViewState private var pendingDelete: InstalledItem?
 
     var body: some View {
         if state.images.installed.isEmpty {
@@ -101,26 +104,22 @@ private struct InstalledImagesPane: View {
                     InstalledImageRow(model: model, pendingDelete: $pendingDelete)
                         .padding(.vertical, 4)
                 }
+                SharedPartsRow()
             }
             .listStyle(.inset)
-            .confirmationDialog(
-                "Delete \(pendingDelete?.name ?? "this model")?", isPresented: .init(
-                    get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-                presenting: pendingDelete
-            ) { model in
-                Button("Delete", role: .destructive) { Task { await state.images.delete(model) } }
-            } message: { model in
-                Text("This frees \(ByteFormat.gigabytes(model.spec.bytes)). Pictures made with it are kept. You can download it again later.")
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                StorageSummary(bytes: state.images.installed.map(\.spec.bytes), sharedBytes: state.images.sharedParts.reduce(0) { $0 + $1.bytes })
             }
+            .confirmsDeleting($pendingDelete)
         }
     }
 }
 
-private struct InstalledImageRow: View {
+struct InstalledImageRow: View {
     @Environment(AppState.self) private var state
     @Environment(\.openWindow) private var openWindow
     let model: InstalledImageModel
-    @Binding var pendingDelete: InstalledImageModel?
+    @Binding var pendingDelete: InstalledItem?
 
     var body: some View {
         let estimate = state.images.estimator.estimate(model.spec)
@@ -129,44 +128,137 @@ private struct InstalledImageRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(model.name).font(.headline).lineLimit(1)
-                    if isSelected {
-                        Text("In use")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.18), in: Capsule())
-                    }
+                    ModelStatusPill(isLoaded: state.images.engine.loadedModelPath == model.id, isSelected: isSelected)
                 }
                 Text(ImageModelText.facts(model.spec, extra: [model.source]))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                HStack(spacing: 8) {
-                    ImageFitBadge(estimate: estimate)
-                    Text("needs \(ByteFormat.gigabytes(estimate.memoryBytes)) · \(ImageModelText.recipe(model.recipe))")
+                if model.isReady {
+                    HStack(spacing: 8) {
+                        ImageFitBadge(estimate: estimate)
+                        Text("needs \(ByteFormat.gigabytes(estimate.memoryBytes)) · \(ImageModelText.recipe(model.recipe))")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Label(missingNote, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
                 }
             }
             Spacer(minLength: 8)
-            Button(isSelected ? "Make Pictures" : "Use") {
-                state.images.select(model)
-                openWindow(id: "images")
-            }
-            .disabled(!estimate.fits)
-            .help(estimate.fits ? "Make pictures with this model" : "This model needs more memory than this Mac can give a model")
-            Menu {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([model.url]) }
-                if model.isManaged {
-                    Button("Delete…", role: .destructive) { pendingDelete = model }
+            if model.isReady {
+                Button(isSelected ? "Make Pictures" : "Use") {
+                    state.images.select(model)
+                    openWindow(id: "images")
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle")
+                .disabled(!estimate.fits)
+                .help(estimate.fits ? "Make pictures with this model" : "This model needs more memory than this Mac can give a model")
+            } else {
+                ImagePartsAction(model: model)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
+            InstalledFileButtons(url: model.url, isManaged: model.isManaged) { pendingDelete = .image(model) }
+        }
+        .contextMenu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([model.url]) }
+            if model.isManaged {
+                Button("Delete…", role: .destructive) { pendingDelete = .image(model) }
+            }
+        }
+    }
+}
+
+/// The files several image models use between them, which take room but are not models to pick.
+struct SharedPartsRow: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        let parts = state.images.sharedParts
+        if !parts.isEmpty {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Shared parts").font(.headline)
+                    Text("\(ByteFormat.gigabytes(parts.reduce(0) { $0 + $1.bytes })) · \(ImageModelText.roles(of: parts)) used by \(families)")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text("Kept once however many models use them, and removed with the last model that does.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([AppPaths.imageParts])
+                } label: {
+                    Label("Show in Finder", systemImage: "folder")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("Show the shared parts in Finder")
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private var families: String {
+        var seen: [String] = []
+        for model in state.images.installed where !model.spec.family.isSingleFile && !seen.contains(model.spec.family.label) {
+            seen.append(model.spec.family.label)
+        }
+        return ListFormatter.localizedString(byJoining: seen) + " models"
+    }
+}
+
+extension InstalledImageRow {
+    fileprivate var missingNote: String {
+        let missing = model.missingParts
+        let size = ByteFormat.gigabytes(missing.reduce(0) { $0 + $1.bytes })
+        return "Cannot make pictures yet: \(model.spec.family.label) models need \(ImageModelText.roles(of: missing)) that \(missing.count == 1 ? "is" : "are") not on this Mac (\(size))."
+    }
+}
+
+/// Fetches the shared parts an installed model lacks, and shows how that is going.
+private struct ImagePartsAction: View {
+    @Environment(AppState.self) private var state
+    let model: InstalledImageModel
+
+    var body: some View {
+        let id = AppState.partsDownloadID(model)
+        if let download = state.downloads[id] {
+            switch download.status {
+            case .downloading:
+                HStack(spacing: 6) {
+                    ProgressView(value: download.fraction)
+                        .frame(width: 90)
+                    Text("\(Int(download.fraction * 100))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Button {
+                        state.cancelDownload(id)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Cancel download")
+                }
+            case .failed(let message):
+                VStack(alignment: .trailing, spacing: 2) {
+                    Button("Retry") { state.downloadParts(for: model) }
+                    Text(message)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                        .frame(maxWidth: 220, alignment: .trailing)
+                        .help(message)
+                }
+            }
+        } else {
+            Button("Get Parts") { state.downloadParts(for: model) }
+                .help("Download \(ByteFormat.gigabytes(model.missingParts.reduce(0) { $0 + $1.bytes })) of parts this model needs")
         }
     }
 }
@@ -177,8 +269,40 @@ enum ImageModelText {
         var parts = [spec.family.label]
         if let precision = ImagePrecision.label(spec.precision) { parts.append(precision) }
         if spec.isFewStep { parts.append("few-step") }
-        parts.append(ByteFormat.gigabytes(spec.bytes))
+        parts.append(spec.family.isSingleFile
+            ? ByteFormat.gigabytes(spec.bytes)
+            : "\(ByteFormat.gigabytes(spec.bytes)) + \(ByteFormat.gigabytes(spec.family.companionBytes)) shared")
         return (parts + extra).joined(separator: " · ")
+    }
+
+    /// "a prompt reader and a pixel decoder", for the parts a family shares.
+    static func roles(of parts: [ImageCompanion]) -> String {
+        var names: [String] = []
+        for part in parts {
+            let readers = parts.filter { $0.role != .vae }.count
+            let name = part.role == .vae ? "a pixel decoder" : (readers > 1 ? "\(Self.count(readers)) prompt readers" : "a prompt reader")
+            if !names.contains(name) { names.append(name) }
+        }
+        return names.joined(separator: " and ")
+    }
+
+    private static func count(_ number: Int) -> String {
+        ["zero", "one", "two", "three", "four"].indices.contains(number) ? ["zero", "one", "two", "three", "four"][number] : "\(number)"
+    }
+
+    /// What else a file needs before it can make pictures, and what that adds to the download. `nil` for a file that needs nothing.
+    static func partsNote(for variant: ImageVariant) -> String? {
+        let family = variant.spec.family
+        guard !family.isSingleFile else { return nil }
+        let all = family.companions
+        let missing = variant.missingParts
+        let start = "This file is the part that forms the picture. \(family.label) models share \(all.count == 1 ? "one other file" : "\(count(all.count)) other files") "
+            + "(\(ByteFormat.gigabytes(family.companionBytes))): \(roles(of: all))."
+        if missing.isEmpty { return start + " Those are already on this Mac, so only this file is downloaded." }
+        let total = ByteFormat.gigabytes(variant.bytes + missing.reduce(0) { $0 + $1.bytes })
+        return start + (missing.count == all.count
+            ? " SpeedRacer downloads them with it, \(total) in all, and other models of the family reuse them."
+            : " Some are already on this Mac; with the rest the download is \(total).")
     }
 
     /// The file format, which tells two files of the same size apart.
@@ -267,8 +391,8 @@ struct ImageHubPane: View {
     private var emptyMessage: String {
         let text = query.trimmingCharacters(in: .whitespaces)
         return text.isEmpty
-            ? "This hub lists no image models that come as one file."
-            : "No one-file image models match “\(text)”. Newer families that come in several parts, such as Flux, are not run yet."
+            ? "This hub lists no image models SpeedRacer can run."
+            : "No image models that SpeedRacer may be able to run match “\(text)”."
     }
 
     private func search(immediately: Bool) {
@@ -431,6 +555,9 @@ struct ImageModelDetailView: View {
             }
             ImageMemoryBar(estimate: estimate)
             Text(estimate.explanation).fixedSize(horizontal: false, vertical: true)
+            if let parts = ImageModelText.partsNote(for: variant) {
+                Text(parts).fixedSize(horizontal: false, vertical: true)
+            }
             Text("\(variant.spec.family.label) makes pictures of about \(size.width) × \(size.height). \(recipeNote(variant))")
                 .fixedSize(horizontal: false, vertical: true)
             if variant.id == recommendedID, detail.variants.count > 1 {
@@ -461,9 +588,9 @@ struct ImageModelDetailView: View {
 
     private func variantList(_ detail: ImageModelDetail) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Files that are whole models")
+            Text("Files SpeedRacer can run")
                 .font(.headline)
-            Text("Each is a complete model. Different files are different precisions or editions of it. Select one to see how it fits.")
+            Text("Different files are different precisions or editions of the model. Select one to see how it fits.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -484,7 +611,7 @@ struct ImageModelDetailView: View {
     @ViewBuilder private func notes(_ detail: ImageModelDetail) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if detail.unusableFiles > 0 {
-                Text("\(detail.unusableFiles) other model file\(detail.unusableFiles == 1 ? "" : "s") not shown: parts of a model, add-ons, or kinds SpeedRacer does not run.")
+                Text("\(detail.unusableFiles) other model file\(detail.unusableFiles == 1 ? "" : "s") not shown: add-ons, parts that go with another file, or kinds SpeedRacer does not run.")
             }
             Text("Check the model page for its license and what it may be used for.")
             if let free = state.freeDiskBytes {
@@ -588,9 +715,12 @@ private struct ImageVariantAction: View {
                 }
             }
         } else {
+            let extra = variant.missingParts.reduce(0) { $0 + $1.bytes }
             Button("Download") { state.download(variant, of: model) }
                 .disabled(!estimate.fits)
-                .help(estimate.fits ? "Download \(ByteFormat.gigabytes(variant.bytes))" : "This file needs more memory than this Mac can give a model")
+                .help(!estimate.fits ? "This file needs more memory than this Mac can give a model"
+                      : extra > 0 ? "Download \(ByteFormat.gigabytes(variant.bytes + extra)): the model and the shared parts it needs"
+                      : "Download \(ByteFormat.gigabytes(variant.bytes))")
         }
     }
 

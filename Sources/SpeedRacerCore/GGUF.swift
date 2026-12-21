@@ -15,13 +15,20 @@ public struct GGUFMetadata: Sendable, Equatable {
     public var tensorNames: [String] = []
     /// How many tensors are stored in each of the format's numeric types, when the names were asked for.
     public var tensorTypes: [UInt32: Int] = [:]
-    /// The dimensions of the tensors whose names end in `shapeSuffix`, when the names were asked for.
+    /// The dimensions of the tensors `keepsShape` picks out, when the names were asked for.
     public var tensorShapes: [String: [Int]] = [:]
     /// False when the data ended before every tensor was listed.
     public var hasAllTensorNames = false
 
     /// Tensors whose dimensions are kept: the table of word vectors, whose width tells model families apart.
     static let shapeSuffix = "token_embedding.weight"
+    /// The layers where a picture network takes in the prompt and the picture. Their widths tell the newer families apart.
+    static let inputLayers = ["txt_in.weight", "img_in.weight", "cap_embedder.1.weight"]
+
+    /// True for the few tensors whose dimensions say which family a model belongs to.
+    static func keepsShape(of name: String) -> Bool {
+        name.hasSuffix(shapeSuffix) || inputLayers.contains { name.hasSuffix($0) }
+    }
 
     public var architecture: String? { strings["general.architecture"] }
     public var name: String? { strings["general.name"] ?? strings["general.basename"] }
@@ -75,7 +82,7 @@ public struct GGUFMetadata: Sendable, Equatable {
                 shape.append(Int(clamping: size))
             }
             guard let type = reader.u32(), reader.skip(8) else { return meta }
-            if name.hasSuffix(shapeSuffix) { meta.tensorShapes[name] = shape }
+            if keepsShape(of: name) { meta.tensorShapes[name] = shape }
             meta.tensorNames.append(name)
             meta.tensorTypes[type, default: 0] += 1
             listed += 1

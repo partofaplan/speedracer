@@ -76,7 +76,8 @@ public final class EngineServer {
     /// Starts the image engine on a model, replacing whatever was loaded. Returns once the engine answers, or throws.
     ///
     /// The image engine reads the model's weights when the first picture is asked for, so this returns quickly.
-    public func startImageServer(binary: EngineBinary, model: URL) async throws {
+    public func startImageServer(binary: EngineBinary, files: ImageModelFiles) async throws {
+        let model = files.model
         // This engine takes its key from a file, which keeps it out of process listings just the same.
         let keyFile = keyFile
         let work = AppPaths.root.appendingPathComponent("\(name)-work", isDirectory: true)
@@ -86,7 +87,7 @@ public final class EngineServer {
                 try manager.createDirectory(at: work.appendingPathComponent(folder, isDirectory: true), withIntermediateDirectories: true)
             }
             manager.createFile(atPath: keyFile.path, contents: Data(key.utf8), attributes: [.posixPermissions: 0o600])
-            return (Self.imageArguments(model: model, port: port, keyFile: keyFile, workFolder: work), [:])
+            return (Self.imageArguments(files: files, port: port, keyFile: keyFile, workFolder: work), [:])
         } loaded: {
             self.contextSize = 0
             self.loadOptions = LoadOptions()
@@ -189,9 +190,8 @@ public final class EngineServer {
         ] + options.arguments
     }
 
-    static func imageArguments(model: URL, port: Int, keyFile: URL, workFolder: URL) -> [String] {
-        [
-            "--model", model.path,
+    static func imageArguments(files: ImageModelFiles, port: Int, keyFile: URL, workFolder: URL) -> [String] {
+        files.arguments + [
             "--listen-ip", "127.0.0.1",
             "--listen-port", String(port),
             "--api-key-file", keyFile.path,

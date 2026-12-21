@@ -30,12 +30,34 @@ public struct ImageModelSpec: Codable, Hashable, Sendable {
         return ["512", "base", "turbo"].contains { lowered.contains($0) } ? nil : 768
     }
 
-    /// Builds a spec from what a file holds and what it is called. `nil` when the file cannot make pictures alone.
+    /// Builds a spec from what a file holds and what it is called. `nil` when the app cannot make pictures with the file.
     public init?(contents: CheckpointContents, name: String, bytes: Int64) {
-        guard contents.isComplete, let family = contents.family else { return nil }
+        guard contents.isRunnable, let family = contents.family else { return nil }
+        let lowered = name.lowercased()
+        // FLUX.1's editing model has the same layers as the ordinary one, and needs a picture to start from.
+        if family == .flux1, lowered.contains("kontext") { return nil }
+        if !family.isSingleFile, Self.untriedPackings.contains(where: { lowered.contains($0) }) { return nil }
+        // The two Z-Image models hold the same layers, so the name has to say which one this is. Only the
+        // few-step one is offered: the full model drew blank pictures with the image engine when it was tried.
+        if family == .zImage, !lowered.contains("turbo") { return nil }
+        let fewStep: Bool
+        switch family {
+        case .sd1, .sd2, .sdxl: fewStep = ImageRecipe.fewStepKind(in: name) != nil
+        case .zImage: fewStep = true
+        case .flux1: fewStep = contents.isFewStep ?? lowered.contains("schnell")
+        // The few-step model is the main release; the slower one is marked as the base.
+        case .flux2Klein4B: fewStep = !lowered.contains("base")
+        }
         self.init(bytes: bytes, family: family, precision: Quantization.parse(from: name)?.name ?? contents.precision,
-                  isFewStep: ImageRecipe.fewStepKind(in: name) != nil, edge: Self.edge(for: family, name: name))
+                  isFewStep: fewStep, edge: Self.edge(for: family, name: name))
     }
+
+    /// Ways of packing a newer model's weights that were made for other programs and particular graphics cards.
+    /// The image engine has not been seen to run them, so they are not offered.
+    static let untriedPackings = ["nvfp4", "convrot", "svdq", "nunchaku"]
+
+    /// The size of everything the engine loads for this model: the file itself and the parts its family shares.
+    public var loadedBytes: Int64 { bytes + family.companionBytes }
 }
 
 /// The settings a model works best with, which differ a great deal between kinds of model.
@@ -46,12 +68,25 @@ public struct ImageRecipe: Equatable, Sendable {
     /// The engine's names for how each step is taken, when the model needs particular ones.
     public var sampler: String?
     public var scheduler: String?
+    public var guidanceKind: GuidanceKind
 
-    public init(steps: Int, guidance: Double, sampler: String? = nil, scheduler: String? = nil) {
+    /// What the guidance setting does for a model, which decides whether it and the list of things to avoid are offered.
+    public enum GuidanceKind: Equatable, Sendable {
+        /// The engine draws each step twice, with and without the prompt, and pushes the picture toward the first.
+        /// Things to avoid work, and a step takes twice as long once guidance is above 1.
+        case prompt
+        /// The model takes the guidance as a number and draws each step once. There is nothing to avoid with.
+        case builtIn
+        /// The model was made to run without guidance.
+        case fixed
+    }
+
+    public init(steps: Int, guidance: Double, sampler: String? = nil, scheduler: String? = nil, guidanceKind: GuidanceKind = .prompt) {
         self.steps = steps
         self.guidance = guidance
         self.sampler = sampler
         self.scheduler = scheduler
+        self.guidanceKind = guidanceKind
     }
 
     enum FewStepKind: Equatable { case turbo, lightning, consistency }
@@ -68,6 +103,21 @@ public struct ImageRecipe: Equatable, Sendable {
 
     /// The starting settings for a model, from its kind and the hints in its name.
     public static func suggested(for spec: ImageModelSpec, name: String) -> ImageRecipe {
+        // The newer families' settings are the image engine's own defaults for each.
+        switch spec.family {
+        case .zImage:
+            return ImageRecipe(steps: 9, guidance: 1, sampler: "euler", guidanceKind: .fixed)
+        case .flux1:
+            return spec.isFewStep
+                ? ImageRecipe(steps: 4, guidance: 1, sampler: "euler", guidanceKind: .fixed)
+                : ImageRecipe(steps: 20, guidance: 3.5, sampler: "euler", guidanceKind: .builtIn)
+        case .flux2Klein4B:
+            return spec.isFewStep
+                ? ImageRecipe(steps: 4, guidance: 1, sampler: "euler", guidanceKind: .fixed)
+                : ImageRecipe(steps: 20, guidance: 4, sampler: "euler")
+        case .sd1, .sd2, .sdxl:
+            break
+        }
         guard spec.isFewStep, let kind = fewStepKind(in: name) else {
             return ImageRecipe(steps: spec.family == .sdxl ? 25 : 20, guidance: 7)
         }
@@ -168,6 +218,28 @@ public struct ImageSettings: Codable, Equatable, Sendable {
     public static let seedRange = 0...Int(UInt32.max)
 }
 
+extension ImageRequest {
+    /// The picture a model is asked for, from what the user set and what suits the model.
+    public init(prompt: String, settings: ImageSettings, recipe: ImageRecipe, size: (width: Int, height: Int)) {
+        let chosen = settings.guidance ?? recipe.guidance
+        self.init(prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
+                  width: size.width, height: size.height, steps: settings.steps ?? recipe.steps, guidance: 1,
+                  seed: settings.seed ?? ImageRequest.randomSeed(), sampler: recipe.sampler, scheduler: recipe.scheduler)
+        switch recipe.guidanceKind {
+        case .prompt:
+            guidance = chosen
+            negativePrompt = settings.negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .builtIn:
+            builtInGuidance = chosen
+        case .fixed:
+            guidance = recipe.guidance
+        }
+    }
+
+    /// The guidance as the user set it, whichever way the model takes it.
+    public var shownGuidance: Double { builtInGuidance ?? guidance }
+}
+
 /// An image model file on this Mac that the image engine can load.
 public struct InstalledImageModel: Identifiable, Hashable, Sendable {
     public var id: String { url.path }
@@ -178,8 +250,12 @@ public struct InstalledImageModel: Identifiable, Hashable, Sendable {
     public var spec: ImageModelSpec
     /// True for files in the app's own folder, which the app may delete.
     public var isManaged: Bool
+    /// Parts the model's family needs that are not on this Mac. The model cannot run until they are.
+    public var missingParts: [ImageCompanion] = []
 
     public var recipe: ImageRecipe { ImageRecipe.suggested(for: spec, name: url.lastPathComponent) }
+    public var files: ImageModelFiles { ImageModelFiles(model: url, family: spec.family) }
+    public var isReady: Bool { missingParts.isEmpty }
 }
 
 /// What the app recorded about an image model it downloaded.
@@ -207,7 +283,9 @@ public enum ImageLibrary {
         var seen = Set<String>()
         var result: [InstalledImageModel] = []
 
-        for found in files(in: AppPaths.imageModels) where seen.insert(found.url.standardizedFileURL.path).inserted {
+        let partsFolder = AppPaths.imageParts.standardizedFileURL.path + "/"
+        for found in files(in: AppPaths.imageModels) where !found.url.standardizedFileURL.path.hasPrefix(partsFolder)
+            && seen.insert(found.url.standardizedFileURL.path).inserted {
             if let record = records[found.relativePath] {
                 var spec = record.spec
                 spec.bytes = found.bytes
@@ -223,7 +301,30 @@ public enum ImageLibrary {
                 result.append(InstalledImageModel(url: found.url, name: found.label, source: config.name, spec: spec, isManaged: false))
             }
         }
+        // Whether each shared part is here is looked up once, not once per model that needs it.
+        var onDisk: [String: Bool] = [:]
+        for index in result.indices {
+            result[index].missingParts = result[index].spec.family.companions.filter { part in
+                if let known = onDisk[part.id] { return !known }
+                let here = part.isOnDisk
+                onDisk[part.id] = here
+                return !here
+            }
+        }
         return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    /// The shared parts on this Mac that the listed models use between them.
+    public static func partsInUse(by models: [InstalledImageModel]) -> [ImageCompanion] {
+        var seen = Set<String>()
+        return models.flatMap(\.spec.family.companions).filter { seen.insert($0.id).inserted && $0.isOnDisk }
+    }
+
+    /// The parts that only this model uses, which go when it is deleted.
+    public static func partsFreed(byDeleting model: InstalledImageModel, among models: [InstalledImageModel]) -> [ImageCompanion] {
+        guard model.isManaged else { return [] }
+        let kept = Set(models.filter { $0.id != model.id }.flatMap(\.spec.family.companions).map(\.id))
+        return model.spec.family.companions.filter { !kept.contains($0.id) && $0.isOnDisk }
     }
 
     struct Found {
@@ -286,11 +387,20 @@ public enum ImageLibrary {
         JSONFile.save(records, to: AppPaths.imageModelIndex)
     }
 
-    /// Deletes a model the app downloaded, and the folders left empty by it.
-    public static func delete(_ model: InstalledImageModel) throws {
+    /// Deletes a model the app downloaded, the shared parts no other model in `models` uses, and the folders left empty.
+    public static func delete(_ model: InstalledImageModel, among models: [InstalledImageModel] = []) throws {
         guard model.isManaged else { return }
+        let orphans = partsFreed(byDeleting: model, among: models)
         try FileManager.default.removeItem(at: model.url)
-        var directory = model.url.deletingLastPathComponent()
+        removeEmptyFolders(from: model.url.deletingLastPathComponent())
+        for part in orphans {
+            try? FileManager.default.removeItem(at: part.localURL)
+            removeEmptyFolders(from: part.folder)
+        }
+    }
+
+    private static func removeEmptyFolders(from folder: URL) {
+        var directory = folder
         let root = AppPaths.imageModels.standardizedFileURL.path
         while directory.standardizedFileURL.path != root, directory.standardizedFileURL.path.hasPrefix(root),
               (try? FileManager.default.contentsOfDirectory(atPath: directory.path))?.isEmpty == true {
@@ -302,7 +412,7 @@ public enum ImageLibrary {
 
 // MARK: - Finding image models on a hub
 
-/// One downloadable file that is a whole image model.
+/// One downloadable file the app can make pictures with: a whole model, or the picture network of a family whose other parts the app fetches.
 public struct ImageVariant: Identifiable, Hashable, Sendable {
     public var id: String
     /// The file's name without its extension.
@@ -314,6 +424,8 @@ public struct ImageVariant: Identifiable, Hashable, Sendable {
 
     public var bytes: Int64 { spec.bytes }
     public var recipe: ImageRecipe { ImageRecipe.suggested(for: spec, name: file.fileName) }
+    /// The shared parts that would have to be fetched with the file.
+    public var missingParts: [ImageCompanion] { spec.family.companions.filter { !$0.isOnDisk } }
 }
 
 public struct ImageModelDetail: Sendable {
@@ -336,12 +448,35 @@ extension HuggingFaceRepository {
         var siblings: [Sibling]?
     }
 
-    /// The hub's tags for the model families the app runs from one file.
+    /// The hub's tags for the model families the app runs.
     private static let familyTags: [String: String] = [
         "diffusers:StableDiffusionXLPipeline": "SDXL",
         "diffusers:StableDiffusionPipeline": "Stable Diffusion",
         "diffusers:LatentConsistencyModelPipeline": "Stable Diffusion",
+        "diffusers:ZImagePipeline": "Z-Image",
+        "diffusers:FluxPipeline": "FLUX.1",
+        "diffusers:Flux2KleinPipeline": "FLUX.2 klein",
     ]
+
+    /// Names the family of a repository that says which model it was made from, as repacked models do.
+    static func family(fromBaseModels tags: [String]) -> String? {
+        let bases = tags.filter { $0.hasPrefix("base_model:") }.map { $0.lowercased() }
+        if bases.contains(where: { $0.contains("z-image-turbo") }) { return "Z-Image Turbo" }
+        if bases.contains(where: { $0.contains("flux.2-klein") && $0.contains("4b") }) { return "FLUX.2 klein" }
+        if bases.contains(where: { $0.contains("flux.1-schnell") || $0.contains("flux.1-dev") }) { return "FLUX.1" }
+        return nil
+    }
+
+    /// Where a shared part is downloaded from on this hub.
+    public func url(for part: ImageCompanion) -> URL? {
+        func encoded(_ text: String) -> String {
+            text.split(separator: "/").map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }.joined(separator: "/")
+        }
+        return URL(string: "\(base)/\(encoded(part.repository))/resolve/\(part.revision)/\(encoded(part.path))?download=true")
+    }
+
+    /// The headers a download from this hub needs, such as an access token.
+    public var downloadHeaders: [String: String] { headers }
 
     /// Tags for things that are filed under image generation but are not models to generate with.
     private static let addOnTags: Set<String> = ["lora", "controlnet", "textual_inversion", "ip-adapter", "t2i-adapter"]
@@ -359,17 +494,18 @@ extension HuggingFaceRepository {
         let folders = lowered.split(separator: "/").dropLast()
         if folders.contains(where: { partFolders.contains(String($0)) }) { return false }
         let name = (lowered as NSString).lastPathComponent
-        // These work only with a mask or as an add-on, whatever else the file holds.
-        return !["inpaint", "lora", "refiner", "controlnet"].contains { name.contains($0) }
+        // These work only with a mask, a picture to start from, or as an add-on, whatever else the file holds.
+        return !["inpaint", "lora", "refiner", "controlnet", "kontext"].contains { name.contains($0) }
     }
 
-    /// Searches the hub for image models that come as one file.
+    /// Searches the hub for image models the app may be able to run.
     ///
-    /// An empty query lists the most downloaded models of the families the app runs.
+    /// An empty query lists the most downloaded models of the families the app runs, and the
+    /// repacked models that most of the newer families are downloaded as.
     public func searchImageModels(_ query: String) async throws -> [RepoModel] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         // The hub's general list is mostly models that come in several files, so the starting list asks by family.
-        let filters: [String?] = trimmed.isEmpty ? ["diffusers:StableDiffusionXLPipeline", "diffusers:StableDiffusionPipeline"] : [nil]
+        let filters: [String?] = trimmed.isEmpty ? ["diffusers:StableDiffusionXLPipeline", "diffusers:StableDiffusionPipeline", "gguf"] : [nil]
         var listings: [ImageListing] = []
         for filter in filters {
             listings += try await imageListings(search: trimmed, filter: filter)
@@ -385,8 +521,10 @@ extension HuggingFaceRepository {
                 if tags.contains(where: { Self.addOnTags.contains($0.lowercased()) }) { return nil }
                 // A repository tagged for another family's pipeline holds a model in parts.
                 let pipelines = tags.filter { $0.hasPrefix("diffusers:") }
-                let family = pipelines.compactMap { Self.familyTags[$0] }.first
+                let family = pipelines.compactMap { Self.familyTags[$0] }.first ?? Self.family(fromBaseModels: tags)
                 if !pipelines.isEmpty, family == nil { return nil }
+                // The starting list is for browsing, so it keeps to families the app is known to run. A search shows whatever matches.
+                if trimmed.isEmpty, family == nil { return nil }
                 guard let files = listing.siblings, files.contains(where: { Self.mayBeWholeImageModel($0.rfilename) }) else { return nil }
 
                 let parts = listing.id.split(separator: "/", maxSplits: 1).map(String.init)
@@ -486,7 +624,7 @@ extension HuggingFaceRepository {
         if variants.isEmpty {
             note = modelFiles.isEmpty
                 ? "This repository has no model files in a format the image engine loads (safetensors or GGUF)."
-                : "Nothing here can make pictures by itself. The files are parts of a model, add-ons, or a kind of model SpeedRacer does not run yet."
+                : "Nothing here is a model SpeedRacer can run. The files are add-ons, parts that go with another file, or a family it does not run yet."
         }
         return ImageModelDetail(model: model, variants: variants, unusableFiles: modelFiles.count - variants.count, note: note)
     }

@@ -344,6 +344,7 @@ private func gguf(_ names: [String], type: UInt32 = 8, declared: UInt64? = nil, 
         #expect(try status(#"{"id":"j","status":"queued","progress":{"stage":"waiting"}}"#).progress == ImageProgress(stage: .loading))
         #expect(try status(#"{"id":"j","status":"generating","progress":{"stage":"sampling"}}"#).progress == ImageProgress(stage: .loading))
         #expect(try status(#"{"id":"j","status":"generating","progress":{"stage":"conditioning"}}"#).progress == ImageProgress(stage: .readingPrompt))
+        #expect(try status(#"{"id":"j","status":"generating","progress":{"stage":"preparing"}}"#).progress == ImageProgress(stage: .readingPrompt))
         #expect(try status(#"{"id":"j","status":"generating","progress":{"stage":"vae_decode"}}"#).progress == ImageProgress(stage: .finishing))
         #expect(try status(#"{"id":"j","status":"queued"}"#).progress == nil)
         #expect(ImageProgress(stage: .loading).fraction == nil)
@@ -539,7 +540,7 @@ private func gguf(_ names: [String], type: UInt32 = 8, declared: UInt64? = nil, 
         let model = URL(fileURLWithPath: "/models/My Model.safetensors")
         let key = URL(fileURLWithPath: "/data/image-engine.key")
         let work = URL(fileURLWithPath: "/data/image-engine-work", isDirectory: true)
-        let arguments = EngineServer.imageArguments(model: model, port: 51234, keyFile: key, workFolder: work)
+        let arguments = EngineServer.imageArguments(files: ImageModelFiles(model: model, family: .sdxl), port: 51234, keyFile: key, workFolder: work)
         func value(_ flag: String) -> String? { arguments.firstIndex(of: flag).map { arguments[$0 + 1] } }
         #expect(value("--model") == "/models/My Model.safetensors")
         #expect(value("--listen-ip") == "127.0.0.1")
@@ -549,6 +550,21 @@ private func gguf(_ names: [String], type: UInt32 = 8, declared: UInt64? = nil, 
         #expect(!arguments.contains("--api-key"))
         #expect(value("--model-dir") == "/data/image-engine-work/models")
         #expect(value("--output-dir") == "/data/image-engine-work/output")
+        #expect(!arguments.contains("--diffusion-model"))
+    }
+
+    @Test @MainActor func aModelInPartsIsStartedWithEachPartNamed() {
+        let model = URL(fileURLWithPath: "/models/z_image_turbo-Q4_K.gguf")
+        let arguments = EngineServer.imageArguments(files: ImageModelFiles(model: model, family: .zImage), port: 51234,
+                                                    keyFile: URL(fileURLWithPath: "/data/k"), workFolder: URL(fileURLWithPath: "/data/w"))
+        func value(_ flag: String) -> String? { arguments.firstIndex(of: flag).map { arguments[$0 + 1] } }
+        #expect(value("--diffusion-model") == "/models/z_image_turbo-Q4_K.gguf")
+        #expect(!arguments.contains("--model"))
+        #expect(value("--llm") == ImageCompanion.qwen3.localURL.path)
+        #expect(value("--vae") == ImageCompanion.fluxDecoder.localURL.path)
+
+        let flux = ImageModelFiles(model: model, family: .flux1).arguments
+        #expect(flux.contains("--clip_l") && flux.contains("--t5xxl") && flux.contains("--vae") && !flux.contains("--llm"))
     }
 
     @Test @MainActor func cleansTheImageEnginesLogLines() {
@@ -574,6 +590,268 @@ private func gguf(_ names: [String], type: UInt32 = 8, declared: UInt64? = nil, 
 }
 
 /// These write to the app's data folder, so they run only against a scratch one.
+/// The layers that mark each newer family's picture network, with the widths that tell them apart.
+private enum Bare {
+    static let zImage = ["cap_embedder.0.weight", "cap_embedder.1.weight", "context_refiner.0.attention.qkv.weight",
+                         "noise_refiner.0.attention.qkv.weight", "layers.0.attention.qkv.weight", "x_embedder.weight", "final_layer.linear.weight"]
+    static let flux = ["double_blocks.0.img_attn.qkv.weight", "single_blocks.0.linear1.weight", "img_in.weight", "txt_in.weight",
+                       "vector_in.in_layer.weight", "time_in.in_layer.weight", "final_layer.linear.weight"]
+    static let klein = ["double_blocks.0.img_attn.qkv.weight", "single_blocks.0.linear1.weight", "img_in.weight", "txt_in.weight",
+                        "time_in.in_layer.weight", "double_stream_modulation_img.lin.weight", "final_layer.linear.weight"]
+}
+
+@Suite struct ImagePartsTests {
+    @Test func recognizesANetworkPublishedWithoutItsOtherParts() throws {
+        // GGUF lists a layer's width going in first; safetensors lists it last.
+        let turbo = try #require(CheckpointContents.parse(gguf(Bare.zImage, type: 12, shapes: ["cap_embedder.1.weight": [2560, 3840]])))
+        #expect(turbo.family == .zImage)
+        #expect(turbo.hasPictureModel && !turbo.hasPromptReader && !turbo.hasPixelDecoder)
+        #expect(!turbo.isComplete)
+        #expect(turbo.isRunnable)
+        #expect(turbo.problem == nil)
+        #expect(CheckpointContents.parse(safetensors(Bare.zImage, shapes: ["cap_embedder.1.weight": [3840, 2560]]))?.family == .zImage)
+
+        let schnell = try #require(CheckpointContents.parse(gguf(Bare.flux, shapes: ["txt_in.weight": [4096, 3072], "img_in.weight": [64, 3072]])))
+        #expect(schnell.family == .flux1)
+        #expect(schnell.isFewStep == true)
+        let dev = try #require(CheckpointContents.parse(gguf(Bare.flux + ["guidance_in.in_layer.weight"],
+                                                             shapes: ["txt_in.weight": [4096, 3072], "img_in.weight": [64, 3072]])))
+        #expect(dev.family == .flux1)
+        #expect(dev.isFewStep == false)
+
+        let klein = try #require(CheckpointContents.parse(gguf(Bare.klein, shapes: ["txt_in.weight": [7680, 3072], "img_in.weight": [128, 3072]])))
+        #expect(klein.family == .flux2Klein4B)
+        #expect(klein.isRunnable)
+    }
+
+    @Test func someRepositoriesKeepTheOlderPrefixOnTheSameLayers() throws {
+        let names = Bare.flux.map { "model.diffusion_model." + $0 }
+        let shapes = ["model.diffusion_model.txt_in.weight": [3072, 4096], "model.diffusion_model.img_in.weight": [3072, 64]]
+        let contents = try #require(CheckpointContents.parse(safetensors(names, shapes: shapes)))
+        #expect(contents.family == .flux1)
+        #expect(contents.isRunnable)
+    }
+
+    @Test func aLookalikeOfAnotherWidthIsNotTakenForOneTheAppRuns() throws {
+        // Lumina 2 has Z-Image's layers and reads prompts with a different model.
+        let lumina = try #require(CheckpointContents.parse(gguf(Bare.zImage, shapes: ["cap_embedder.1.weight": [2304, 2304]])))
+        #expect(lumina.family == nil)
+        #expect(!lumina.isRunnable)
+        // FLUX.1's fill-in model takes a wider picture in, and the larger FLUX.2 models read prompts with larger models.
+        #expect(CheckpointContents.parse(gguf(Bare.flux, shapes: ["txt_in.weight": [4096, 3072], "img_in.weight": [384, 3072]]))?.family == nil)
+        #expect(CheckpointContents.parse(gguf(Bare.klein, shapes: ["txt_in.weight": [12288, 4096], "img_in.weight": [128, 4096]]))?.family == nil)
+        // Without the widths there is nothing to go on.
+        #expect(CheckpointContents.classify(tensorNames: Bare.zImage).family == nil)
+        #expect(CheckpointContents.classify(tensorNames: Bare.flux).family == nil)
+    }
+
+    @Test func aNewerFamilyPackedIntoOneFileIsLeftAlone() throws {
+        let names = Bare.flux.map { "model.diffusion_model." + $0 } + ["text_encoders.clip_l.transformer.text_model.final_layer_norm.weight", "vae.decoder.conv_in.weight"]
+        let shapes = ["model.diffusion_model.txt_in.weight": [3072, 4096], "model.diffusion_model.img_in.weight": [3072, 64]]
+        let contents = try #require(CheckpointContents.parse(safetensors(names, shapes: shapes)))
+        #expect(contents.family == nil)
+        #expect(!contents.isRunnable)
+    }
+
+    @Test func theNameSettlesWhatTheLayersCannot() throws {
+        var zImage = CheckpointContents()
+        zImage.hasPictureModel = true
+        zImage.family = .zImage
+        #expect(ImageModelSpec(contents: zImage, name: "z_image_turbo-Q4_K.gguf", bytes: 4)?.isFewStep == true)
+        // The full Z-Image model has the same layers. It drew blank pictures when tried, so it is not offered.
+        #expect(ImageModelSpec(contents: zImage, name: "z-image-Q4_K_M.gguf", bytes: 4) == nil)
+        #expect(ImageModelSpec(contents: zImage, name: "z_image_turbo-Q4_K.gguf", bytes: 4)?.precision == "Q4_K")
+        // Packings made for other programs' hardware are not offered.
+        #expect(ImageModelSpec(contents: zImage, name: "z_image_turbo_nvfp4.safetensors", bytes: 4) == nil)
+        #expect(ImageModelSpec(contents: zImage, name: "z_image_turbo_int8_convrot.safetensors", bytes: 4) == nil)
+
+        var klein = zImage
+        klein.family = .flux2Klein4B
+        #expect(ImageModelSpec(contents: klein, name: "flux-2-klein-4b-Q4_0.gguf", bytes: 4)?.isFewStep == true)
+        #expect(ImageModelSpec(contents: klein, name: "flux-2-klein-base-4b-Q4_0.gguf", bytes: 4)?.isFewStep == false)
+
+        var flux = zImage
+        flux.family = .flux1
+        flux.isFewStep = false
+        // The layers say this is the full model, whatever the file is called.
+        #expect(ImageModelSpec(contents: flux, name: "schnell-renamed.gguf", bytes: 4)?.isFewStep == false)
+        // The editing model has the full model's layers and cannot draw from a prompt alone.
+        #expect(ImageModelSpec(contents: flux, name: "flux1-kontext-dev-Q4_0.gguf", bytes: 4) == nil)
+        #expect(!HuggingFaceRepository.mayBeWholeImageModel("flux1-kontext-dev-Q4_0.gguf"))
+        #expect(HuggingFaceRepository.mayBeWholeImageModel("split_files/diffusion_models/z_image_turbo_bf16.safetensors"))
+    }
+
+    @Test func eachFamilyGetsTheSettingsItWasMadeFor() {
+        func recipe(_ family: ImageFamily, fewStep: Bool) -> ImageRecipe {
+            ImageRecipe.suggested(for: ImageModelSpec(bytes: 4, family: family, isFewStep: fewStep), name: "model.gguf")
+        }
+        #expect(recipe(.zImage, fewStep: true) == ImageRecipe(steps: 9, guidance: 1, sampler: "euler", guidanceKind: .fixed))
+        #expect(recipe(.flux1, fewStep: true) == ImageRecipe(steps: 4, guidance: 1, sampler: "euler", guidanceKind: .fixed))
+        #expect(recipe(.flux1, fewStep: false) == ImageRecipe(steps: 20, guidance: 3.5, sampler: "euler", guidanceKind: .builtIn))
+        #expect(recipe(.flux2Klein4B, fewStep: true) == ImageRecipe(steps: 4, guidance: 1, sampler: "euler", guidanceKind: .fixed))
+        #expect(recipe(.flux2Klein4B, fewStep: false) == ImageRecipe(steps: 20, guidance: 4, sampler: "euler"))
+        #expect(recipe(.sdxl, fewStep: false).guidanceKind == .prompt)
+        for family in [ImageFamily.zImage, .flux1, .flux2Klein4B] {
+            #expect(family.nativeEdge == 1024)
+            #expect(!family.isSingleFile)
+            #expect(family.companions.contains { $0.role == .vae })
+        }
+        #expect(ImageFamily.sdxl.isSingleFile && ImageFamily.sdxl.companionBytes == 0)
+    }
+
+    @Test func settingsThatAModelHasNoUseForAreLeftOut() throws {
+        var settings = ImageSettings()
+        settings.guidance = 9
+        settings.negativePrompt = " fog "
+        settings.seed = 5
+        let size = (width: 1024, height: 1024)
+
+        let ordinary = ImageRequest(prompt: " a lighthouse ", settings: settings, recipe: ImageRecipe(steps: 20, guidance: 7), size: size)
+        #expect(ordinary.prompt == "a lighthouse")
+        #expect(ordinary.guidance == 9 && ordinary.builtInGuidance == nil && ordinary.negativePrompt == "fog")
+        #expect(ordinary.shownGuidance == 9)
+
+        // A model made to run without guidance ignores a figure set for another model, and has nothing to avoid with.
+        let fixed = ImageRequest(prompt: "a lighthouse", settings: settings, recipe: ImageRecipe(steps: 4, guidance: 1, guidanceKind: .fixed), size: size)
+        #expect(fixed.guidance == 1 && fixed.builtInGuidance == nil && fixed.negativePrompt.isEmpty && fixed.steps == 4)
+
+        // One that takes guidance as a number of its own is sent it that way, and each step is drawn once.
+        let builtIn = ImageRequest(prompt: "a lighthouse", settings: settings, recipe: ImageRecipe(steps: 20, guidance: 3.5, guidanceKind: .builtIn), size: size)
+        #expect(builtIn.guidance == 1 && builtIn.builtInGuidance == 9 && builtIn.negativePrompt.isEmpty)
+        #expect(builtIn.shownGuidance == 9)
+        let body = try #require(JSONSerialization.jsonObject(with: ImageClient.submissionBody(builtIn, previews: false)) as? [String: Any])
+        let guidance = try #require((body["sample_params"] as? [String: Any])?["guidance"] as? [String: Any])
+        #expect(guidance["txt_cfg"] as? Double == 1)
+        #expect(guidance["distilled_guidance"] as? Double == 9)
+        let plain = try #require(JSONSerialization.jsonObject(with: ImageClient.submissionBody(ordinary, previews: false)) as? [String: Any])
+        #expect(((plain["sample_params"] as? [String: Any])?["guidance"] as? [String: Any])?["distilled_guidance"] == nil)
+
+        // Pictures saved before this setting existed still load.
+        let old = #"{"prompt":"p","negativePrompt":"","width":512,"height":512,"steps":20,"guidance":7,"seed":1}"#
+        let loaded = try JSONDecoder().decode(ImageRequest.self, from: Data(old.utf8))
+        #expect(loaded.builtInGuidance == nil && loaded.guidance == 7)
+    }
+
+    @Test func memoryCountsThePartsAModelLoadsWithIt() {
+        let estimator = ImageEstimator(hardware: m3Pro)
+        // Peak footprints on an M3 Pro at 1024 x 1024: 6.6 GB for Z-Image Turbo (a 3.86 GB file) and
+        // 5.3 GB for FLUX.2 klein 4B (2.46 GB), each with its 2.8 GB of shared parts.
+        let zImage = estimator.estimate(ImageModelSpec(bytes: 3_864_250_304, family: .zImage, isFewStep: true))
+        #expect((6.6e9...7.5e9).contains(Double(zImage.memoryBytes)))
+        let klein = estimator.estimate(ImageModelSpec(bytes: 2_460_378_560, family: .flux2Klein4B, isFewStep: true))
+        #expect((5.3e9...6.2e9).contains(Double(klein.memoryBytes)))
+        // FLUX.1 schnell, a 6.88 GB file with 4.0 GB of parts, peaked at 13.0 GB.
+        let schnell = estimator.estimate(ImageModelSpec(bytes: 6_884_606_880, family: .flux1, isFewStep: true))
+        #expect((13.0e9...13.8e9).contains(Double(schnell.memoryBytes)))
+        // The parts alone can decide whether a model fits a small Mac.
+        let small = ImageEstimator(hardware: HardwareProfile(
+            chipName: "Apple M2", isAppleSilicon: true, totalMemoryBytes: 8 << 30,
+            performanceCores: 4, efficiencyCores: 4, gpuCores: 8, gpuWorkingSetBytes: 5 << 30))
+        #expect(!small.estimate(ImageModelSpec(bytes: 6_880_000_000, family: .flux1, isFewStep: true)).fits)
+    }
+
+    @Test func partsComeFromAFixedRevisionOfAFileAnyoneMayDownload() throws {
+        let hub = HuggingFaceRepository(config: RepositoryConfig(name: "Hub", kind: .huggingFace, location: "https://hub.example"))
+        let url = try #require(hub.url(for: .fluxDecoder))
+        #expect(url.absoluteString == "https://hub.example/Comfy-Org/z_image_turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors?download=true")
+        var ids = Set<String>()
+        for family in ImageFamily.allCases {
+            for part in family.companions {
+                #expect(part.revision.count == 40)
+                #expect(part.bytes > 100_000_000)
+                ids.insert(part.id)
+            }
+        }
+        // Z-Image and FLUX.2 klein read prompts with the same file; Z-Image and FLUX.1 share a decoder.
+        #expect(ids.count == 5)
+        #expect(Set(ImageFamily.zImage.companions).intersection(ImageFamily.flux2Klein4B.companions) == [.qwen3])
+        #expect(Set(ImageFamily.zImage.companions).intersection(ImageFamily.flux1.companions) == [.fluxDecoder])
+    }
+
+    @Test func namesTheFamilyOfARepackedModel() {
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["gguf", "base_model:Tongyi-MAI/Z-Image-Turbo", "base_model:quantized:Tongyi-MAI/Z-Image-Turbo"]) == "Z-Image Turbo")
+        // The full Z-Image model is not one the app runs, so its repacked copies are not listed for browsing.
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["gguf", "base_model:Tongyi-MAI/Z-Image"]) == nil)
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.1-schnell"]) == "FLUX.1")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.2-klein-4B"]) == "FLUX.2 klein")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.2-klein-9B"]) == nil)
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["gguf", "license:apache-2.0"]) == nil)
+    }
+}
+
+/// The library of image models, with files standing in for the real ones. Needs a scratch data folder.
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil), .serialized)
+struct ImageLibraryPartsTests {
+    /// A file of a given size that takes no room on disk.
+    private func placeholder(at url: URL, bytes: Int64) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(bytes))
+        try handle.close()
+    }
+
+    private func install(_ name: String, family: ImageFamily) throws -> URL {
+        let relative = "Library Test/\(name)"
+        let url = AppPaths.imageModels.appendingPathComponent(relative)
+        try placeholder(at: url, bytes: 600_000_000)
+        ImageLibrary.record(ImageDownloadRecord(name: name, source: "Test", spec: ImageModelSpec(bytes: 600_000_000, family: family, isFewStep: true)),
+                            forRelativePath: relative)
+        return url
+    }
+
+    @Test func sharedPartsAreFoundKeptAndRemovedWithTheLastModelThatNeedsThem() throws {
+        let manager = FileManager.default
+        defer {
+            try? manager.removeItem(at: AppPaths.imageModels.appendingPathComponent("Library Test"))
+            try? manager.removeItem(at: AppPaths.imageParts)
+        }
+        let turbo = try install("z_image_turbo-Q4_K.gguf", family: .zImage)
+        let klein = try install("flux-2-klein-4b-Q4_0.gguf", family: .flux2Klein4B)
+
+        // With no parts here, both models are listed and neither can run.
+        var models = ImageLibrary.scan(localFolders: []).filter { $0.source == "Test" }
+        #expect(models.count == 2)
+        #expect(models.allSatisfy { !$0.isReady && $0.missingParts.count == 2 })
+        #expect(ImageLibrary.partsInUse(by: models).isEmpty)
+
+        // A part that stopped short of its full size does not count as here.
+        try placeholder(at: ImageCompanion.qwen3.localURL, bytes: ImageCompanion.qwen3.bytes - 1)
+        #expect(!ImageCompanion.qwen3.isOnDisk)
+        for part in [ImageCompanion.qwen3, .fluxDecoder, .flux2Decoder] { try placeholder(at: part.localURL, bytes: part.bytes) }
+
+        models = ImageLibrary.scan(localFolders: []).filter { $0.source == "Test" }
+        #expect(models.count == 2)
+        #expect(models.allSatisfy { $0.isReady })
+        // The parts are not themselves offered as models.
+        #expect(!ImageLibrary.scan(localFolders: []).contains { $0.url.path.hasPrefix(AppPaths.imageParts.path + "/") })
+        #expect(Set(ImageLibrary.partsInUse(by: models)) == [.qwen3, .fluxDecoder, .flux2Decoder])
+
+        // Deleting one model takes only the part nothing else uses.
+        let first = try #require(models.first { $0.url.lastPathComponent == turbo.lastPathComponent })
+        #expect(ImageLibrary.partsFreed(byDeleting: first, among: models) == [.fluxDecoder])
+        try ImageLibrary.delete(first, among: models)
+        #expect(!manager.fileExists(atPath: turbo.path))
+        #expect(!ImageCompanion.fluxDecoder.isOnDisk)
+        #expect(ImageCompanion.qwen3.isOnDisk && ImageCompanion.flux2Decoder.isOnDisk)
+
+        // Deleting the last one takes the rest, and the folders they were in.
+        models = ImageLibrary.scan(localFolders: []).filter { $0.source == "Test" }
+        let last = try #require(models.first)
+        #expect(last.url.lastPathComponent == klein.lastPathComponent)
+        try ImageLibrary.delete(last, among: models)
+        #expect(!ImageCompanion.qwen3.isOnDisk && !ImageCompanion.flux2Decoder.isOnDisk)
+        #expect(!manager.fileExists(atPath: AppPaths.imageParts.path))
+    }
+
+    @Test func aModelInTheUsersOwnFolderNeverTakesPartsWithIt() throws {
+        var model = InstalledImageModel(url: URL(fileURLWithPath: "/elsewhere/z_image_turbo.gguf"), name: "z", source: "Folder",
+                                        spec: ImageModelSpec(bytes: 4, family: .zImage), isManaged: false)
+        model.missingParts = []
+        #expect(ImageLibrary.partsFreed(byDeleting: model, among: [model]).isEmpty)
+    }
+}
+
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil))
 struct ImageStoreTests {
     @Test func picturesAreKeptWithWhatMadeThem() throws {

@@ -177,6 +177,21 @@ struct SnapshotTests {
         state.settings.images.steps = nil
         state.settings.images.seed = nil
         try await render(ImageModelsView(), width: 1180, height: 700, name: "25-image-models-installed")
+        try await render(ImageModelsView(), width: 1180, height: 700, name: "25-image-models-installed-dark", appearance: .darkAqua)
+        // A few-step model of a newer family has no use for guidance or a list of things to avoid.
+        if let turbo = center.installed.first(where: { !$0.spec.family.isSingleFile && $0.spec.isFewStep && $0.isReady }) {
+            let before = state.settings.images.selectedModelPath
+            center.select(turbo)
+            try await render(ImageOptions(), width: 380, height: 470, name: "24-images-options-few-step")
+            try await render(ImagesView(), width: 1120, height: 760, name: "21-images-model-in-parts")
+            state.settings.images.selectedModelPath = before
+        }
+        if let lacking = center.installed.first(where: { !$0.isReady }) {
+            let before = state.settings.images.selectedModelPath
+            center.select(lacking)
+            try await render(ImagesView(), width: 1120, height: 760, name: "21-images-model-lacks-parts")
+            state.settings.images.selectedModelPath = before
+        }
         try await render(ImageEngineSettings(), width: 560, height: 560, name: "26-settings-images")
 
         if let hub = state.settings.repositories.first(where: { $0.kind == .huggingFace }) {
@@ -194,8 +209,11 @@ struct SnapshotTests {
             try await render(ImageModelDetailView(model: several, config: hub), width: 760, height: 900, name: "28-image-detail-dark", wait: 10, appearance: .darkAqua)
             let large = model("stabilityai/stable-diffusion-xl-base-1.0", family: "SDXL")
             try await render(ImageModelDetailView(model: large, config: hub), width: 760, height: 700, name: "29-image-detail-sdxl", wait: 10)
-            let parts = model("city96/FLUX.1-schnell-gguf", family: nil)
-            try await render(ImageModelDetailView(model: parts, config: hub), width: 760, height: 400, name: "30-image-detail-in-parts", wait: 8)
+            // A model that comes in parts, and one of a family the app does not run.
+            let parts = model("leejet/Z-Image-Turbo-GGUF", family: "Z-Image Turbo")
+            try await render(ImageModelDetailView(model: parts, config: hub), width: 760, height: 900, name: "30-image-detail-in-parts", wait: 10)
+            let other = model("QuantStack/Qwen-Image-GGUF", family: nil)
+            try await render(ImageModelDetailView(model: other, config: hub), width: 760, height: 400, name: "31-image-detail-not-run", wait: 8)
         }
     }
 

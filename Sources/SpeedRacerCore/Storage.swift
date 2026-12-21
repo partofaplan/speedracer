@@ -16,6 +16,8 @@ public enum AppPaths {
     public static var conversations: URL { root.appendingPathComponent("Conversations", isDirectory: true) }
     /// Image models, kept apart from chat models so neither list has to tell them apart.
     public static var imageModels: URL { root.appendingPathComponent("Image Models", isDirectory: true) }
+    /// Files that several image models share, such as the model that reads their prompts.
+    public static var imageParts: URL { imageModels.appendingPathComponent("Parts", isDirectory: true) }
     public static var imageEngines: URL { root.appendingPathComponent("Image Engine", isDirectory: true) }
     /// The pictures the app made, each with a file describing how.
     public static var images: URL { root.appendingPathComponent("Images", isDirectory: true) }

@@ -107,8 +107,18 @@ final class ImageCenter {
     var estimator: ImageEstimator { ImageEstimator(hardware: AppState.shared.hardware) }
 
     func select(_ model: InstalledImageModel) {
-        AppState.shared.settings.images.selectedModelPath = model.id
+        let app = AppState.shared
+        // Steps and guidance set by hand for one kind of model would be wrong for another: thirty steps
+        // suit a model made for thirty, and make a four-step model many times slower for nothing.
+        if let current = app.selectedImageModel, current.id != model.id, current.recipe != model.recipe {
+            app.settings.images.steps = nil
+            app.settings.images.guidance = nil
+        }
+        app.settings.images.selectedModelPath = model.id
     }
+
+    /// The parts on this Mac that image models share. Set by `AppState.refreshLibrary`.
+    var sharedParts: [ImageCompanion] = []
 
     func delete(_ model: InstalledImageModel) async {
         if engine.loadedModelPath == model.id {
@@ -116,7 +126,7 @@ final class ImageCenter {
             await engine.stop()
         }
         do {
-            try ImageLibrary.delete(model)
+            try ImageLibrary.delete(model, among: installed)
         } catch {
             AppState.shared.presentError("Could not delete \(model.name)", error.localizedDescription)
         }
@@ -128,20 +138,13 @@ final class ImageCenter {
     var isWorking: Bool { job != nil }
 
     var canGenerate: Bool {
-        job == nil && engineBinary != nil && AppState.shared.selectedImageModel != nil
+        job == nil && engineBinary != nil && AppState.shared.selectedImageModel?.isReady == true
     }
 
     /// The picture that the current settings would ask a model for.
     func request(prompt: String, for model: InstalledImageModel) -> ImageRequest {
         let settings = AppState.shared.settings.images
-        let recipe = model.recipe
-        let size = settings.shape.size(for: model.spec)
-        return ImageRequest(
-            prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines),
-            negativePrompt: settings.negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines),
-            width: size.width, height: size.height,
-            steps: settings.steps ?? recipe.steps, guidance: settings.guidance ?? recipe.guidance,
-            seed: settings.seed ?? ImageRequest.randomSeed(), sampler: recipe.sampler, scheduler: recipe.scheduler)
+        return ImageRequest(prompt: prompt, settings: settings, recipe: model.recipe, size: settings.shape.size(for: model.spec))
     }
 
     /// How long a picture should take, when one has been made on this Mac with this model or one of its family.
@@ -211,8 +214,14 @@ final class ImageCenter {
     private func load(_ model: InstalledImageModel, binary: EngineBinary, megapixels: Double) async throws -> Bool {
         loadedMegapixels = megapixels
         if case .ready(let path) = engine.state, path == model.id { return true }
+        // Looked at again here, in case a part was removed since the list was last read.
+        let missing = model.spec.family.companions.filter { !$0.isOnDisk }
+        guard missing.isEmpty else {
+            throw EngineError("\(model.name) needs \(missing.count == 1 ? "a shared part that is" : "\(missing.count) shared parts that are") not on this Mac "
+                + "(\(ByteFormat.gigabytes(missing.reduce(0) { $0 + $1.bytes }))). Get \(missing.count == 1 ? "it" : "them") in the Image Models window.")
+        }
         try await makeRoom(for: model, megapixels: megapixels)
-        try await engine.startImageServer(binary: binary, model: model.url)
+        try await engine.startImageServer(binary: binary, files: model.files)
         return false
     }
 
@@ -305,7 +314,7 @@ final class ImageCenter {
         draft = picture.request.prompt
         app.settings.images.negativePrompt = picture.request.negativePrompt
         app.settings.images.steps = picture.request.steps
-        app.settings.images.guidance = picture.request.guidance
+        app.settings.images.guidance = picture.request.shownGuidance
         app.settings.images.seed = picture.request.seed
         if let model = installed.first(where: { $0.id == picture.modelPath }) {
             app.settings.images.selectedModelPath = model.id

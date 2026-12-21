@@ -58,15 +58,24 @@ public struct ImageEstimator: Sendable {
     /// 0.34 GB for Stable Diffusion 1.5 (the same at 512 and 1024 pixels square), 0.31 GB for version 2
     /// at 768, and 1.46 GB for SDXL at 1024. The engine works on a picture in pieces, so the picture's
     /// size matters far less than the family. The figures here sit a little above what was measured.
+    ///
+    /// For the families that come in parts, the size counted is the file's and its parts' together. At
+    /// 1024 pixels square the peak was 2.1 GB over that for FLUX.1, and no more than the files themselves
+    /// for Z-Image and FLUX.2 klein 4B, which are given the smallest allowance all the same.
     static func workingBytes(megapixels: Double, family: ImageFamily) -> Int64 {
-        let base: Double = family == .sdxl ? 1_300_000_000 : 300_000_000
+        let base: Double
+        switch family {
+        case .sdxl: base = 1_300_000_000
+        case .flux1: base = 2_100_000_000
+        case .sd1, .sd2, .zImage, .flux2Klein4B: base = 300_000_000
+        }
         return Int64(base + 250_000_000 * max(megapixels, 0.1))
     }
 
     /// `megapixels` nil rates the model at its own picture size.
     public func estimate(_ spec: ImageModelSpec, megapixels: Double? = nil) -> ImageEstimate {
         let native = Double(spec.nativeEdge * spec.nativeEdge) / 1_000_000
-        var estimate = ImageEstimate(fit: .comfortable, weightBytes: spec.bytes,
+        var estimate = ImageEstimate(fit: .comfortable, weightBytes: spec.loadedBytes,
                                      workingBytes: Self.workingBytes(megapixels: megapixels ?? native, family: spec.family),
                                      budgetBytes: hardware.modelBudgetBytes)
         switch estimate.memoryRatio {
