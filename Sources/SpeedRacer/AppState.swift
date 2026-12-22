@@ -30,6 +30,8 @@ enum EngineInstallState: Equatable {
         default: return false
         }
     }
+
+    static let isInUse = EngineError("There is a newer build, but the engine is in use. Try again when it has finished.")
 }
 
 /// Everything the windows share: this Mac's profile, models, the engine, downloads and conversations.
@@ -42,6 +44,7 @@ final class AppState {
     let engine = EngineServer()
     let automations = AutomationCenter()
     let images = ImageCenter()
+    let workflows = WorkflowCenter()
 
     var settings: AppSettings { didSet { if settings != oldValue { JSONFile.save(settings, to: AppPaths.settings, ownerOnly: true) } } }
     var calibration: Calibration { didSet { JSONFile.save(calibration, to: AppPaths.calibration) } }
@@ -53,17 +56,35 @@ final class AppState {
     var downloads: [String: DownloadState] = [:]
     /// The conversation an answer is being generated for, if any.
     var generatingConversationID: UUID?
-    /// Why the chat model was not loaded, when something other than the engine stood in the way.
-    private(set) var loadRefusal: String?
+    /// The automation or workflow that is using the chat engine at the moment, beside the chat itself.
+    var chatEngineLoans: Set<EngineUser> = []
+    /// Who is waiting for an engine or for room in memory, and what for. Whoever waits holds nothing.
+    var waiting: [EngineUser: NoRoom] = [:]
+    /// The room being made for models that are about to be loaded, so that nobody else takes it in the meantime.
+    @ObservationIgnored var claims: [Seat: Claim] = [:]
+    /// Since when the model in the chat engine has been there for a chat. `nil` when a job loaded it and no chat has used it.
+    @ObservationIgnored var chatModelSince: Date?
+    /// The job whose request the chat engine had before the message that is being answered.
+    private var jobBeforeChat: EngineUser?
     var freeDiskBytes: Int64?
     /// What the Models and Image Models windows show. Kept here so a menu can open either on its Installed list.
     var browserSource: BrowserSource? = .installed
     var imageBrowserSource: BrowserSource? = .installed
+    /// The hub tag the Models window's search is narrowed to. `nil` lists every kind.
+    var browserTask: ModelTask?
+    /// What models in the Image Models window have to be able to do. `nil` lists every kind.
+    var imageBrowserPurpose: ImageModelPurpose?
+    /// Go up each time the Models or the Image Models window is sent to a new search, which clears what was typed there before.
+    var browserVisit = 0
+    var imageBrowserVisit = 0
     /// The image model whose add-ons and helpers the Image Models window shows. `nil` means the one pictures are made with.
     var addOnModelPath: String?
 
     @ObservationIgnored private var generationTask: Task<Void, Never>?
     @ObservationIgnored private var downloadJobs: [String: DownloadJob] = [:]
+    @ObservationIgnored private var tagTask: Task<Void, Never>?
+    /// Models whose hub has answered about their tag since the app was opened, so none is asked about twice.
+    @ObservationIgnored private var answeredTags: Set<TagLookup.Question> = []
 
     private init() {
         settings = JSONFile.load(AppSettings.self, from: AppPaths.settings) ?? AppSettings()
@@ -114,6 +135,52 @@ final class AppState {
         if selectedImageModel == nil { settings.images.selectedModelPath = images.installed.count == 1 ? images.installed[0].id : nil }
     }
 
+    /// Asks the hubs for the tags of models that were downloaded before the app kept them. Each is asked about once.
+    func learnMissingTags() {
+        guard tagTask == nil else { return }
+        let questions = TagLookup.questions(hubs: settings.repositories).filter { !answeredTags.contains($0) }
+        guard !questions.isEmpty else { return }
+        tagTask = Task {
+            defer { tagTask = nil }
+            var hasLearned = false
+            var unreachable: Set<UUID> = []
+            for question in questions where !unreachable.contains(question.hub.id) {
+                do {
+                    let answer = try await HuggingFaceRepository(config: question.hub).tag(ofModel: question.modelID)
+                    answeredTags.insert(question)
+                    switch answer {
+                    case .tag(let task):
+                        TagLookup.record(task, for: question)
+                        hasLearned = true
+                    case .untagged: TagLookup.record(nil, for: question)
+                    case .refused: break
+                    }
+                } catch {
+                    // A hub that cannot be reached is not asked about its other models. The next window to open tries again.
+                    unreachable.insert(question.hub.id)
+                }
+            }
+            if hasLearned { refreshLibrary() }
+        }
+    }
+
+    /// The first hub that can be searched for models.
+    var firstHub: RepositoryConfig? { settings.repositories.first { $0.kind == .huggingFace } }
+
+    /// Turns the Models window to a hub's most downloaded models. The caller opens it.
+    func showChatModelSearch() {
+        browserTask = nil
+        browserVisit += 1
+        if let hub = firstHub { browserSource = .repository(hub.id) }
+    }
+
+    /// Turns the Image Models window to a hub's models for one purpose: `hubID`'s, or else the first hub's. The caller opens it.
+    func showImageModelSearch(for purpose: ImageModelPurpose, onHub hubID: UUID? = nil) {
+        imageBrowserPurpose = purpose
+        imageBrowserVisit += 1
+        if let id = hubID ?? firstHub?.id { imageBrowserSource = .repository(id) }
+    }
+
     /// The image model pictures are made with.
     var selectedImageModel: InstalledImageModel? {
         images.installed.first { $0.id == settings.images.selectedModelPath }
@@ -136,16 +203,19 @@ final class AppState {
         engineBinary = EngineInstaller.locate(customPath: settings.customEnginePath)
     }
 
-    /// Downloads the current llama.cpp build and makes it the engine.
-    func installEngine() async {
-        guard !engineInstall.isBusy else { return }
+    /// Downloads the current llama.cpp build and makes it the engine. Not while one is at work, which it would cut off.
+    /// Tests say what the current build is.
+    func installEngine(latest: () async throws -> EngineInstaller.Release = { try await EngineInstaller.latestRelease() }) async {
+        guard !engineInstall.isBusy, !isInUse(.chat), !isInUse(.jobs) else { return }
         engineInstall = .checking
         do {
-            let release = try await EngineInstaller.latestRelease()
+            let release = try await latest()
             if let current = engineBinary, current.origin == .managed, current.version == release.version {
                 engineInstall = .upToDate
                 return
             }
+            // Looked at again, since something may have started while GitHub was asked.
+            guard !isInUse(.chat), !isInUse(.jobs) else { throw EngineInstallState.isInUse }
             engineInstall = .downloading(0)
             let reload = engine.loadedModelPath != nil && engineBinary?.origin == .managed
             if reload { await engine.stop() }
@@ -165,43 +235,48 @@ final class AppState {
 
     func select(_ model: InstalledModel) {
         settings.selectedModelPath = model.id
-        Task { await loadSelectedModel() }
+        // An answer in progress is left to finish. The next message loads the model.
+        guard !isInUse(.chat) else { return }
+        Task { try? await loadSelectedModel() }
     }
 
-    /// Makes sure the selected model is the one loaded. Returns false, with the engine state explaining why, on failure.
+    /// Makes sure the selected model is the one loaded in the chat engine, and says where to reach it.
+    ///
+    /// `user` is who wants it, since a model that only they are using is theirs to replace. Throws `NoRoom` when something
+    /// that is in use has to be waited for first.
     @discardableResult
-    func loadSelectedModel() async -> Bool {
-        loadRefusal = nil
-        guard let model = selectedModel, let binary = engineBinary else { return false }
-        // A model loaded under other settings is loaded again, which is how a change to them takes effect.
-        if case .ready(let path) = engine.state, path == model.id, engine.contextSize == contextSize(for: model),
-           engine.loadOptions == settings.loading { return true }
-        if case .loading(let path) = engine.state, path == model.id { return await waitUntilLoaded() }
-        // The image engine gives way too, unless it is in the middle of a picture.
-        let wanted = estimate(model.spec)
-        if let refusal = await images.giveWay(toBytes: wanted.memoryBytes, budget: wanted.budgetBytes) {
-            loadRefusal = refusal
-            return false
-        }
-        // The automation engine gives way: one model is never loaded twice, and chat comes first when memory is short.
-        if let held = automations.engine.loadedModelPath {
-            let heldBytes = installed.first { $0.id == held }
-                .map { estimator.estimate($0.spec, requestedContext: AutomationCenter.contextSize).memoryBytes } ?? 0
-            let need = estimate(model.spec)
-            if held == model.id || need.memoryBytes + heldBytes > need.budgetBytes { await automations.engine.stop() }
-        }
-        do {
+    func loadSelectedModel(for user: EngineUser = .chat) async throws -> EngineEndpoint {
+        while true {
+            try Task.checkCancellation()
+            guard let model = selectedModel, let binary = engineBinary else { throw EngineError("The model could not be loaded.") }
+            let others = users(of: .chat).filter { $0 != user }
+            if engine.loadedModelPath == model.id {
+                if case .loading = engine.state {
+                    try await waitWhileLoading(.chat)
+                    if case .failed(let message) = engine.state { throw EngineError(message) }
+                    // Loaded now, or whoever was loading it gave up and it is loaded again.
+                    continue
+                }
+                // A model loaded under other settings is loaded again, which is how a change to them takes effect.
+                // Not while a job is using it, though: that would cut the job off.
+                let isCurrent = engine.contextSize == contextSize(for: model) && engine.loadOptions == settings.loading
+                if isCurrent || !others.isEmpty, let endpoint = engine.endpoint {
+                    if user == .chat { chatModelSince = chatModelSince ?? Date() }
+                    return endpoint
+                }
+            } else if let holder = others.first {
+                throw NoRoom(user: holder)
+            }
+            // One model is not kept loaded twice, so an idle copy in the second engine goes.
+            if automations.engine.loadedModelPath == model.id, !isInUse(.jobs) {
+                await automations.engine.stop()
+                continue
+            }
+            guard try await hasRoom(for: estimate(model.spec).memoryBytes, in: .chat, as: user, unloading: [.image, .jobs]) else { continue }
+            chatModelSince = user == .chat ? Date() : nil
             try await engine.start(binary: binary, model: model.url, contextSize: contextSize(for: model), options: settings.loading)
-            return true
-        } catch {
-            return false
+            if let endpoint = engine.endpoint { return endpoint }
         }
-    }
-
-    private func waitUntilLoaded() async -> Bool {
-        while case .loading = engine.state { try? await Task.sleep(for: .milliseconds(150)) }
-        if case .ready = engine.state { return true }
-        return false
     }
 
     private func contextSize(for model: InstalledModel) -> Int {
@@ -209,6 +284,7 @@ final class AppState {
     }
 
     func unloadModel() {
+        guard !isInUse(.chat) else { return }
         Task { await engine.stop() }
     }
 
@@ -274,19 +350,27 @@ final class AppState {
         conversations.sort { $0.updatedAt > $1.updatedAt }
         persist(conversationID)
         generatingConversationID = conversationID
-        automations.chatDidUseEngine()
 
         generationTask = Task {
             defer {
                 generatingConversationID = nil
+                jobBeforeChat = nil
                 persist(conversationID)
             }
-            guard await loadSelectedModel(), let endpoint = engine.endpoint else {
-                var reason = loadRefusal ?? "The model could not be loaded."
-                if loadRefusal == nil, case .failed(let message) = engine.state { reason = message }
-                updateMessage(conversationID, replyID) { $0.error = Task.isCancelled ? "Stopped." : reason }
+            var model = model
+            let endpoint: EngineEndpoint
+            do {
+                endpoint = try await engineForChat()
+            } catch {
+                updateMessage(conversationID, replyID) { $0.error = Task.isCancelled ? "Stopped." : error.localizedDescription }
                 return
             }
+            // Another model may have been chosen while the message waited. The one that answers is the one named.
+            if let loaded = installed.first(where: { $0.id == engine.loadedModelPath }), loaded.id != model.id {
+                model = loaded
+                updateMessage(conversationID, replyID) { $0.modelName = loaded.name }
+            }
+            jobBeforeChat = users(of: .chat).first { $0 != .chat }
             let turns = self.turns(for: conversationID, excluding: replyID)
             var pendingContent = "", pendingReasoning = ""
             var lastFlush = Date.distantPast
@@ -319,6 +403,8 @@ final class AppState {
                     if Date().timeIntervalSince(lastFlush) > 0.04 { flush() }
                 }
                 flush()
+                // A stream that is called off just ends.
+                try Task.checkCancellation()
             } catch {
                 flush()
                 let stopped = error is CancellationError || (error as? URLError)?.code == .cancelled || Task.isCancelled
@@ -335,6 +421,31 @@ final class AppState {
 
     func stopGenerating() {
         generationTask?.cancel()
+    }
+
+    /// For app shutdown: keeps what there is of an answer that is being written, or waited for.
+    func saveUnfinishedAnswer() {
+        guard let conversationID = generatingConversationID else { return }
+        update(conversationID) { conversation in
+            guard let last = conversation.messages.indices.last, conversation.messages[last].content.isEmpty else { return }
+            conversation.messages[last].error = "Stopped."
+        }
+        persist(conversationID)
+    }
+
+    /// The chat engine with the selected model in it, as soon as that can be had.
+    private func engineForChat() async throws -> EngineEndpoint {
+        while true {
+            do { return try await loadSelectedModel() } catch let reason as NoRoom { try await wait(for: reason, as: .chat) }
+        }
+    }
+
+    /// What the message being answered is waiting for, if anything. The engine answers one request at a time, so a message
+    /// that comes in during a job with the same model has to wait as well.
+    var chatWait: String? {
+        if let reason = waiting[.chat] { return reason.waiting }
+        guard let job = jobBeforeChat, chatEngineLoans.contains(job) else { return nil }
+        return NoRoom(user: job).waiting
     }
 
     /// The history to send, trimmed from the oldest end so it fits the engine's context.
@@ -371,7 +482,7 @@ final class AppState {
 
     private static func friendly(_ error: Error) -> String {
         let text = error.localizedDescription
-        if text.localizedCaseInsensitiveContains("context size") || text.localizedCaseInsensitiveContains("context length") {
+        if error is ChatClient.ContextOverflow || text.localizedCaseInsensitiveContains("context size") || text.localizedCaseInsensitiveContains("context length") {
             return "This conversation no longer fits in the model's context. Start a new chat, or raise the context size in Settings → Model."
         }
         if (error as? URLError)?.code == .cannotConnectToHost || (error as? URLError)?.code == .networkConnectionLost {

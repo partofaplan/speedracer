@@ -40,6 +40,11 @@ public struct RepositoryConfig: Codable, Identifiable, Hashable, Sendable {
         RepositoryConfig(name: "Ollama Library", kind: .ollamaRegistry, location: "https://registry.ollama.ai"),
     ]
 
+    /// Whether this is Hugging Face, and not a mirror of it or a hub of someone's own.
+    var isHuggingFaceItself: Bool {
+        kind == .huggingFace && URLComponents(string: location.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() == "huggingface.co"
+    }
+
     public func makeRepository() -> any ModelRepository {
         switch kind {
         case .huggingFace: return HuggingFaceRepository(config: self)
@@ -63,8 +68,8 @@ public struct RepoModel: Identifiable, Hashable, Sendable {
     public var activeFraction: Double?
     public var architecture: String?
     public var trainedContext: Int?
-    /// What the model does when it is not plain chat, for example "text-to-speech".
-    public var task: String?
+    /// What the model is for, by the tag its repository carries on the hub. `nil` when it has none.
+    public var task: ModelTask?
     public var webURL: URL?
 
     public init(id: String, repositoryID: UUID, name: String, author: String? = nil) {
@@ -117,11 +122,14 @@ public struct ModelDetail: Sendable {
     public var variants: [ModelVariant]
     /// Files the repository has that this app cannot chat with (vision projectors and so on).
     public var skippedFiles: Int = 0
+    /// Why there are no variants, when it is not that there are no files.
+    public var note: String?
 
-    public init(model: RepoModel, variants: [ModelVariant], skippedFiles: Int = 0) {
+    public init(model: RepoModel, variants: [ModelVariant], skippedFiles: Int = 0, note: String? = nil) {
         self.model = model
         self.variants = variants
         self.skippedFiles = skippedFiles
+        self.note = note
     }
 }
 
@@ -130,8 +138,13 @@ public protocol ModelRepository: Sendable {
     /// What the search field should say, since each kind of repository is searched differently.
     var searchPrompt: String { get }
     /// An empty query asks for whatever the repository considers a good starting list.
-    func search(_ query: String) async throws -> [RepoModel]
+    /// `task` narrows the list to models with that tag, where the repository has tags.
+    func search(_ query: String, task: ModelTask?) async throws -> [RepoModel]
     func detail(of model: RepoModel) async throws -> ModelDetail
+}
+
+extension ModelRepository {
+    public func search(_ query: String) async throws -> [RepoModel] { try await search(query, task: nil) }
 }
 
 public struct RepositoryError: LocalizedError, Sendable {

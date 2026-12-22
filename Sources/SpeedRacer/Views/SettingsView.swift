@@ -242,7 +242,7 @@ private struct EngineSettings: View {
                 HStack {
                     Button("Show Engine Log") { showsLog = true }
                     Button("Unload Model") { state.unloadModel() }
-                        .disabled(state.engine.loadedModelPath == nil)
+                        .disabled(state.engine.loadedModelPath == nil || state.isInUse(.chat))
                 }
             }
         }
@@ -406,13 +406,13 @@ private struct AutomationSettings: View {
         @Bindable var state = state
         Form {
             Section {
-                Picker("Unload an automation's model", selection: $state.settings.automationIdleMinutes) {
+                Picker("Unload the model of an automation or a workflow", selection: $state.settings.automationIdleMinutes) {
                     ForEach(AppSettings.idleChoices, id: \.self) { minutes in
                         Text(IdleLabel.text(minutes)).tag(minutes)
                     }
                 }
             } footer: {
-                Text("When an automation runs, its model is loaded if it is not already. This is how long it then stays in memory with nothing to do. A model you are also chatting with is not unloaded.")
+                Text("When an automation or a workflow runs, its text model is loaded if it is not already. This is how long it then stays in memory with nothing to do. A model you are also chatting with is not unloaded, and image models have a setting of their own under Images.")
                     .foregroundStyle(.secondary)
             }
             Section {

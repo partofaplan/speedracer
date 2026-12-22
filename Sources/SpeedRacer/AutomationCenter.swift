@@ -27,6 +27,7 @@ final class AutomationCenter {
     private struct Job {
         var automationID: UUID
         var event: AutomationEvent
+        var queued = Date()
     }
 
     /// Gathers a run's steps, which are reported from outside the main actor.
@@ -46,8 +47,10 @@ final class AutomationCenter {
     private(set) var working: Working?
     private(set) var queuedCount = 0
 
-    /// A second engine for automations whose model is not the one loaded for chat.
+    /// A second engine, for automations and workflows whose model is not the one loaded for chat.
     let engine = EngineServer(name: AutomationCenter.engineName)
+    /// Who has the second engine at the moment. One job has it at a time.
+    var engineUser: EngineUser?
     static let engineName = "automation-engine"
     /// Context for the automation engine: room for a job's instructions and a run of tool results.
     static let contextSize = 8192
@@ -59,14 +62,14 @@ final class AutomationCenter {
     @ObservationIgnored private var watchers: [UUID: FolderWatcher] = [:]
     @ObservationIgnored private var jobs: [Job] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
-    @ObservationIgnored private var currentRun: Task<Void, Never>?
+    /// The job that was taken from the queue. It is set in the same turn, so there is no moment in which a job is neither
+    /// queued nor running.
+    private var current: (automationID: UUID, run: Task<Void, Never>)?
     @ObservationIgnored private var scheduler: Task<Void, Never>?
     @ObservationIgnored private var idleTask: Task<Void, Never>?
     @ObservationIgnored private var isActive = false
     /// For tests: answers in place of a model, so runs can be exercised without an engine.
     @ObservationIgnored var scriptedModel: AutomationAgent.Completer?
-    /// True when an automation loaded the chat engine and no chat has used it since.
-    @ObservationIgnored private var borrowedChatEngine = false
 
     init(vault: CredentialVault = CredentialVault(), trasher: @escaping (URL) throws -> URL = FileWorkspace.moveToTrash) {
         self.vault = vault
@@ -104,7 +107,7 @@ final class AutomationCenter {
         isActive = false
         scheduler?.cancel()
         worker?.cancel()
-        currentRun?.cancel()
+        current?.run.cancel()
         watchers.values.forEach { $0.stop() }
         watchers.removeAll()
         engine.stopImmediately()
@@ -139,7 +142,7 @@ final class AutomationCenter {
         nextFires[id] = nil
         jobs.removeAll { $0.automationID == id }
         queuedCount = jobs.count
-        if working?.automationID == id { currentRun?.cancel() }
+        if current?.automationID == id { current?.run.cancel() }
         automations.removeAll { $0.id == id }
         runs.removeAll { $0.automationID == id }
         AutomationStore.save(automations)
@@ -225,8 +228,7 @@ final class AutomationCenter {
             guard let due = nextFires[automation.id], now >= due else { continue }
             nextFires[automation.id] = automation.trigger.nextFire(after: now)
             // A run that is still going, or still queued, is not stacked on.
-            let busy = working?.automationID == automation.id || jobs.contains { $0.automationID == automation.id }
-            if !busy { enqueue(Job(automationID: automation.id, event: .scheduled(at: now))) }
+            if !isBusy(automation.id) { enqueue(Job(automationID: automation.id, event: .scheduled(at: now))) }
         }
     }
 
@@ -251,7 +253,7 @@ final class AutomationCenter {
     }
 
     func isBusy(_ id: UUID) -> Bool {
-        working?.automationID == id || jobs.contains { $0.automationID == id }
+        current?.automationID == id || jobs.contains { $0.automationID == id }
     }
 
     func queued(for id: UUID) -> Int { jobs.filter { $0.automationID == id }.count }
@@ -260,7 +262,7 @@ final class AutomationCenter {
     func stop(_ id: UUID) {
         jobs.removeAll { $0.automationID == id }
         queuedCount = jobs.count
-        if working?.automationID == id { currentRun?.cancel() }
+        if current?.automationID == id { current?.run.cancel() }
     }
 
     private func enqueue(_ job: Job) {
@@ -268,19 +270,17 @@ final class AutomationCenter {
         jobs.append(job)
         queuedCount = jobs.count
         guard worker == nil else { return }
-        idleTask?.cancel()
         worker = Task {
             while !jobs.isEmpty, !Task.isCancelled {
                 let job = jobs.removeFirst()
                 queuedCount = jobs.count
                 let run = Task { await self.process(job) }
-                currentRun = run
+                current = (job.automationID, run)
                 await run.value
-                currentRun = nil
+                current = nil
+                working = nil
             }
-            working = nil
             worker = nil
-            scheduleIdleUnload()
         }
     }
 
@@ -305,9 +305,16 @@ final class AutomationCenter {
             guard !automation.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw EngineError("This automation has no instruction yet. Write what it should do in Setup.")
             }
-            var endpoint: EngineEndpoint?
-            var contextTokens = Self.contextSize
-            if scriptedModel == nil { (endpoint, contextTokens) = try await acquireEndpoint(for: automation) }
+            var loan: AppState.TextLoan?
+            defer { if let loan { AppState.shared.giveBack(loan) } }
+            if scriptedModel == nil {
+                guard let model = resolveModel(automation) else {
+                    throw EngineError(automation.modelPath == nil ? "No model is selected. Choose one for this automation." : "The chosen model is no longer installed.")
+                }
+                loan = try await AppState.shared.borrowTextEngine(for: model, as: .automation, inLineSince: job.queued) { working?.stage = $0 }
+            }
+            let endpoint = loan?.endpoint
+            let contextTokens = loan?.contextTokens ?? Self.contextSize
             working?.stage = "Working"
 
             let sites = automation.websites + granted.flatMap(\.hosts)
@@ -402,68 +409,19 @@ final class AutomationCenter {
         return nil
     }
 
-    /// Makes sure the automation's model is loaded somewhere and says where, and how much context it has.
-    private func acquireEndpoint(for automation: Automation) async throws -> (EngineEndpoint, Int) {
-        let app = AppState.shared
-        guard let binary = app.engineBinary else { throw EngineError("The engine is not installed.") }
-        guard let model = resolveModel(automation) else {
-            throw EngineError(automation.modelPath == nil ? "No model is selected. Choose one for this automation." : "The chosen model is no longer installed.")
-        }
-
-        // The chat engine already holds this model, or is loading it: share it.
-        if app.engine.loadedModelPath == model.id {
-            while case .loading = app.engine.state { try? await Task.sleep(for: .milliseconds(150)) }
-            if case .ready(let path) = app.engine.state, path == model.id, let endpoint = app.engine.endpoint { return (endpoint, app.engine.contextSize) }
-        }
-        if case .ready(let path) = engine.state, path == model.id, let endpoint = engine.endpoint { return (endpoint, engine.contextSize) }
-
-        // The model selected for chat goes into the chat engine, so a chat started later finds it loaded.
-        if model.id == app.settings.selectedModelPath, app.engine.loadedModelPath == nil {
-            working?.stage = "Loading \(model.name)"
-            borrowedChatEngine = true
-            if await app.loadSelectedModel(), let endpoint = app.engine.endpoint { return (endpoint, app.engine.contextSize) }
-            borrowedChatEngine = false
-            if let refusal = app.loadRefusal { throw EngineError(refusal) }
-            if case .failed(let message) = app.engine.state { throw EngineError(message) }
-            throw EngineError("\(model.name) could not be loaded.")
-        }
-
-        let need = app.estimator.estimate(model.spec, requestedContext: Self.contextSize)
-        guard need.fits else { throw EngineError("\(model.name) is too large for this Mac.") }
-        if let chatPath = app.engine.loadedModelPath, let chat = app.installed.first(where: { $0.id == chatPath }) {
-            let chatNeed = app.estimate(chat.spec)
-            if chatNeed.memoryBytes + need.memoryBytes > need.budgetBytes {
-                throw EngineError("Not enough memory to load \(model.name) while \(chat.name) is loaded for chat. "
-                    + "Use the same model for this automation, or unload the chat model.")
-            }
-        }
-        if let refusal = await app.images.giveWay(toBytes: need.memoryBytes, budget: need.budgetBytes) { throw EngineError(refusal) }
-        working?.stage = "Loading \(model.name)"
-        try await engine.start(binary: binary, model: model.url, contextSize: app.estimator.contextSize(for: model.spec, requested: Self.contextSize),
-                               options: app.settings.loading)
-        guard let endpoint = engine.endpoint else { throw EngineError("\(model.name) could not be loaded.") }
-        return (endpoint, engine.contextSize)
-    }
-
-    /// Chat calls this when it uses its engine, which then stays loaded like any chat model.
-    func chatDidUseEngine() {
-        borrowedChatEngine = false
-    }
-
-    /// Frees the memory an automation's model holds once nothing has run for a while.
-    private func scheduleIdleUnload() {
+    /// Frees the memory a job's model holds once no job has used one for a while. Called each time one is given back.
+    func scheduleIdleUnload() {
         idleTask?.cancel()
-        let minutes = AppState.shared.settings.automationIdleMinutes
+        let app = AppState.shared
+        let minutes = app.settings.automationIdleMinutes
         guard minutes > 0 else { return }
         idleTask = Task {
             try? await Task.sleep(for: .seconds(minutes * 60))
-            guard !Task.isCancelled, worker == nil else { return }
-            if engine.loadedModelPath != nil { await engine.stop() }
-            let app = AppState.shared
-            if borrowedChatEngine, app.generatingConversationID == nil {
-                borrowedChatEngine = false
-                await app.engine.stop()
-            }
+            guard !Task.isCancelled else { return }
+            // An engine that is in use again is left alone. Whoever has it calls this when they are done.
+            if engine.loadedModelPath != nil, engineUser == nil { await engine.stop() }
+            // The chat's own model stays. One that a job loaded there does not, unless a chat has used it since.
+            if app.engine.loadedModelPath != nil, app.chatModelSince == nil, !app.isInUse(.chat) { await app.engine.stop() }
         }
     }
 

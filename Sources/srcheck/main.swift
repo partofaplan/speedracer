@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SpeedRacerCore
 
 // Command-line probe of the app's core: the same hardware detection, repository
@@ -8,6 +8,7 @@ let usage = """
 usage: srcheck <command>
   hardware                         what this Mac can run
   search <hf|ollama> [query]       search a default repository, with a quick verdict per model
+      --tag <tag>                  only models with this tag on the hub, such as text-generation or image-to-text
   detail <hf|ollama> <model id>    every variant of a model with memory, speed and the recommended pick
   local <folder>                   GGUF files in a folder
   release                          which engine build would be installed
@@ -24,7 +25,8 @@ usage: srcheck <command>
       --threads <n>                CPU threads for the engine
       --keep-in-memory             ask macOS not to compress or swap the model
   image-release                    which image engine build would be installed
-  image-search [query]             image models on Hugging Face that come as one file
+  image-search [query]             image models on Hugging Face that the app can run
+      --for <drawing|changing>     only models that can draw from a prompt, or change a picture
   image-detail <model id>          the files of a repository that are whole image models, rated for this Mac
   image-inspect <file>             what a model file on this Mac holds
   image <sd-server> <model> <prompt> [options]
@@ -41,6 +43,11 @@ usage: srcheck <command>
   addon-detail <family> <model id> the files of a repository that are add-ons for that family
   addon-inspect <file>             which family an add-on file on this Mac was made for
   addon-list                       the add-ons in the app's folder
+  pdf <text.md|page.html> <out.pdf> [options]
+                                   make a PDF the way a workflow does: from Markdown in the app's own look, or from a page a model designed
+      --look <modern|classic>  --paper <letter|a4>
+      --picture <file.png>         a picture to put in it (repeatable); the text or page can place it as picture1, picture2…
+      --page <file.html>           also save the page the PDF is printed from
   automations                      the saved automations and what each may use
   run <llama-server> <model.gguf> --instruction <text> [options]
                                    run one automation job with a model, printing each step
@@ -62,6 +69,14 @@ func repository(_ name: String) -> any ModelRepository {
 
 func pad(_ text: String, _ width: Int) -> String {
     text.count >= width ? text : text + String(repeating: " ", count: width - text.count)
+}
+
+/// Takes an option with a value out of a list of words.
+func taking(_ flag: String, from words: [String]) -> (rest: [String], value: String?) {
+    guard let index = words.firstIndex(of: flag), index + 1 < words.count else { return (words, nil) }
+    var rest = words
+    rest.removeSubrange(index...(index + 1))
+    return (rest, words[index + 1])
 }
 
 /// Collects download progress callbacks, which arrive on a background thread.
@@ -100,13 +115,14 @@ func run() async -> Int32 {
             }
 
         case "search" where arguments.count >= 2:
-            let models = try await repository(arguments[1]).search(arguments.dropFirst(2).joined(separator: " "))
+            let (words, tag) = taking("--tag", from: Array(arguments.dropFirst(2)))
+            let models = try await repository(arguments[1]).search(words.joined(separator: " "), task: ModelTask(tag))
             for model in models.prefix(25) {
                 let verdict = model.parameterCount.map {
                     estimator.quickEstimate(parameters: $0, activeFraction: model.activeFraction, trainedContext: model.trainedContext).headline
                 } ?? "size unknown"
                 let size = model.parameterCount.map(ParameterCount.label) ?? "?"
-                print("\(pad(model.id, 58)) \(pad(size, 6)) \(verdict)")
+                print("\(pad(model.id, 58)) \(pad(size, 6)) \(pad(model.task?.label ?? "no tag", 20)) \(verdict)")
             }
             print("\(models.count) models")
 
@@ -121,7 +137,9 @@ func run() async -> Int32 {
                 let quant = variant.spec.quantization?.name ?? "?"
                 print("\(variant.id == pick ? "★" : " ") \(pad(quant, 8)) \(pad(ByteFormat.gigabytes(variant.bytes), 9)) needs \(pad(ByteFormat.gigabytes(estimate.memoryBytes), 7)) \(pad(estimate.headline, 30)) \(variant.files.count > 1 ? "\(variant.files.count) parts" : "")")
             }
-            if let variant = detail.variants.first(where: { $0.id == pick }) {
+            if let note = detail.note {
+                print("\n" + note)
+            } else if let variant = detail.variants.first(where: { $0.id == pick }) {
                 print("\nRecommended: \(variant.label)")
                 estimator.estimate(variant.spec).explanation.forEach { print("  " + $0) }
                 if let quant = variant.spec.quantization { print("  \(quant.name): \(quant.qualityNote)") }
@@ -197,6 +215,32 @@ func run() async -> Int32 {
             await engine.stop()
             print("engine state after stop: \(engine.state)")
 
+        case "pdf" where arguments.count >= 3:
+            var (words, look) = taking("--look", from: Array(arguments.dropFirst()))
+            var paper: String?, saved: String?, pictures: [WorkflowDocument.Picture] = []
+            (words, paper) = taking("--paper", from: words)
+            (words, saved) = taking("--page", from: words)
+            while case let (rest, file?) = taking("--picture", from: words) {
+                words = rest
+                pictures.append(WorkflowDocument.Picture(name: WorkflowDocument.pictureName(pictures.count), png: try Data(contentsOf: URL(fileURLWithPath: file))))
+            }
+            let options = WorkflowDocumentOptions(look: look.flatMap(WorkflowDocumentOptions.Look.init(rawValue:)) ?? .modern,
+                                                  paper: paper.flatMap(WorkflowDocumentOptions.Paper.init(rawValue:)) ?? .usual)
+            let source = try String(contentsOfFile: words[0], encoding: .utf8)
+            let title = WorkflowText.title(ofMarkdown: source) ?? WorkflowText.title(ofHTML: source) ?? "Document"
+            var page = WorkflowDocument.page(texts: [source], pictures: pictures, options: options, title: title)
+            if words[0].lowercased().hasSuffix("html") {
+                let designed = WorkflowDocument.page(designed: source, pictures: pictures, options: options, title: title)
+                page = designed.html
+                if let note = designed.note { print(note) }
+            }
+            if let saved { try page.write(toFile: saved, atomically: true, encoding: .utf8) }
+            // Printing needs an application, though nothing of it is shown.
+            NSApplication.shared.setActivationPolicy(.prohibited)
+            let started = Date()
+            let result = try await PDFMaker.make(html: page, options: options, title: title, to: URL(fileURLWithPath: words[1]))
+            print("\(result.pageCount) page\(result.pageCount == 1 ? "" : "s") in \(String(format: "%.2f", Date().timeIntervalSince(started)))s" + (result.note.map { ". \($0)" } ?? ""))
+
         case "image-release":
             let release = try await EngineInstaller.latestRelease(of: .image)
             print("\(release.version): \(release.assetName), \(ByteFormat.fileSize(release.bytes)), checksum \(release.sha256 == nil ? "not published" : "published")")
@@ -204,9 +248,10 @@ func run() async -> Int32 {
 
         case "image-search":
             guard let hub = repository("hf") as? HuggingFaceRepository else { throw EngineError("no hub") }
-            let found = try await hub.searchImageModels(arguments.dropFirst().joined(separator: " "))
+            let (words, purpose) = taking("--for", from: Array(arguments.dropFirst()))
+            let found = try await hub.searchImageModels(words.joined(separator: " "), for: purpose.flatMap(ImageModelPurpose.init(rawValue:)))
             for model in found {
-                print("\(pad(model.id, 56)) \(pad(model.architecture ?? "", 18)) \(model.downloads.map { "\($0) downloads" } ?? "")")
+                print("\(pad(model.id, 56)) \(pad(model.architecture ?? "", 18)) \(pad(model.task?.label ?? "no tag", 20)) \(model.downloads.map { "\($0) downloads" } ?? "")")
             }
             print("\(found.count) models")
 

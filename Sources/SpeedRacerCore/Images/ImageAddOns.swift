@@ -504,7 +504,6 @@ extension HuggingFaceRepository {
                 model.likes = listing.likes
                 model.lastModified = listing.lastModified.flatMap(dates.date(from:))
                 model.architecture = family.label
-                model.task = "add-on"
                 model.webURL = URL(string: base + "/" + listing.id)
                 return model
             }

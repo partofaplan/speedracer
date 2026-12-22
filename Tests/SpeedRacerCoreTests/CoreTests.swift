@@ -365,7 +365,7 @@ private func llamaHeader() -> GGUFBuilder {
         #expect(larger.total == 56.4e9)
         #expect(abs((larger.activeFraction ?? 0) - 3.0 / 56.4) < 1e-9)
         // The hub describes a 27 M helper file: the name is right.
-        #expect(HuggingFaceRepository.parameters(name: "Qwen4-35B-A3B-Uncensored-GGUF", hubTotal: 26.8e6).total == 35e9)
+        #expect(HuggingFaceRepository.parameters(name: "Qwen4-35B-A3B-Instruct-GGUF", hubTotal: 26.8e6).total == 35e9)
         #expect(HuggingFaceRepository.parameters(name: "Meta-Llama-3.1-8B-Instruct-GGUF", hubTotal: 8.03e9).total == 8e9)
         #expect(HuggingFaceRepository.parameters(name: "some-model-GGUF", hubTotal: 4.1e9).total == 4.1e9)
     }

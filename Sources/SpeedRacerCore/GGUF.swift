@@ -136,6 +136,16 @@ enum RangedRead {
             return nil
         }
     }
+
+    /// Whether a server says that it does not give a file to just anyone. Nothing of the file is read.
+    static func isRefused(_ url: URL, headers: [String: String] = [:]) async -> Bool {
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 20
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+        guard let (_, response) = try? await URLSession.shared.data(for: request), let status = (response as? HTTPURLResponse)?.statusCode else { return false }
+        return status == 401 || status == 403
+    }
 }
 
 private struct Reader {

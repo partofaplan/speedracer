@@ -21,6 +21,10 @@ final class ImageCenter {
         /// A rough look at the picture so far, as a PNG.
         var preview: Data?
         var started = Date()
+        /// The workflow that asked for it. `nil` for one asked for in the Images window.
+        var workflowName: String?
+        /// The memory it takes, model included.
+        var memoryBytes: Int64 = 0
     }
 
     let engine = EngineServer(name: ImageCenter.engineName, settingsTab: "Images")
@@ -32,6 +36,8 @@ final class ImageCenter {
     private(set) var pictures: [GeneratedImage]
     var selectedPictureID: UUID?
     private(set) var job: Job?
+    /// A picture asked for in the Images window while one is being made for a workflow. It comes next, before the workflow goes on.
+    private(set) var nextJob: Job?
     /// Why the last picture was not made.
     var lastError: String?
     /// The prompt being written. Kept here so an earlier picture's prompt can be put back.
@@ -40,7 +46,8 @@ final class ImageCenter {
     var engineInstall: EngineInstallState = .idle
     private(set) var timings: ImageTimings
 
-    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var task: Task<GeneratedImage, Error>?
+    @ObservationIgnored private var nextTask: Task<Void, Never>?
     @ObservationIgnored private var idleTask: Task<Void, Never>?
     @ObservationIgnored private let thumbnails = NSCache<NSString, NSImage>()
     /// The size of the last picture asked of the loaded model, for knowing how much memory it holds.
@@ -62,6 +69,7 @@ final class ImageCenter {
 
     /// For app shutdown.
     func shutDown() {
+        nextTask?.cancel()
         task?.cancel()
         engine.stopImmediately()
     }
@@ -72,18 +80,21 @@ final class ImageCenter {
         engineBinary = EngineInstaller.locate(customPath: customPath, project: .image)
     }
 
-    /// Downloads the current stable-diffusion.cpp build and makes it the image engine.
-    func installEngine() async {
-        guard !engineInstall.isBusy else { return }
+    /// Downloads the current stable-diffusion.cpp build and makes it the image engine. Not while a picture is being made.
+    /// Tests say what the current build is.
+    func installEngine(latest: () async throws -> EngineInstaller.Release = { try await EngineInstaller.latestRelease(of: .image) }) async {
+        guard !engineInstall.isBusy, !isWorking else { return }
         engineInstall = .checking
         do {
-            let release = try await EngineInstaller.latestRelease(of: .image)
+            let release = try await latest()
             if let current = engineBinary, current.origin == .managed, current.version == release.version {
                 engineInstall = .upToDate
                 return
             }
+            // Looked at again, since a picture may have been begun while GitHub was asked.
+            guard !isWorking else { throw EngineInstallState.isInUse }
             engineInstall = .downloading(0)
-            if engineBinary?.origin == .managed, job == nil { await engine.stop() }
+            if engineBinary?.origin == .managed { await engine.stop() }
             let throttle = Throttle(interval: 0.1)
             _ = try await EngineInstaller.install(release, project: .image) { fraction in
                 guard throttle.shouldFire() || fraction >= 1 else { return }
@@ -100,7 +111,7 @@ final class ImageCenter {
     }
 
     func unloadModel() {
-        guard job == nil else { return }
+        guard !isWorking else { return }
         Task { await engine.stop() }
     }
 
@@ -244,10 +255,13 @@ final class ImageCenter {
 
     // MARK: Making a picture
 
-    var isWorking: Bool { job != nil }
+    var isWorking: Bool { job != nil || nextJob != nil }
+
+    /// Whether the Images window can ask for a picture: one at a time. One that is being made for a workflow is not in the way.
+    var takesPrompt: Bool { engineBinary != nil && nextJob == nil && (job == nil || job?.workflowName != nil) }
 
     var canGenerate: Bool {
-        guard job == nil, engineBinary != nil, let model = AppState.shared.selectedImageModel, model.isReady else { return false }
+        guard takesPrompt, let model = AppState.shared.selectedImageModel, model.isReady else { return false }
         return !lacksStartingPicture(model)
     }
 
@@ -271,163 +285,229 @@ final class ImageCenter {
         timings.expectedSeconds(modelPath: model.id, spec: model.spec, request: request)
     }
 
+    /// Makes a picture for the Images window, as soon as one that is being made for a workflow is finished.
     func generate(_ prompt: String) {
         let app = AppState.shared
-        guard job == nil, let model = app.selectedImageModel, let binary = engineBinary, !lacksStartingPicture(model) else { return }
+        guard takesPrompt, let model = app.selectedImageModel, !lacksStartingPicture(model) else { return }
         let request = request(prompt: prompt, for: model)
         guard !request.prompt.isEmpty else { return }
         lastError = nil
-        idleTask?.cancel()
-        job = Job(request: request, modelName: model.name)
         let shownBefore = selectedPictureID
         selectedPictureID = nil
-
-        task = Task {
-            defer {
-                job = nil
-                task = nil
-                // Stopped or failed: go back to the picture that was showing.
+        func whenDone(_ result: Result<GeneratedImage, Error>) {
+            switch result {
+            case .success(let picture):
+                selectedPictureID = picture.id
+                if continuesFromNewest, startingPoint != nil { startingPoint?.pictureID = picture.id }
+            case .failure(let error):
+                lastError = Self.isStop(error) ? nil : reason(for: error)
+                // Go back to the picture that was showing.
                 if selectedPictureID == nil {
                     selectedPictureID = pictures.contains { $0.id == shownBefore } ? shownBefore : pictures.first?.id
                 }
-                scheduleIdleUnload()
             }
+        }
+        guard job != nil else {
+            start(request, with: model, whenDone: whenDone)
+            return
+        }
+        nextJob = newJob(request, with: model)
+        nextTask = Task {
             do {
-                // Looked at again here, in case an add-on was removed in Finder since the list was last read.
-                if let gone = request.addOns.first(where: { !FileManager.default.fileExists(atPath: AppPaths.imageAddOns.appendingPathComponent($0.path).path) }) {
-                    throw EngineError("The add-on “\(gone.name)” is no longer on this Mac. Turn it off under Add-ons, or download it again.")
-                }
-                var basisPNG: Data?
-                var megapixels = request.megapixels
-                if let basis = request.basis {
-                    guard let source = pictures.first(where: { $0.id == basis.pictureID }), let data = try? Data(contentsOf: source.fileURL) else {
-                        throw EngineError("The picture to start from is no longer in the gallery. Choose another, or clear the starting point.")
-                    }
-                    switch basis.use {
-                    case .keep:
-                        basisPNG = data
-                        // The model holds the picture it is shown beside the one it draws.
-                        megapixels += source.request.megapixels
-                    case .redraw:
-                        basisPNG = ImageBasisPicture.fitted(data, width: request.width, height: request.height)
-                    }
-                    guard basisPNG != nil else { throw EngineError("The picture to start from could not be read.") }
-                }
-                let wasLoaded = try await load(model, binary: binary, megapixels: megapixels, addOnBytes: addOnBytes(request.addOns))
-                guard let endpoint = engine.endpoint else { throw EngineError("\(model.name) could not be loaded.") }
-                for try await event in ImageClient.generate(endpoint: endpoint, request: request, basisPNG: basisPNG) {
-                    switch event {
-                    case .progress(let progress): job?.progress = progress
-                    case .preview(let data): job?.preview = data
-                    case .finished(let result):
-                        let picture = GeneratedImage(request: request, modelName: model.name, modelPath: model.id, seconds: result.seconds)
-                        try ImageStore.save(picture, png: result.png)
-                        pictures.insert(picture, at: 0)
-                        selectedPictureID = picture.id
-                        if continuesFromNewest, startingPoint != nil { startingPoint?.pictureID = picture.id }
-                        // A picture with add-ons takes a little longer, so it is not what the next plain one is timed by.
-                        // Nor is one drawn over another, which skips a number of steps the engine does not report exactly.
-                        if request.addOns.isEmpty, request.basis?.use != .redraw {
-                            timings.record(modelPath: model.id, family: model.spec.family, request: request, result: result, wasAlreadyLoaded: wasLoaded)
-                            JSONFile.save(timings, to: AppPaths.imageTimings)
-                        }
-                    }
-                }
+                while job != nil { try await app.wait(for: NoRoom(user: .workflow), as: .picture) }
+                try Task.checkCancellation()
+                nextJob = nil
+                start(request, with: model, whenDone: whenDone)
             } catch {
-                let stopped = error is CancellationError || (error as? URLError)?.code == .cancelled || Task.isCancelled
-                if !stopped {
-                    // When the engine itself went down, its own account of why is the useful one.
-                    if case .failed(let message) = engine.state { lastError = message } else { lastError = Self.friendly(error) }
-                }
+                nextJob = nil
+                whenDone(.failure(error))
             }
         }
     }
 
-    func cancel() {
-        task?.cancel()
+    /// Makes a picture for a workflow, once the image engine is free and there is room for the model.
+    ///
+    /// The picture goes in the gallery like any other. What the Images window has chosen, and what it shows, stays as it is.
+    /// Throws `CancellationError` when it is stopped, from either window.
+    func make(_ request: ImageRequest, with model: InstalledImageModel, for workflow: String, stage: (String) -> Void) async throws -> GeneratedImage {
+        let app = AppState.shared
+        while true {
+            try Task.checkCancellation()
+            guard engineBinary != nil else { throw EngineError("The image engine is not installed.") }
+            let bytes = try bytesNeeded(for: request, with: model)
+            do {
+                if let first = app.isAhead(of: .workflow) ?? (isWorking ? .picture : nil) { throw NoRoom(user: first) }
+                // Idle models in the way go before the picture is begun. From then on the room is the picture's.
+                guard try await app.hasRoom(for: bytes, in: .image, as: .workflow, unloading: Self.unloadedFirst) else { continue }
+                stage("Starting the picture")
+                let drawing = start(request, with: model, for: workflow) { [self] result in
+                    // Unless the window shows one that was asked for there in the meantime.
+                    if selectedPictureID == nil, nextJob == nil { selectedPictureID = try? result.get().id }
+                }
+                return try await withTaskCancellationHandler { try await drawing.value } onCancel: { drawing.cancel() }
+            } catch let refusal as NoRoom {
+                try await app.wait(for: refusal, as: .workflow, stage: stage)
+            } catch {
+                throw Self.isStop(error) ? CancellationError() : EngineError(reason(for: error))
+            }
+        }
     }
 
-    private static func friendly(_ error: Error) -> String {
+    /// Sets a picture going. `whenDone` is told how it ended in the same turn as the engine is free again.
+    @discardableResult
+    private func start(_ request: ImageRequest, with model: InstalledImageModel, for workflow: String? = nil,
+                       whenDone: @escaping (Result<GeneratedImage, Error>) -> Void) -> Task<GeneratedImage, Error> {
+        idleTask?.cancel()
+        job = newJob(request, with: model, for: workflow)
+        let drawing = Task {
+            let result: Result<GeneratedImage, Error>
+            do { result = .success(try await draw(request, with: model)) } catch { result = .failure(Task.isCancelled ? CancellationError() : error) }
+            job = nil
+            task = nil
+            whenDone(result)
+            scheduleIdleUnload()
+            return try result.get()
+        }
+        task = drawing
+        return drawing
+    }
+
+    private func newJob(_ request: ImageRequest, with model: InstalledImageModel, for workflow: String? = nil) -> Job {
+        Job(request: request, modelName: model.name, workflowName: workflow, memoryBytes: (try? bytesNeeded(for: request, with: model)) ?? 0)
+    }
+
+    private func draw(_ request: ImageRequest, with model: InstalledImageModel) async throws -> GeneratedImage {
+        // Looked at again here, in case an add-on was removed in Finder since the list was last read.
+        if let gone = request.addOns.first(where: { !FileManager.default.fileExists(atPath: AppPaths.imageAddOns.appendingPathComponent($0.path).path) }) {
+            throw EngineError("The add-on “\(gone.name)” is no longer on this Mac. Turn it off under Add-ons, or download it again.")
+        }
+        var basisPNG: Data?
+        if let basis = request.basis {
+            guard let source = pictures.first(where: { $0.id == basis.pictureID }), let data = try? Data(contentsOf: source.fileURL) else {
+                throw EngineError("The picture to start from is no longer in the gallery. Choose another, or clear the starting point.")
+            }
+            basisPNG = basis.use == .keep ? data : ImageBasisPicture.fitted(data, width: request.width, height: request.height)
+            guard basisPNG != nil else { throw EngineError("The picture to start from could not be read.") }
+        }
+        let wasLoaded = try await load(model, for: request)
+        guard let endpoint = engine.endpoint else { throw EngineError("\(model.name) could not be loaded.") }
+        for try await event in ImageClient.generate(endpoint: endpoint, request: request, basisPNG: basisPNG) {
+            switch event {
+            case .progress(let progress): job?.progress = progress
+            case .preview(let data): job?.preview = data
+            case .finished(let result):
+                let picture = GeneratedImage(request: request, modelName: model.name, modelPath: model.id, seconds: result.seconds)
+                try ImageStore.save(picture, png: result.png)
+                pictures.insert(picture, at: 0)
+                // A picture with add-ons takes a little longer, so it is not what the next plain one is timed by.
+                // Nor is one drawn over another, which skips a number of steps the engine does not report exactly.
+                if request.addOns.isEmpty, request.basis?.use != .redraw {
+                    timings.record(modelPath: model.id, family: model.spec.family, request: request, result: result, wasAlreadyLoaded: wasLoaded)
+                    JSONFile.save(timings, to: AppPaths.imageTimings)
+                }
+                return picture
+            }
+        }
+        // The engine's job was called off.
+        throw CancellationError()
+    }
+
+    /// Stops the picture that the Images window shows: one that was asked for there and is next, or else the one being made.
+    func cancel() {
+        if nextJob != nil { nextTask?.cancel() } else { task?.cancel() }
+    }
+
+    private static func isStop(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    private func reason(for error: Error) -> String {
+        // When the engine itself went down, its own account of why is the useful one.
+        if case .failed(let message) = engine.state { return message }
         if let code = (error as? URLError)?.code, code == .cannotConnectToHost || code == .networkConnectionLost {
             return "The image engine stopped responding. Try again to restart it."
         }
         return error.localizedDescription
     }
 
-    /// Makes sure the model is the one loaded. Returns whether it already was.
-    private func load(_ model: InstalledImageModel, binary: EngineBinary, megapixels: Double, addOnBytes: Int64) async throws -> Bool {
-        // Add-ons are read when a picture asks for them, so a loaded model may need more room than it did. Asked again each time.
-        if case .ready(let path) = engine.state, path == model.id {
-            if addOnBytes > loadedAddOnBytes { try await makeRoom(for: model, megapixels: megapixels, addOnBytes: addOnBytes) }
-            loadedMegapixels = megapixels
-            loadedAddOnBytes = max(loadedAddOnBytes, addOnBytes)
-            return true
+    /// Makes sure the model is the one loaded, with room for what the picture needs beside it. Returns whether it already was.
+    private func load(_ model: InstalledImageModel, for request: ImageRequest) async throws -> Bool {
+        let app = AppState.shared
+        let isForWorkflow = job?.workflowName != nil
+        while true {
+            let isLoaded = engine.endpoint != nil && engine.loadedModelPath == model.id
+            if !isLoaded {
+                // Looked at again here, in case a part was removed since the list was last read.
+                let missing = model.spec.family.companions.filter { !$0.isOnDisk }
+                guard missing.isEmpty else {
+                    throw EngineError("\(model.name) needs \(missing.count == 1 ? "a shared part that is" : "\(missing.count) shared parts that are") not on this Mac "
+                        + "(\(ByteFormat.gigabytes(missing.reduce(0) { $0 + $1.bytes }))). Get \(missing.count == 1 ? "it" : "them") in the Image Models window.")
+                }
+            }
+            // A loaded model may need more room than it did, for a larger picture or more add-ons, so this is asked each time.
+            let bytes = try bytesNeeded(for: request, with: model), heldAddOns = heldAddOnBytes(for: request, with: model)
+            do {
+                guard try await app.hasRoom(for: bytes, in: .image, as: isForWorkflow ? .workflow : .picture, unloading: Self.unloadedFirst) else { continue }
+            } catch let refusal as NoRoom where !isForWorkflow {
+                // A workflow's picture is called off instead and begun again later, which leaves the Images window free.
+                try await app.wait(for: refusal, as: .picture)
+                continue
+            }
+            loadedAddOnBytes = heldAddOns
+            loadedMegapixels = megapixels(request)
+            if !isLoaded {
+                guard let binary = engineBinary else { throw EngineError("The image engine is not installed.") }
+                try await engine.startImageServer(binary: binary, files: model.files)
+            }
+            return isLoaded
         }
-        loadedMegapixels = megapixels
-        loadedAddOnBytes = addOnBytes
-        // Looked at again here, in case a part was removed since the list was last read.
-        let missing = model.spec.family.companions.filter { !$0.isOnDisk }
-        guard missing.isEmpty else {
-            throw EngineError("\(model.name) needs \(missing.count == 1 ? "a shared part that is" : "\(missing.count) shared parts that are") not on this Mac "
-                + "(\(ByteFormat.gigabytes(missing.reduce(0) { $0 + $1.bytes }))). Get \(missing.count == 1 ? "it" : "them") in the Image Models window.")
-        }
-        try await makeRoom(for: model, megapixels: megapixels, addOnBytes: addOnBytes)
-        try await engine.startImageServer(binary: binary, files: model.files)
-        return false
     }
 
     // MARK: Sharing memory with the other engines
 
-    /// Memory the loaded image model holds, or zero when none is loaded.
-    private var heldBytes: Int64 {
-        guard let path = engine.loadedModelPath, let model = installed.first(where: { $0.id == path }) else { return 0 }
-        return estimator.estimate(model.spec, megapixels: loadedMegapixels, addOnBytes: loadedAddOnBytes).memoryBytes
+    /// The other engines' models in the order they are unloaded for a picture, when they are idle and in the way.
+    /// The chat model comes last. It comes back by itself with the next message.
+    private static let unloadedFirst: [AppState.Seat] = [.jobs, .chat]
+
+    /// Memory the loaded image model holds, or will once the picture that was begun has its model. Zero when there is neither.
+    var heldBytes: Int64 {
+        var bytes: Int64 = 0
+        if let path = engine.loadedModelPath, let model = installed.first(where: { $0.id == path }) {
+            bytes = estimator.estimate(model.spec, megapixels: loadedMegapixels, addOnBytes: loadedAddOnBytes).memoryBytes
+        }
+        // One of the window's own takes none while it waits. Beside a workflow's, it is the next one that waits.
+        if let job, job.workflowName != nil || AppState.shared.waiting[.picture] == nil { bytes = max(bytes, job.memoryBytes) }
+        return bytes
     }
 
-    /// Unloads idle chat and automation models when the picture's model would not fit beside them.
-    ///
-    /// A chat model comes back by itself with the next message. Nothing that is in the middle of
-    /// an answer or a job is interrupted: the picture waits for another try instead.
-    private func makeRoom(for model: InstalledImageModel, megapixels: Double, addOnBytes: Int64 = 0) async throws {
-        let app = AppState.shared
-        let need = estimator.estimate(model.spec, megapixels: megapixels, addOnBytes: addOnBytes)
+    /// The add-ons that the engine has in memory with a picture. It keeps those of earlier pictures for as long as it runs.
+    private func heldAddOnBytes(for request: ImageRequest, with model: InstalledImageModel) -> Int64 {
+        let isLoaded = engine.endpoint != nil && engine.loadedModelPath == model.id
+        return max(isLoaded ? loadedAddOnBytes : 0, addOnBytes(request.addOns))
+    }
+
+    /// The memory that a picture takes now: what it is estimated to take, and the add-ons that are still held from before.
+    private func bytesNeeded(for request: ImageRequest, with model: InstalledImageModel) throws -> Int64 {
+        try estimate(request, with: model).memoryBytes + heldAddOnBytes(for: request, with: model) - addOnBytes(request.addOns)
+    }
+
+    /// The pixels a picture takes room for. A model that is shown a picture holds that one beside the one it draws.
+    /// One that is not in the gallery, as it has yet to be made, counts as being the same size.
+    private func megapixels(_ request: ImageRequest) -> Double {
+        guard let basis = request.basis, basis.use == .keep else { return request.megapixels }
+        return request.megapixels + (pictures.first { $0.id == basis.pictureID }?.request.megapixels ?? request.megapixels)
+    }
+
+    /// The memory a picture takes with a model. Throws when that is more than this Mac can give one.
+    @discardableResult
+    func estimate(_ request: ImageRequest, with model: InstalledImageModel) throws -> ImageEstimate {
+        let addOnBytes = addOnBytes(request.addOns)
+        let need = estimator.estimate(model.spec, megapixels: megapixels(request), addOnBytes: addOnBytes)
         guard need.fits else {
             throw EngineError("\(model.name) is too large for this Mac at this picture size\(addOnBytes > 0 ? " with these add-ons" : ""): it needs about "
                 + "\(ByteFormat.gigabytes(need.memoryBytes)) and about \(ByteFormat.gigabytes(need.budgetBytes, decimals: 0)) is available to a model.")
         }
-        func chatBytes() -> Int64 {
-            guard let path = app.engine.loadedModelPath, let chat = app.installed.first(where: { $0.id == path }) else { return 0 }
-            return app.estimate(chat.spec).memoryBytes
-        }
-        func automationBytes() -> Int64 {
-            guard let path = app.automations.engine.loadedModelPath, let held = app.installed.first(where: { $0.id == path }) else { return 0 }
-            return app.estimator.estimate(held.spec, requestedContext: AutomationCenter.contextSize).memoryBytes
-        }
-        func fits() -> Bool { need.memoryBytes + chatBytes() + automationBytes() <= need.budgetBytes }
-
-        if fits() { return }
-        if app.automations.working != nil {
-            throw EngineError("An automation is running, and there is not enough memory for its model and \(model.name) together. Try again when it has finished.")
-        }
-        if app.automations.engine.loadedModelPath != nil { await app.automations.engine.stop() }
-        if fits() { return }
-        if app.generatingConversationID != nil {
-            throw EngineError("A chat answer is being written, and there is not enough memory for the chat model and \(model.name) together. Try again when it has finished.")
-        }
-        await app.engine.stop()
-    }
-
-    /// Called before another engine loads a model that needs `bytes`. Unloads the image model when
-    /// the two would not fit together, or says why it cannot.
-    func giveWay(toBytes bytes: Int64, budget: Int64) async -> String? {
-        let held = heldBytes
-        guard held > 0, bytes + held > budget else { return nil }
-        if job != nil {
-            return "A picture is being made, and there is not enough memory for both models at once. Try again when it is done."
-        }
-        idleTask?.cancel()
-        await engine.stop()
-        return nil
+        return need
     }
 
     /// Frees the memory the image model holds once no picture has been asked for in a while.
@@ -437,7 +517,7 @@ final class ImageCenter {
         guard minutes > 0 else { return }
         idleTask = Task {
             try? await Task.sleep(for: .seconds(minutes * 60))
-            guard !Task.isCancelled, job == nil else { return }
+            guard !Task.isCancelled, !isWorking else { return }
             if engine.loadedModelPath != nil { await engine.stop() }
         }
     }
@@ -446,6 +526,14 @@ final class ImageCenter {
 
     var selectedPicture: GeneratedImage? {
         pictures.first { $0.id == selectedPictureID }
+    }
+
+    /// The job that the Images window shows: the one that was asked for there. One for a workflow is shown when there is no
+    /// other, and no picture that was chosen to be looked at.
+    var shownJob: Job? {
+        if let nextJob { return nextJob }
+        guard let job, job.workflowName == nil || selectedPicture == nil else { return nil }
+        return job
     }
 
     func delete(_ picture: GeneratedImage) {

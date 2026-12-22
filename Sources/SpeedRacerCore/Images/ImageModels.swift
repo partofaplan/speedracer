@@ -278,6 +278,8 @@ public struct InstalledImageModel: Identifiable, Hashable, Sendable {
     public var isManaged: Bool
     /// Parts the model's family needs that are not on this Mac. The model cannot run until they are.
     public var missingParts: [ImageCompanion] = []
+    /// What the model is for, by its tag on the hub it was downloaded from.
+    public var task: ModelTask?
 
     public var recipe: ImageRecipe { ImageRecipe.suggested(for: spec, name: url.lastPathComponent) }
     public var files: ImageModelFiles { ImageModelFiles(model: url, family: spec.family) }
@@ -289,11 +291,17 @@ public struct ImageDownloadRecord: Codable, Sendable {
     public var name: String
     public var source: String
     public var spec: ImageModelSpec
+    /// What the model is for, by its tag on the hub.
+    public var task: ModelTask?
+    /// True once the hub has been asked for the tag, so a model that has none is not asked about again.
+    public var isTaskKnown: Bool?
 
-    public init(name: String, source: String, spec: ImageModelSpec) {
+    public init(name: String, source: String, spec: ImageModelSpec, task: ModelTask? = nil, isTaskKnown: Bool = false) {
         self.name = name
         self.source = source
         self.spec = spec
+        self.task = task
+        self.isTaskKnown = isTaskKnown ? true : nil
     }
 }
 
@@ -316,7 +324,7 @@ public enum ImageLibrary {
             if let record = records[found.relativePath] {
                 var spec = record.spec
                 spec.bytes = found.bytes
-                result.append(InstalledImageModel(url: found.url, name: record.name, source: record.source, spec: spec, isManaged: true))
+                result.append(InstalledImageModel(url: found.url, name: record.name, source: record.source, spec: spec, isManaged: true, task: record.task))
             } else if let spec = spec(of: found) {
                 result.append(InstalledImageModel(url: found.url, name: found.label, source: "Added by hand", spec: spec, isManaged: true))
             }
@@ -471,35 +479,58 @@ extension HuggingFaceRepository {
         var downloads: Int?
         var likes: Int?
         var lastModified: String?
+        var pipeline_tag: String?
         var tags: [String]?
         var siblings: [Sibling]?
+        var gguf: GGUF?
+
+        struct GGUF: Decodable { var architecture: String? }
+    }
+
+    /// A family as a listing names it. The hub does not always say which size or release a model is, so `family` may be a
+    /// sibling of the real one. Siblings can do the same things.
+    struct ListedFamily: Equatable {
+        var label: String
+        var family: ImageFamily
+
+        init(_ family: ImageFamily, label: String? = nil) {
+            self.family = family
+            self.label = label ?? family.label
+        }
     }
 
     /// The hub's tags for the model families the app runs.
-    private static let familyTags: [String: String] = [
-        "diffusers:StableDiffusionXLPipeline": "SDXL",
-        "diffusers:StableDiffusionPipeline": "Stable Diffusion",
-        "diffusers:LatentConsistencyModelPipeline": "Stable Diffusion",
-        "diffusers:ZImagePipeline": "Z-Image",
-        "diffusers:FluxPipeline": "FLUX.1",
-        "diffusers:Flux2KleinPipeline": "FLUX.2 klein",
-        "diffusers:FluxKontextPipeline": "FLUX.1 Kontext",
-        "diffusers:QwenImageEditPlusPipeline": "Qwen Image Edit",
+    private static let familyTags: [String: ListedFamily] = [
+        "diffusers:StableDiffusionXLPipeline": ListedFamily(.sdxl, label: "SDXL"),
+        "diffusers:StableDiffusionPipeline": ListedFamily(.sd1, label: "Stable Diffusion"),
+        "diffusers:LatentConsistencyModelPipeline": ListedFamily(.sd1, label: "Stable Diffusion"),
+        "diffusers:ZImagePipeline": ListedFamily(.zImage, label: "Z-Image"),
+        "diffusers:FluxPipeline": ListedFamily(.flux1, label: "FLUX.1"),
+        "diffusers:Flux2KleinPipeline": ListedFamily(.flux2Klein4B, label: "FLUX.2 klein"),
+        "diffusers:FluxKontextPipeline": ListedFamily(.flux1Kontext, label: "FLUX.1 Kontext"),
+        "diffusers:QwenImageEditPlusPipeline": ListedFamily(.qwenImageEdit, label: "Qwen Image Edit"),
     ]
 
     /// Names the family of a repository that says which model it was made from, as repacked models do.
-    static func family(fromBaseModels tags: [String]) -> String? {
+    static func family(fromBaseModels tags: [String]) -> ListedFamily? {
         let bases = tags.filter { $0.hasPrefix("base_model:") }.map { $0.lowercased() }
-        if bases.contains(where: { $0.contains("z-image-turbo") }) { return "Z-Image Turbo" }
-        if bases.contains(where: { $0.contains("flux.2-klein") && $0.contains("4b") }) { return "FLUX.2 klein" }
-        if bases.contains(where: { $0.contains("flux.2-klein") && $0.contains("9b") }) { return ImageFamily.flux2Klein9B.label }
+        if bases.contains(where: { $0.contains("z-image-turbo") }) { return ListedFamily(.zImage, label: "Z-Image Turbo") }
+        if bases.contains(where: { $0.contains("flux.2-klein") && $0.contains("4b") }) { return ListedFamily(.flux2Klein4B, label: "FLUX.2 klein") }
+        if bases.contains(where: { $0.contains("flux.2-klein") && $0.contains("9b") }) { return ListedFamily(.flux2Klein9B) }
         // FLUX.3 Klein is published beside a small language model that rewrites prompts for it, which is not an image model.
-        if bases.contains(where: { $0.contains("flux-3-image-klein") && !$0.contains("-pup") && !$0.contains("upsampler") }) { return ImageFamily.flux3Klein.label }
-        if bases.contains(where: { $0.contains("flux.1-kontext") }) { return ImageFamily.flux1Kontext.label }
-        if bases.contains(where: { $0.contains("flux.1-schnell") || $0.contains("flux.1-dev") }) { return "FLUX.1" }
-        if bases.contains(where: { $0.contains("qwen-image-edit-2511") }) { return ImageFamily.qwenImageEdit.label }
+        if bases.contains(where: { $0.contains("flux-3-image-klein") && !$0.contains("-pup") && !$0.contains("upsampler") }) { return ListedFamily(.flux3Klein) }
+        if bases.contains(where: { $0.contains("flux.1-kontext") }) { return ListedFamily(.flux1Kontext) }
+        if bases.contains(where: { $0.contains("flux.1-schnell") || $0.contains("flux.1-dev") }) { return ListedFamily(.flux1, label: "FLUX.1") }
+        if bases.contains(where: { $0.contains("qwen-image-edit-2511") }) { return ListedFamily(.qwenImageEdit) }
         return nil
     }
+
+    /// How the hub lists the models for changing pictures, whatever tag their uploaders gave them: the originals by the pipeline
+    /// they are for, and those made from them by the model they come from. Repacked ones are filed as made from it in either way.
+    private static let editingFilters = ["diffusers:Flux2KleinPipeline", "diffusers:FluxKontextPipeline"] + [
+        "black-forest-labs/FLUX.2-klein-4B", "black-forest-labs/FLUX.2-klein-9B", "black-forest-labs/flux-3-image-klein",
+        "black-forest-labs/FLUX.1-Kontext-dev", "Qwen/Qwen-Image-Edit-2511",
+    ].flatMap { ["base_model:quantized:" + $0, "base_model:finetune:" + $0] }
 
     /// Where a shared part is downloaded from on this hub.
     public func url(for part: ImageCompanion) -> URL? {
@@ -515,10 +546,24 @@ extension HuggingFaceRepository {
     /// Tags for things that are filed under image generation but are not models to generate with.
     private static let addOnTags: Set<String> = ["lora", "controlnet", "textual_inversion", "ip-adapter", "t2i-adapter"]
 
+    /// Names of repositories and files that say a model is packed for another program, or is only the part that reads the prompt.
+    /// The hub lists them under the model they were made from, and the app would turn them down one by one.
+    private static let otherProgramMarks = ["nunchaku", "svdq", "mflux", "mlx", "df11", "sdnq", "exl3", "bnb-4bit", "nvfp4", "openflm", "ilgpu", "sglang"]
+    private static let promptReaderMark = "text-encoder"
+
+    static func isForOtherPrograms(_ name: String) -> Bool {
+        let name = name.lowercased().replacingOccurrences(of: "_", with: "-")
+        return isPromptReader(name) || otherProgramMarks.contains { name.contains($0) }
+    }
+
+    private static func isPromptReader(_ name: String) -> Bool { name.lowercased().replacingOccurrences(of: "_", with: "-").contains(promptReaderMark) }
+
     /// Folders a repository keeps a model's separate parts in.
     static let partFolders: Set<String> = [
         "unet", "vae", "vae_encoder", "vae_decoder", "text_encoder", "text_encoder_2", "text_encoder_3", "transformer",
         "tokenizer", "tokenizer_2", "scheduler", "safety_checker", "feature_extractor", "image_encoder", "controlnet",
+        // The same in the layout of another program that many repositories are packed for.
+        "text_encoders", "clip", "clip_vision", "loras",
     ]
 
     /// True for a path that could be a single-file model, going by its name and place alone.
@@ -535,24 +580,34 @@ extension HuggingFaceRepository {
     /// Searches the hub for image models the app may be able to run.
     ///
     /// An empty query lists the most downloaded models of the families the app runs, and the
-    /// repacked models that most of the newer families are downloaded as.
-    public func searchImageModels(_ query: String) async throws -> [RepoModel] {
+    /// repacked models that most of the newer families are downloaded as. `purpose` keeps to models that can do one thing.
+    public func searchImageModels(_ query: String, for purpose: ImageModelPurpose? = nil) async throws -> [RepoModel] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         // The hub's general list is mostly models that come in several files, so the starting list asks by family.
-        // Models made for changing a picture are filed apart from those that draw from a prompt, under two headings.
-        let asked: [(filter: String?, task: String)] = trimmed.isEmpty
-            ? [("diffusers:StableDiffusionXLPipeline", "text-to-image"), ("diffusers:StableDiffusionPipeline", "text-to-image"),
-               ("gguf", "text-to-image"), ("gguf", "image-to-image")]
-            : [(nil, "text-to-image"), (nil, "image-to-image"), (nil, "image-text-to-image")]
-        var listings: [ImageListing] = []
-        for (index, query) in asked.enumerated() {
-            do {
-                listings += try await imageListings(search: trimmed, filter: query.filter, task: query.task)
-            } catch {
-                // The first heading is where most models are. The others add to it when they can be had.
-                if index == 0 { throw error }
-            }
+        // Models made for changing a picture are filed apart from those that draw from a prompt, under two headings,
+        // and one repacked model in eight has no tag at all.
+        let asked: [(filter: String?, task: String?)]
+        if !trimmed.isEmpty {
+            asked = [(nil, "text-to-image"), (nil, "image-to-image"), (nil, "image-text-to-image"), ("gguf", nil)]
+        } else if purpose == .changing {
+            asked = [("gguf", "image-to-image"), ("gguf", "image-text-to-image")] + Self.editingFilters.map { ($0, nil) }
+        } else {
+            asked = [("diffusers:StableDiffusionXLPipeline", "text-to-image"), ("diffusers:StableDiffusionPipeline", "text-to-image"),
+                     ("gguf", "text-to-image"), ("gguf", "image-to-image"), ("gguf", "image-text-to-image")]
         }
+        let answers = await withTaskGroup(of: (Int, Result<[ImageListing], Error>).self) { group in
+            for (index, heading) in asked.enumerated() {
+                group.addTask {
+                    do { return (index, .success(try await imageListings(search: trimmed, filter: heading.filter, task: heading.task))) } catch { return (index, .failure(error)) }
+                }
+            }
+            var answers: [Int: Result<[ImageListing], Error>] = [:]
+            for await (index, answer) in group { answers[index] = answer }
+            return answers
+        }
+        // The first heading is where most models are. The others add to it when they can be had.
+        var listings = try answers[0]?.get() ?? []
+        for index in asked.indices.dropFirst() { listings += (try? answers[index]?.get()) ?? [] }
         var seen = Set<String>()
         let dates = ISO8601DateFormatter()
         dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -562,39 +617,53 @@ extension HuggingFaceRepository {
                 guard seen.insert(listing.id).inserted else { return nil }
                 let tags = listing.tags ?? []
                 if tags.contains(where: { Self.addOnTags.contains($0.lowercased()) }) { return nil }
+                // Someone who types a name may mean one of these, and some hold a file that runs here as well.
+                if trimmed.isEmpty ? Self.isForOtherPrograms(listing.id) : Self.isPromptReader(listing.id) { return nil }
+                // Language models that write or read an image model's prompts are listed as made from it too.
+                let task = ModelTask(listing.pipeline_tag)
+                if let task, task.use != .pictures { return nil }
+                if task == nil, let network = listing.gguf?.architecture, !Self.pictureNetworks.contains(network) { return nil }
                 // A repository tagged for another family's pipeline holds a model in parts.
                 let pipelines = tags.filter { $0.hasPrefix("diffusers:") }
-                let family = pipelines.compactMap { Self.familyTags[$0] }.first ?? Self.family(fromBaseModels: tags)
-                if !pipelines.isEmpty, family == nil { return nil }
-                // The starting list is for browsing, so it keeps to families the app is known to run. A search shows whatever matches.
-                if trimmed.isEmpty, family == nil { return nil }
-                guard let files = listing.siblings, files.contains(where: { Self.mayBeWholeImageModel($0.rfilename) }) else { return nil }
+                var family = pipelines.compactMap { Self.familyTags[$0] }.first ?? Self.family(fromBaseModels: tags)
+                // Both sizes of FLUX.2 klein are for the same pipeline.
+                if family?.family == .flux2Klein4B, listing.id.lowercased().contains("9b") { family = ListedFamily(.flux2Klein9B) }
+                if let family {
+                    if let purpose, !purpose.suits(family.family) { return nil }
+                } else {
+                    // The starting list is for browsing, so it keeps to families the app is known to run. A search shows whatever
+                    // matches, as long as it is filed as an image model, and as one for the purpose that is looked for. Without a tag,
+                    // the network has to be one that draws, and there is no telling its purpose.
+                    let isFiled = task.map { purpose?.suits($0) ?? true } ?? (purpose == nil && listing.gguf?.architecture != nil)
+                    guard pipelines.isEmpty, !trimmed.isEmpty, isFiled else { return nil }
+                }
+                guard let files = listing.siblings, files.contains(where: { Self.mayBeWholeImageModel($0.rfilename) && !Self.isForOtherPrograms($0.rfilename) }) else { return nil }
 
                 let parts = listing.id.split(separator: "/", maxSplits: 1).map(String.init)
                 var model = RepoModel(id: listing.id, repositoryID: config.id, name: parts.last ?? listing.id, author: parts.count > 1 ? parts[0] : nil)
                 model.downloads = listing.downloads
                 model.likes = listing.likes
                 model.lastModified = listing.lastModified.flatMap(dates.date(from:))
-                model.architecture = family
-                model.task = "text-to-image"
+                model.architecture = family?.label
+                model.task = task
                 model.webURL = URL(string: base + "/" + listing.id)
                 return model
             }
     }
 
-    private func imageListings(search: String, filter: String?, task: String) async throws -> [ImageListing] {
+    private func imageListings(search: String, filter: String?, task: String?) async throws -> [ImageListing] {
         guard var components = URLComponents(string: base + "/api/models") else {
             throw RepositoryError("“\(config.location)” is not a valid hub address.")
         }
         var items = [
-            URLQueryItem(name: "pipeline_tag", value: task),
             URLQueryItem(name: "sort", value: "downloads"),
             URLQueryItem(name: "direction", value: "-1"),
             URLQueryItem(name: "limit", value: "50"),
         ]
-        for field in ["downloads", "likes", "lastModified", "tags", "siblings"] {
+        for field in ["downloads", "likes", "lastModified", "pipeline_tag", "tags", "siblings", "gguf"] {
             items.append(URLQueryItem(name: "expand[]", value: field))
         }
+        if let task { items.append(URLQueryItem(name: "pipeline_tag", value: task)) }
         if let filter { items.append(URLQueryItem(name: "filter", value: filter)) }
         if !search.isEmpty { items.append(URLQueryItem(name: "search", value: search)) }
         components.queryItems = items
@@ -664,14 +733,11 @@ extension HuggingFaceRepository {
             .prefix(Self.inspectionLimit)
 
         let requestHeaders = headers
-        let base = base
+        let folder = "\(base)/\(encodedID)/resolve/main/"
         let inspected: [ImageVariant?] = await withTaskGroup(of: (Int, ImageVariant?).self) { group in
             for (index, entry) in candidates.enumerated() {
                 group.addTask {
-                    let encoded = entry.path.split(separator: "/").map {
-                        $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0)
-                    }.joined(separator: "/")
-                    guard let fileURL = URL(string: "\(base)/\(encodedID)/resolve/main/\(encoded)?download=true"),
+                    guard let fileURL = URL(string: "\(folder)\(Self.encoded(entry.path))?download=true"),
                           let contents = await CheckpointContents.fetch(from: fileURL, headers: requestHeaders) else { return (index, nil) }
                     let fileName = (entry.path as NSString).lastPathComponent
                     guard let spec = ImageModelSpec(contents: contents, name: fileName, bytes: entry.size ?? 0) else { return (index, nil) }
@@ -686,10 +752,15 @@ extension HuggingFaceRepository {
         }
         let variants = inspected.compactMap { $0 }.sorted { $0.bytes < $1.bytes }
         var note: String?
-        if variants.isEmpty {
-            note = modelFiles.isEmpty
-                ? "This repository has no model files in a format the image engine loads (safetensors or GGUF)."
-                : "Nothing here is a model SpeedRacer can run. The files are add-ons, parts that go with another file, or a family it does not run yet."
+        if modelFiles.isEmpty {
+            note = "This repository has no model files in a format the image engine loads (safetensors or GGUF)."
+        } else if variants.isEmpty, let first = candidates.first, let fileURL = URL(string: "\(folder)\(Self.encoded(first.path))?download=true"),
+                  await RangedRead.isRefused(fileURL, headers: requestHeaders) {
+            // The hub lists the files of such a repository for everyone, so only a request for one of them tells.
+            note = "\(config.name) gives these files only to people who have agreed to the publisher's terms. Agree to them on the model's page and add an access token "
+                + "to \(config.name) in the Models window, or look for the same model from another publisher."
+        } else if variants.isEmpty {
+            note = "Nothing here is a model SpeedRacer can run. The files are add-ons, parts that go with another file, or a family it does not run yet."
         }
         return ImageModelDetail(model: model, variants: variants, unusableFiles: modelFiles.count - variants.count, note: note)
     }

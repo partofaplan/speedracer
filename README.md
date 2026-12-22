@@ -5,7 +5,7 @@
 <h1 align="center">SpeedRacer</h1>
 
 <p align="center">
-  <b>Chat with AI models, make pictures and hand off small jobs, all running on your own Mac.</b>
+  <b>Chat with AI models, make pictures, build workflows and hand off small jobs, all running on your own Mac.</b>
 </p>
 
 <p align="center">
@@ -28,8 +28,13 @@ up by hand. Your chats and pictures stay on your Mac.
   formatting and code blocks, and a model that reasons first lets you read its thought process.
 - **Know how a model will run before you download it.** Every model, and every version of it, is
   rated for your Mac: how fast it will answer, and whether it fits in memory.
+- **See what a model is for.** The tag a model has on Hugging Face, such as *Text Generation* or
+  *Image-to-Image*, is shown beside its name, and you can list one kind only.
 - **Make pictures** from a description, then change them: the same person with a hat on, or in a
   new pose in the same room.
+- **Put models to work one after another.** In a workflow, one model writes a prompt, a second draws
+  the picture and a third changes it. Or a model writes a text and SpeedRacer turns it into a PDF.
+  Set it up once and run it as often as you like.
 - **Hand off small jobs.** An automation can sort new files in Downloads, keep a log or tidy a
   folder every day, using only the folders and websites you give it. By default it lists the changes
   it wants to make to your files and waits for your OK.
@@ -45,6 +50,7 @@ up by hand. Your chats and pictures stay on your Mac.
 - [Find and manage models](#find-and-manage-models)
 - [Settings](#settings)
 - [Make pictures](#make-pictures): [change a picture](#change-a-picture), [add-ons](#add-ons)
+- [Workflows](#workflows): [set one up](#set-up-a-workflow), [PDFs](#pdfs)
 - [Automations](#automations)
 - [Privacy and your data](#privacy-and-your-data)
 - [Keyboard shortcuts](#keyboard-shortcuts)
@@ -124,8 +130,9 @@ longer while the model loads into memory.
   in at the top, and named after the first line of your first message.
 - **Send** with Return. Option-Return starts a new line.
 - **Choose the model** from the menu at the left of the toolbar. Each installed model is listed with
-  its rating, or with its measured speed once it has answered. Choosing one loads it straight away.
-  The menu also has **Manage Installed Models…** and **Get More Models…**.
+  its rating, or with its measured speed once it has answered. Choosing one loads it straight away,
+  or with your next message if SpeedRacer is busy. The menu also has **Manage Installed Models…** and
+  **Get More Models…**.
 - **Read the model's thinking.** A model that reasons before answering shows **Thought process**
   above its answer: click it to read. You can turn thinking off in Settings → Chat.
 - **Stop** an answer with the round button that takes the place of the send arrow, or with ⌘.
@@ -151,7 +158,7 @@ Open **Models** with the stacked-layers button at the top right of the chat wind
 **Models…** (⇧⌘M).
 
 <p align="center">
-  <img src="docs/images/model-ratings.png" width="800" alt="A model's page in the Models window, for Meta Llama 3.1 8B Instruct. The recommended version, Q5_K_M, is rated Runs great at about 21 tokens per second, with a bar showing the memory it needs and a plain explanation. Below it, the model's versions are listed with their size, quality, speed and rating.">
+  <img src="docs/images/model-ratings.png" width="800" alt="A model's page in the Models window, for Meta Llama 3.1 8B Instruct. Under the name is its tag, Text Generation, and what that means. The recommended version, Q5_K_M, is rated Runs great at about 21 tokens per second, with a bar showing the memory it needs and a plain explanation. Below it, the model's versions are listed with their size, quality, speed and rating.">
 </p>
 
 ### Find a model
@@ -159,6 +166,14 @@ Open **Models** with the stacked-layers button at the top right of the chat wind
 - **Hugging Face** lists its 50 most-downloaded models in GGUF, the format the engine runs. Type in
   the search box and the list updates as you type. Tick **Only models that fit this Mac** to hide the
   rest.
+- **See what a model is for.** Publishers tag their models on Hugging Face: *Text Generation*,
+  *Image-Text-to-Text*, *Image-to-Image* and so on. SpeedRacer shows the tag beside the model's
+  name. Point at it to see what it means; the model's page adds what SpeedRacer can do with that
+  kind of model.
+- **List one kind only** with the **Every Kind** menu under the search box. The entries under **In
+  Image Models** open the window for models that make or change pictures. A tag is the publisher's
+  own word: some models have none, so they are missing from such a list, and a few have the wrong
+  one.
 - **Ollama Library** has no search: type a model's exact name the way Ollama writes it, such as
   `llama3.2:3b`, and press Return.
 - **Select a model** to see every version of it rated for your Mac, with the memory it needs, the
@@ -205,10 +220,10 @@ Right-click a repository to **Edit…** or **Remove** it. Models you downloaded 
 ### See what's installed, and free up space
 
 <p align="center">
-  <img src="docs/images/models-installed.png" width="800" alt="The Installed list in the Models window: one chat model marked Selected, three image models and their shared parts, each with buttons to use, show in Finder or delete, and the total size and free disk space at the bottom.">
+  <img src="docs/images/models-installed.png" width="800" alt="The Installed list in the Models window: one chat model marked Selected, three image models and their shared parts, each model with its tag from Hugging Face and buttons to use, show in Finder or delete, and the total size and free disk space at the bottom.">
 </p>
 
-**Installed** lists every chat model and image model on your Mac: its size, whether it is
+**Installed** lists every chat model and image model on your Mac: its tag and size, whether it is
 **In memory** right now or only **Selected**, what they take together and how much disk is free.
 Each row has buttons to use the model, show its file in Finder and delete it. SpeedRacer asks before
 deleting, and unloads a model that is in memory first. **Manage Installed Models…** in the chat
@@ -251,8 +266,10 @@ Open SpeedRacer → **Settings…** (⌘,).
 - **Restore Defaults** puts this tab back the way a new install has it.
 
 Word choice, thinking and reply length apply from your next message. A change under Loading reloads
-the model before your next message. Automations use the loading settings too, except context size;
-their word choice is set by SpeedRacer for dependable tool use.
+the model before your next message. Automations and workflows use the loading settings too, except
+context size. An automation's word choice is set by SpeedRacer for dependable tool use. A workflow
+follows your word choice, and each step that writes has its own switch for thinking, under **More
+options**.
 
 **Engine** shows which llama.cpp build is in use. **Check for Update** fetches a newer build of the
 one SpeedRacer installed. You can also point SpeedRacer at your own `llama-server`, open the engine's
@@ -275,7 +292,9 @@ They need macOS 26 or later.
 1. Click **Install Image Engine**. SpeedRacer downloads stable-diffusion.cpp, about 50 MB from the
    project's releases on GitHub, checked against its published checksum.
 2. Click **Browse Image Models…**. Search, select a model and click **Download**. Each file is rated
-   **Fits**, **Tight fit** or **Too large** for your Mac's memory, and one is recommended.
+   **Fits**, **Tight fit** or **Too large** for your Mac's memory, and one is recommended. The **Every
+   Kind** menu under the search box lists only models that make pictures, or only those that change
+   one and keep its person and scene.
    A good first model is **FLUX.2 klein 4B**: search for `flux.2 klein`, choose a 4B one, and
    download a file without “base” in its name (a base edition takes about five minutes a picture).
    It makes a 1024 × 1024 picture in under a minute on an M3 Pro, and it can change a picture while
@@ -345,7 +364,7 @@ settings that made it. Under a picture:
      models made for editing can do this: FLUX.2 klein (4B and 9B), FLUX.3 Klein, FLUX.1 Kontext and
      Qwen Image Edit.
    - **Draw Over It**: the new picture is drawn on top of the old one, in the same shape. **Change**
-     (20 to 90 percent) sets how far it may move from it: the layout and colours carry over, but a
+     (20 to 90 percent) sets how far it may move from it: the layout and colors carry over, but a
      face drifts further the more change you allow. The less change you allow, the quicker it is,
      since the early steps are skipped. Every model can do this except Qwen Image Edit.
 3. In the box at the bottom, type what you want in place of any earlier prompt, and press Return.
@@ -405,11 +424,102 @@ only those that fit.
 
 ### Sharing memory
 
-Chat, automations and pictures share your Mac's memory. The image model loads when you ask for a
-picture and unloads after 5 idle minutes (change this in Settings → Images). When a model won't fit
-beside another one that is sitting idle, SpeedRacer unloads the idle one, and it loads again when it
-is next needed. Nothing in the middle of an answer, a job or a picture is interrupted: the request
-that needs the room is turned down with the reason, to try again afterwards.
+Chat, automations, workflows and pictures share your Mac's memory. The image model loads when you
+ask for a picture and unloads after 5 idle minutes (change this in Settings → Images). When a model
+won't fit beside another one that is sitting idle, SpeedRacer unloads the idle one, and it loads
+again when it is next needed.
+
+Nothing in the middle of an answer, a job or a picture is interrupted. Whatever needs the room waits
+its turn, and says what for, such as *Waiting: a picture is being made*. A message you send or a
+picture you ask for goes before a workflow's next step, and all of these go before automations that
+are still in line.
+
+## Workflows
+
+<p align="center">
+  <img src="docs/images/workflows.jpg" width="800" alt="The Workflows window with a finished run. From the words a small red lighthouse on a rocky shore, step 1 wrote a detailed prompt, step 2 drew a red lighthouse on rocks by the sea, and step 3 changed that picture to a snowy winter night with the lamp lit.">
+  <br>
+  <sub>One run of a workflow with three steps, 2.8 minutes on an M3 Pro: a chat model turns a few
+  words into a prompt, an image model draws it, and the last step makes it a winter night.</sub>
+</p>
+
+A workflow is a row of steps, each done by a model you choose for it. What one step makes, the next
+one works from. It is for things you make often in the same way: a few words turned into a detailed
+prompt, a picture and an edited copy of it, or notes turned into a handout.
+
+Open **Workflows** with the button of three linked dots at the top right of the chat window, or
+View → **Workflows…** (⇧⌘F).
+
+A workflow runs when you press **Run**, and doesn't touch your files. For a job that works with files
+or websites, or that should run by itself, set up an [automation](#automations) instead.
+
+### Set up a workflow
+
+1. Click **+ New Workflow** and choose a kind. **Images** ends in a picture: its steps write prompts,
+   make pictures and change them. **Other** takes any [steps](#the-steps) in any order, PDFs
+   included.
+2. Say what should happen first, and choose the model that should do it. The models on your Mac that
+   can do the step are listed, with one already chosen. **Find a Model…** opens the window for getting
+   models, narrowed to the kind you need: download one there, click **Use in Workflow**, and you are
+   back at your step.
+3. In the box, say what to write, draw or change. Turn on **Ask for this each time it is run** for
+   words that are different every time.
+4. Under **What it works from**, choose what the step is given: what you type when you run the
+   workflow, or what earlier steps made. To begin with, it is given what the step before it made.
+5. Click **Continue** to go on. On the last step, **Add Another Step** puts one more after it. In an
+   **Images** workflow that button appears once a step makes a picture.
+6. Give the workflow a name and click **Finish**. If something is still missing, such as a model, the
+   workflow says so and offers to put it right.
+
+<p align="center">
+  <img src="docs/images/workflow-setup.png" width="800" alt="Setting up an Images workflow. The steps are in a row at the top, with step 2, Make a Picture, chosen. Below it, a list of what should happen next, and the image models on this Mac that can do it, each with its tag from Hugging Face, the memory it needs and how long a picture takes.">
+</p>
+
+You can stop half way: a workflow that isn't finished stays in the list. To change one later, open its
+**Setup** tab, which has the same pages and lets you add, move and remove steps. To delete one,
+right-click it in the list and choose **Delete Workflow…**.
+
+### The steps
+
+| Step | Done by | What it does |
+| --- | --- | --- |
+| **Write a Prompt** | A chat model | Turns a few words into a detailed prompt, written for the image model that will draw it |
+| **Make a Picture** | An image model | Draws a picture from a prompt |
+| **Change a Picture** | An image model | Changes the picture from an earlier step, or one you choose from the gallery when you run it. As in Images, you can [keep its person and scene or draw over it](#change-a-picture) |
+| **Write Text** | A chat model | Writes, rewrites, summarizes or translates |
+| **Create a PDF** | SpeedRacer, or a chat model that designs the page | Puts texts and pictures from earlier steps in a PDF |
+
+### Run a workflow
+
+On the **Run** tab, type what the workflow asks for and click **Run** (⌘Return). What each step makes
+appears as it is made. You can close the window, or carry on in another one, while it works.
+
+- **Stop** (⌘.) ends the run. What the finished steps made is kept, but a text that is still being
+  written is not.
+- **Redo from Here**, beside a step, does that step and the ones after it again, the way the workflow
+  is set up now. The run you had stays below the new one, so you can compare the two.
+- Every run is kept until you delete it. The **…** menu at its right has **Use What Was Typed**, to
+  start again from the same words, and **Delete Run…**. The PDFs a run made go to the Trash with it.
+- Pictures are also in the gallery of the Images window (**Show in Images**), and stay there when the
+  run is deleted. PDFs have **Open**, **Save As…** and **Show in Finder**.
+
+One workflow runs at a time. Its models are loaded one after another, so each has to fit in your Mac's
+memory on its own, but not beside the others.
+
+### PDFs
+
+No AI model makes PDFs by itself, so SpeedRacer makes them. **Page design**, in a **Create a PDF**
+step, decides how they look:
+
+- **SpeedRacer's own** sets the text with its headings, lists, tables and pictures, in a **Modern** or
+  a **Classic** look. It needs no model, takes a moment, and doesn't shorten or reword your text.
+- **Designed by a text model** has a chat model lay out the page, for flyers, menus and one-page
+  sheets. Say what it should look like: “a one-page flyer with a dark green header and two columns”.
+  Larger models are better at it. If more than about a tenth of your words are missing from the
+  result, or the model's page can't be used, the run says so. A few lines, such as a date, can go
+  missing without a note, so compare the PDF with your text.
+
+**More options** has the paper size, US Letter or A4, and page numbers.
 
 ## Automations
 
@@ -517,19 +627,21 @@ SpeedRacer may access it. Click **Allow**.
 
 An automation that uses your chat model shares it with chat. Any other model is loaded separately
 when a run starts and unloaded after a few idle minutes (Settings → Automations). SpeedRacer warns
-you when that model and your chat model won't fit in memory together.
+you when that model and your chat model won't fit in memory together: the automation then runs only
+while your chat model isn't loaded.
 
 A small model (around 4 billion parameters) handles one-step jobs well but may stop early on jobs
 with several parts. Larger models, or thinking turned on, do better.
 
 ## Privacy and your data
 
-- Your chats, pictures, automations and models are kept on your Mac, in
-  `~/Library/Application Support/SpeedRacer`.
+- Your chats, pictures, workflows, automations and models are kept on your Mac, in
+  `~/Library/Application Support/SpeedRacer`. So are the texts and PDFs your workflows made.
 - The engines run on your Mac and accept connections only from it.
 - SpeedRacer goes online only to download the engines (from GitHub), to browse and download models
   (from Hugging Face, the Ollama Library and repositories you add), and to reach the websites you
-  let an automation use. There is no account, and nothing is collected for analytics.
+  let an automation use. A model you downloaded from Hugging Face with version 1.0.0 is looked up
+  there once more, to get its tag. There is no account, and nothing is collected for analytics.
 - Saved logins are kept in the macOS keychain. A repository's access token is kept in a settings file
   that only your user account can read.
 - Pictures are saved as plain PNG files. The prompt and settings are kept beside them in SpeedRacer's
@@ -543,11 +655,13 @@ with several parts. Larger models, or thinking turned on, do better.
 | ⌘N | New chat |
 | ⇧⌘M | Open Models |
 | ⇧⌘I | Open Images |
+| ⇧⌘F | Open Workflows |
 | ⇧⌘A | Open Automations |
 | ⌘, | Open Settings |
-| Return | Send a message, or make a picture |
+| Return | Send a message, or make a picture. In a workflow's boxes, start a new line |
 | Option-Return | Start a new line |
-| ⌘. | Stop the answer or picture being made |
+| ⌘Return | Run the workflow |
+| ⌘. | Stop the answer, picture or workflow being made |
 
 ## Good to know
 
@@ -566,6 +680,8 @@ with several parts. Larger models, or thinking turned on, do better.
   at a time. There is no painting over part of a picture, and no upscaling. On macOS 14 or 15,
   making pictures needs an image engine you build yourself (see the
   [developer page](docs/DEVELOPMENT.md#limits)).
+- **Workflows** run one at a time, and only when you press **Run**. Their chat models read text only:
+  they can't look at a picture an earlier step made. A picture to start from has to be in the gallery.
 - **Automations** work with files, folders and websites. They can't run commands, control other apps
   or look at images: a picture is judged by its name, size and where it came from.
 - **Saved logins** work through plain web requests, not a browser. Sites that need JavaScript to sign
@@ -579,11 +695,11 @@ with several parts. Larger models, or thinking turned on, do better.
 
 **To update**, quit SpeedRacer first (SpeedRacer → **Quit SpeedRacer**, or ⌘Q; closing its windows
 leaves it running). Then download the new version and drag it to Applications, replacing the old
-one. Your chats, models, pictures and settings are kept. Because SpeedRacer isn't notarized or
-signed with an Apple Developer ID, macOS treats each new version as a new app: it asks you to
-confirm opening it again ([as the first time](#the-first-time-you-open-it)), asks again before an
-automation uses Downloads, Desktop or Documents, and may ask for your password the first time an
-automation uses a saved login.
+one. Your chats, models, pictures, workflows, automations and settings are kept. Because SpeedRacer
+isn't notarized or signed with an Apple Developer ID, macOS treats each new version as a new app: it
+asks you to confirm opening it again ([as the first time](#the-first-time-you-open-it)), asks again
+before an automation uses Downloads, Desktop or Documents, and may ask for your password the first
+time an automation uses a saved login.
 
 **To uninstall**:
 
@@ -592,7 +708,7 @@ automation uses a saved login.
    “SpeedRacer login”, and delete the items it finds.) If you turned on **Open SpeedRacer at login**,
    turn it off in Settings → Automations.
 2. Quit SpeedRacer and move it from Applications to the Trash.
-3. To delete everything it kept (chats, models, pictures and automations), choose Go → **Go to
+3. To delete everything it kept (chats, models, pictures, workflows and automations), choose Go → **Go to
    Folder…** in the Finder, enter `~/Library/Application Support/SpeedRacer`, and move that folder to
    the Trash. Models take the most space, so this frees the most.
 

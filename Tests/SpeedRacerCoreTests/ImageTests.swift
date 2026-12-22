@@ -506,6 +506,8 @@ private func gguf(_ names: [String], type: UInt32 = 8, declared: UInt64? = nil, 
         // The same model split into parts, one folder each.
         #expect(!HuggingFaceRepository.mayBeWholeImageModel("unet/diffusion_pytorch_model.safetensors"))
         #expect(!HuggingFaceRepository.mayBeWholeImageModel("text_encoder_2/model.safetensors"))
+        #expect(!HuggingFaceRepository.mayBeWholeImageModel("split_files/text_encoders/qwen_3_8b.safetensors"))
+        #expect(HuggingFaceRepository.mayBeWholeImageModel("split_files/diffusion_models/flux-2-klein-4b.safetensors"))
         #expect(!HuggingFaceRepository.mayBeWholeImageModel("vae/diffusion_pytorch_model.fp16.safetensors"))
         // Kinds of model that need more than a prompt, and files the engine cannot read.
         #expect(!HuggingFaceRepository.mayBeWholeImageModel("sd-v1-5-inpainting.safetensors"))
@@ -859,15 +861,15 @@ private enum Bare {
     }
 
     @Test func namesTheFamilyOfARepackedModel() {
-        #expect(HuggingFaceRepository.family(fromBaseModels: ["gguf", "base_model:Tongyi-MAI/Z-Image-Turbo", "base_model:quantized:Tongyi-MAI/Z-Image-Turbo"]) == "Z-Image Turbo")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["gguf", "base_model:Tongyi-MAI/Z-Image-Turbo", "base_model:quantized:Tongyi-MAI/Z-Image-Turbo"])?.label == "Z-Image Turbo")
         // The full Z-Image model is not one the app runs, so its repacked copies are not listed for browsing.
         #expect(HuggingFaceRepository.family(fromBaseModels: ["gguf", "base_model:Tongyi-MAI/Z-Image"]) == nil)
-        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.1-schnell"]) == "FLUX.1")
-        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.2-klein-4B"]) == "FLUX.2 klein")
-        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.2-klein-9B"]) == "FLUX.2 klein 9B")
-        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:quantized:black-forest-labs/flux-3-image-klein"]) == "FLUX.3 Klein")
-        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:quantized:black-forest-labs/FLUX.1-Kontext-dev"]) == "FLUX.1 Kontext")
-        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:quantized:Qwen/Qwen-Image-Edit-2511"]) == "Qwen Image Edit")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.1-schnell"])?.label == "FLUX.1")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.2-klein-4B"])?.label == "FLUX.2 klein")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:black-forest-labs/FLUX.2-klein-9B"])?.label == "FLUX.2 klein 9B")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:quantized:black-forest-labs/flux-3-image-klein"])?.label == "FLUX.3 Klein")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:quantized:black-forest-labs/FLUX.1-Kontext-dev"])?.label == "FLUX.1 Kontext")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:quantized:Qwen/Qwen-Image-Edit-2511"])?.label == "Qwen Image Edit")
         #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:Qwen/Qwen-Image"]) == nil)
         #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:finetune:black-forest-labs/flux-3-image-klein-pup"]) == nil)
     }

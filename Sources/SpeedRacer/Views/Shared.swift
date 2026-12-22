@@ -46,6 +46,162 @@ struct VerdictBadge: View {
     }
 }
 
+extension ModelTask {
+    var symbol: String {
+        switch tag {
+        case "text-generation": return "text.alignleft"
+        case "image-text-to-text", "image-to-text", "visual-question-answering", "document-question-answering": return "text.below.photo"
+        case "any-to-any": return "square.on.circle"
+        case "translation": return "character.bubble"
+        case "text-to-image": return "paintbrush"
+        case "image-to-image", "image-text-to-image": return "photo.on.rectangle"
+        case "text-to-speech", "text-to-audio", "automatic-speech-recognition", "audio-text-to-text": return "waveform"
+        case "text-to-video", "image-to-video", "image-text-to-video", "video-text-to-text": return "film"
+        default: return "tag"
+        }
+    }
+
+    /// Everything the app can say about the tag, for a tooltip.
+    var help: String {
+        ["Tagged “\(label)” on its hub.", explanation, useNote].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+/// The tag a model's repository has on its hub, as the hub shows it: "Image-to-Image".
+struct TaskPill: View {
+    let task: ModelTask
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: task.symbol)
+                .imageScale(.small)
+            Text(task.label)
+                .lineLimit(1)
+        }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(.quaternary.opacity(0.6), in: Capsule())
+        .fixedSize()
+        .help(task.help)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Kind: \(task.label)")
+    }
+}
+
+/// A model's tag with what it means, for the top of the model's page.
+struct TaskLine: View {
+    let task: ModelTask?
+    /// What the app knows the model can do from the file itself, which goes before what its tag says.
+    var about: String?
+    /// False once it is known that nothing in the repository runs here, whatever the app does with other models like it.
+    var canRun = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let task { TaskPill(task: task) }
+                Text(meaning)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if about == nil, canRun, let task, task.use == .poorFit, let note = task.useNote {
+                Label(note, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private var meaning: String {
+        if let about { return about }
+        guard let task else { return "Its uploader gave it no tag saying what it is for. The model page may say." }
+        let known = [task.explanation, task.use == .poorFit || !canRun ? nil : task.useNote].compactMap { $0 }
+        return known.isEmpty ? "SpeedRacer does not know this tag. The model page may say more." : known.joined(separator: " ")
+    }
+}
+
+/// Narrows a search for chat models to those with one of the hub's tags, and says what the chosen tag means.
+struct TaskFilter: View {
+    @Binding var task: ModelTask?
+    /// Models for pictures are found in a window of their own. This is told which kind to look for there.
+    let openImageModels: (ImageModelPurpose) -> Void
+
+    var body: some View {
+        FilterMenu(title: task?.label ?? "Every Kind", symbol: task?.symbol ?? "tag",
+                   help: "Show only models with one of the hub's tags, which say what a model is for",
+                   note: task.map { [$0.explanation, $0.use == .poorFit ? $0.useNote : nil, "Models without a tag are not listed."].compactMap { $0 }.joined(separator: " ") }) {
+            Picker("Kind", selection: $task) {
+                Text("Every Kind").tag(ModelTask?.none)
+                ForEach(ModelTask.textFilters, id: \.self) { choice in
+                    Label(choice.label, systemImage: choice.symbol).tag(ModelTask?.some(choice))
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            Section("In Image Models") {
+                ForEach(ImageModelPurpose.allCases) { purpose in
+                    Button { openImageModels(purpose) } label: { Label("\(purpose.task.label)…", systemImage: purpose.task.symbol) }
+                }
+            }
+        }
+    }
+}
+
+/// Narrows a search for image models to those that can do one thing.
+struct PurposeFilter: View {
+    @Binding var purpose: ImageModelPurpose?
+
+    var body: some View {
+        FilterMenu(title: purpose?.label ?? "Every Kind", symbol: purpose?.task.symbol ?? "tag",
+                   help: "Show only models that can do one thing", note: purpose?.explanation) {
+            Picker("Kind", selection: $purpose) {
+                Text("Every Kind").tag(ImageModelPurpose?.none)
+                ForEach(ImageModelPurpose.allCases) { choice in
+                    Label("\(choice.label) (\(choice.task.label))", systemImage: choice.task.symbol).tag(ImageModelPurpose?.some(choice))
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+    }
+}
+
+/// A small menu under a search field, with a line about what is chosen.
+private struct FilterMenu<Choices: View>: View {
+    let title: String
+    let symbol: String
+    let help: String
+    let note: String?
+    @ViewBuilder let choices: Choices
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Menu {
+                choices
+            } label: {
+                Label(title, systemImage: symbol)
+                    .labelStyle(.titleAndIcon)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(help)
+            .accessibilityLabel("Kind of model")
+            .accessibilityValue(title)
+            if let note {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+            }
+        }
+    }
+}
+
 /// A bar showing how much of the Mac's model memory a model would take.
 struct MemoryBar: View {
     let estimate: RunEstimate
@@ -289,3 +445,40 @@ extension View {
 /// Xcode. Naming the wrapper type through an alias gives the same behavior and also builds
 /// with just the Command Line Tools.
 typealias ViewState = SwiftUI.State
+
+/// A box for a text of several lines, which grows with the text. Return starts a new line in it. In a text field it does not: there
+/// it presses the window's highlighted button, or selects everything that was typed.
+struct TextBox: View {
+    /// What it is for, for VoiceOver.
+    let title: String
+    @Binding var text: String
+    var prompt = ""
+    let lines: ClosedRange<Int>
+
+    var body: some View {
+        // The same text once more, out of sight. An editor takes whatever height it is given, and this one knows how much that should be.
+        Text(text.isEmpty || text.hasSuffix("\n") ? text + " " : text)
+            .lineLimit(lines)
+            .padding(.horizontal, 5)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .hidden()
+            .overlay(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text(prompt)
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 5)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay {
+                TextEditor(text: $text)
+                    .scrollContentBackground(.hidden)
+                    .accessibilityLabel(title)
+            }
+            .font(.body)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 8)
+            .background(.background, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+    }
+}

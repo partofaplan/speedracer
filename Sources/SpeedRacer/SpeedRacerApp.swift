@@ -23,6 +23,7 @@ struct SpeedRacerApp: App {
                 OpenModelsCommand()
                 OpenAutomationsCommand()
                 OpenImagesCommand()
+                OpenWorkflowsCommand()
             }
         }
 
@@ -53,6 +54,13 @@ struct SpeedRacerApp: App {
                 .frame(minWidth: 940, minHeight: 520)
         }
         .defaultSize(width: 1180, height: 720)
+
+        Window("Workflows", id: "workflows") {
+            WorkflowsView()
+                .environment(state)
+                .frame(minWidth: 900, minHeight: 560)
+        }
+        .defaultSize(width: 1080, height: 760)
 
         // Automations keep running with every window closed; this is how to reach them then.
         MenuBarExtra("SpeedRacer", systemImage: state.automations.working == nil ? "bolt.horizontal" : "bolt.horizontal.fill",
@@ -86,6 +94,15 @@ private struct OpenImagesCommand: View {
     }
 }
 
+private struct OpenWorkflowsCommand: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Workflows…") { openWindow(id: "workflows") }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+    }
+}
+
 private struct OpenModelsCommand: View {
     @Environment(\.openWindow) private var openWindow
 
@@ -109,6 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         // Each engine is a child process holding gigabytes of memory: never leave one behind.
         MainActor.assumeIsolated {
+            AppState.shared.saveUnfinishedAnswer()
+            AppState.shared.workflows.shutDown()
             AppState.shared.engine.stopImmediately()
             AppState.shared.automations.shutDown()
             AppState.shared.images.shutDown()

@@ -155,10 +155,11 @@ struct ImageCenterLiveTests {
 
         // Another engine that needs the room gets it; one that does not leaves the image model alone.
         let budget = state.hardware.modelBudgetBytes
-        #expect(await center.giveWay(toBytes: 1_000_000_000, budget: budget) == nil)
+        #expect(try await state.hasRoom(for: 1_000_000_000, in: .jobs, as: .automation, unloading: [.image]))
         #expect(center.engine.loadedModelPath == model.id)
-        #expect(await center.giveWay(toBytes: budget, budget: budget) == nil)
+        #expect(try await state.hasRoom(for: budget, in: .jobs, as: .automation, unloading: [.image]) == false)
         #expect(center.engine.loadedModelPath == nil)
+        #expect(try await state.hasRoom(for: budget, in: .jobs, as: .automation, unloading: [.image]))
 
         // Deleting a picture removes its file; deleting the model removes it from the library.
         center.delete(again)

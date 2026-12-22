@@ -39,7 +39,8 @@ final class DownloadJob {
             ModelLibrary.record(
                 DownloadRecord(name: name.replacingOccurrences(of: "-GGUF", with: "", options: .caseInsensitive),
                                source: repository.name, parameterCount: variant.spec.parameterCount,
-                               activeFraction: variant.spec.activeFraction, quantization: variant.spec.quantization),
+                               activeFraction: variant.spec.activeFraction, quantization: variant.spec.quantization,
+                               task: model.task, isTaskKnown: true),
                 forRelativePath: Self.relativePath(of: installed, in: AppPaths.models))
         }
     }
@@ -50,7 +51,7 @@ final class DownloadJob {
         let extras = parts.compactMap { part in hub.url(for: part).map { (part, VariantFile(url: $0, fileName: part.fileName, bytes: part.bytes)) } }
         self.init(files: [variant.file] + extras.map(\.1), headers: variant.headers,
                   folder: Self.folder(repository: repository, modelID: model.id, root: AppPaths.imageModels)) { installed in
-            ImageLibrary.record(ImageDownloadRecord(name: variant.label, source: repository.name, spec: variant.spec),
+            ImageLibrary.record(ImageDownloadRecord(name: variant.label, source: repository.name, spec: variant.spec, task: model.task, isTaskKnown: true),
                                 forRelativePath: Self.relativePath(of: installed, in: AppPaths.imageModels))
         }
         for (part, file) in extras { otherFolders[Self.sanitize(file.fileName)] = part.folder }

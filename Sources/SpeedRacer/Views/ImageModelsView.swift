@@ -33,6 +33,7 @@ struct ImageModelsView: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)
         } detail: {
             VStack(spacing: 0) {
+                WorkflowSearchBanner(forPictures: true)
                 // The add-ons page is about one model, and says what that model needs in its own heading.
                 if source != .addOns {
                     ImageHardwareSummary()
@@ -46,7 +47,7 @@ struct ImageModelsView: View {
                 case .repository(let id):
                     if let hub = hubs.first(where: { $0.id == id }) {
                         ImageHubPane(config: hub)
-                            .id(hub)
+                            .id(PaneID(repository: hub, visit: state.imageBrowserVisit))
                     } else {
                         ContentUnavailableView("Repository removed", systemImage: "questionmark.folder")
                     }
@@ -58,6 +59,7 @@ struct ImageModelsView: View {
         .navigationTitle("Image Models")
         .onAppear {
             state.refreshLibrary()
+            state.learnMissingTags()
             if state.images.installed.isEmpty, state.imageBrowserSource == .installed, let first = hubs.first {
                 state.imageBrowserSource = .repository(first.id)
             }
@@ -139,6 +141,7 @@ struct InstalledImageRow: View {
                 HStack(spacing: 8) {
                     Text(model.name).font(.headline).lineLimit(1)
                     ModelStatusPill(isLoaded: state.images.engine.loadedModelPath == model.id, isSelected: isSelected)
+                    if let task = model.task { TaskPill(task: task) }
                 }
                 Text(ImageModelText.facts(model.spec, extra: [model.source] + (addOnsOn > 0 ? ["\(addOnsOn) add-on\(addOnsOn == 1 ? "" : "s") on"] : [])))
                     .font(.callout)
@@ -160,7 +163,10 @@ struct InstalledImageRow: View {
                 }
             }
             Spacer(minLength: 8)
-            if model.isReady {
+            if model.isReady, let step = state.workflows.searchingStep(wanting: model) {
+                UseInWorkflowButton { state.workflows.choose(model, for: step.id) }
+                    .disabled(!estimate.fits)
+            } else if model.isReady {
                 Button(isSelected ? "Make Pictures" : "Use") {
                     state.images.select(model)
                     openWindow(id: "images")
@@ -377,17 +383,23 @@ struct ImageHubPane: View {
     }
 
     private var searchBar: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search image models", text: $query)
-                .textFieldStyle(.plain)
-                .onSubmit { search(immediately: true) }
-                .onChange(of: query) { search(immediately: false) }
-            if isSearching { ProgressView().controlSize(.small) }
+        @Bindable var state = state
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search image models", text: $query)
+                    .textFieldStyle(.plain)
+                    .onSubmit { search(immediately: true) }
+                    .onChange(of: query) { search(immediately: false) }
+                if isSearching { ProgressView().controlSize(.small) }
+            }
+            .padding(7)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
+            PurposeFilter(purpose: $state.imageBrowserPurpose)
+                .font(.callout)
         }
-        .padding(7)
-        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
         .padding(10)
+        .onChange(of: state.imageBrowserPurpose) { search(immediately: true) }
     }
 
     @ViewBuilder private var results: some View {
@@ -402,7 +414,13 @@ struct ImageHubPane: View {
         } else if models.isEmpty, isSearching || !hasSearched {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if models.isEmpty {
-            ContentUnavailableView("No models found", systemImage: "magnifyingglass", description: Text(emptyMessage))
+            ContentUnavailableView {
+                Label("No models found", systemImage: "magnifyingglass")
+            } description: {
+                Text(emptyMessage)
+            } actions: {
+                if state.imageBrowserPurpose != nil { Button("Look at Every Kind") { state.imageBrowserPurpose = nil } }
+            }
         } else {
             List(models, selection: $selection) { model in
                 ImageRepoModelRow(model: model)
@@ -414,21 +432,28 @@ struct ImageHubPane: View {
 
     private var emptyMessage: String {
         let text = query.trimmingCharacters(in: .whitespaces)
+        let kind: String
+        switch state.imageBrowserPurpose {
+        case .drawing: kind = " for making pictures"
+        case .changing: kind = " for changing pictures"
+        case nil: kind = ""
+        }
         return text.isEmpty
-            ? "This hub lists no image models SpeedRacer can run."
-            : "No image models that SpeedRacer may be able to run match “\(text)”."
+            ? "This hub lists no image models\(kind) that SpeedRacer can run."
+            : "No image models\(kind) that SpeedRacer may be able to run match “\(text)”."
     }
 
     private func search(immediately: Bool) {
         searchTask?.cancel()
         let text = query
+        let purpose = state.imageBrowserPurpose
         searchTask = Task {
             if !immediately { try? await Task.sleep(for: .milliseconds(350)) }
             guard !Task.isCancelled else { return }
             isSearching = true
             defer { if !Task.isCancelled { isSearching = false } }
             do {
-                let found = try await HuggingFaceRepository(config: config).searchImageModels(text)
+                let found = try await HuggingFaceRepository(config: config).searchImageModels(text, for: purpose)
                 guard !Task.isCancelled else { return }
                 models = found
                 error = nil
@@ -458,6 +483,7 @@ private struct ImageRepoModelRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            if let task = model.task { TaskPill(task: task) }
         }
         .padding(.vertical, 3)
     }
@@ -546,6 +572,7 @@ struct ImageModelDetailView: View {
             }
             Text(headerFacts)
                 .foregroundStyle(.secondary)
+            TaskLine(task: model.task, about: detail?.variants.first.map { $0.spec.family.abilities }, canRun: detail?.variants.isEmpty != true)
         }
     }
 
@@ -713,7 +740,9 @@ private struct ImageVariantAction: View {
     let estimate: ImageEstimate
 
     var body: some View {
-        if let installed = state.installedImageModel(for: variant, of: model) {
+        if let installed = state.installedImageModel(for: variant, of: model), let step = state.workflows.searchingStep(wanting: installed) {
+            UseInWorkflowButton { state.workflows.choose(installed, for: step.id) }
+        } else if let installed = state.installedImageModel(for: variant, of: model) {
             Button(state.settings.images.selectedModelPath == installed.id ? "Make Pictures" : "Use") {
                 state.images.select(installed)
                 openWindow(id: "images")

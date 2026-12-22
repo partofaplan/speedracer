@@ -9,7 +9,7 @@ public struct ImageBasis: Codable, Hashable, Sendable {
         /// The model looks at the picture and draws a new one with the same person and place, changed as
         /// the prompt says. Only models made for editing can do this.
         case keep
-        /// The new picture is drawn over the old one: its layout and colours carry over, more or less.
+        /// The new picture is drawn over the old one: its layout and colors carry over, more or less.
         /// Any model can do this.
         case redraw
 
@@ -65,6 +65,37 @@ public struct ImageBasis: Codable, Hashable, Sendable {
     }
 }
 
+/// What an image model is looked for to do.
+///
+/// A search goes by what a model's family can do. The hub's tag names one job only, and the most downloaded
+/// models for changing a picture carry the tag of models that draw one.
+public enum ImageModelPurpose: String, CaseIterable, Identifiable, Sendable {
+    case drawing, changing
+
+    public var id: String { rawValue }
+
+    /// The hub's tag for it.
+    public var task: ModelTask { self == .drawing ? .textToImage : .imageToImage }
+
+    /// Whether a model with this tag is meant for it, which is all there is to go by when its family is not known.
+    public func suits(_ task: ModelTask) -> Bool {
+        self == .drawing ? task == .textToImage : task == .imageToImage || task == .imageTextToImage
+    }
+
+    public var label: String { self == .drawing ? "Makes Pictures" : "Changes Pictures" }
+
+    public var explanation: String {
+        switch self {
+        case .drawing: return "Models that draw a picture from a prompt."
+        case .changing: return "Models that change a picture and keep the person and scene in it. Many are tagged \(ModelTask.textToImage.label), so this goes by what each model can do."
+        }
+    }
+
+    public func suits(_ family: ImageFamily) -> Bool {
+        self == .drawing ? !family.needsStartingPicture : family.keepsPersonAndScene
+    }
+}
+
 extension ImageFamily {
     /// Whether models of this family can be shown a picture and asked for a new one with the same
     /// person and place. These are the families made for editing; the others only draw.
@@ -82,6 +113,15 @@ extension ImageFamily {
         case .qwenImageEdit: return true
         case .sd1, .sd2, .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext: return false
         }
+    }
+
+    /// What models of this family can be asked for, in a sentence. The hub's tag names one job only, and
+    /// several of these do more than the one they are tagged with.
+    public var abilities: String {
+        if needsStartingPicture { return "Changes a picture and keeps the person and scene in it. It does not draw from a prompt alone." }
+        return keepsPersonAndScene
+            ? "Draws from a prompt, and can change a picture while keeping the person and scene in it."
+            : "Draws from a prompt. It can draw over an earlier picture, but does not keep the person in it."
     }
 }
 

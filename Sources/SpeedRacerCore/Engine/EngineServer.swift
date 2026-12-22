@@ -28,6 +28,8 @@ public final class EngineServer {
     public private(set) var loadOptions = LoadOptions()
 
     @ObservationIgnored private var process: Process?
+    /// Finishes when every process that was told to end has done so.
+    @ObservationIgnored private var ending: Task<Void, Never>?
     @ObservationIgnored private var endpointValue: EngineEndpoint?
     /// Increases on every start or stop, so a slow start can tell it has been superseded.
     @ObservationIgnored private var generation = 0
@@ -98,15 +100,24 @@ public final class EngineServer {
     /// Starts the server process and waits until it answers.
     ///
     /// `prepare` gets the port and the access key chosen for this launch and returns the command
-    /// line and any extra environment. `loaded` records what was loaded, once the process is running.
+    /// line and any extra environment. `loaded` records what is being loaded.
+    ///
+    /// Throws `CancellationError` when the task is cancelled, which also ends the process. Being replaced
+    /// or stopped by someone else while loading is an error with a message, not a cancellation.
     private func launch(binary: EngineBinary, model: URL, healthPath: String,
                         prepare: (_ port: Int, _ key: String) throws -> (arguments: [String], environment: [String: String]),
                         loaded: () -> Void) async throws {
-        await stop()
+        try Task.checkCancellation()
+        // The engine is claimed before the old process is waited for. Whoever looks meanwhile sees this model on its
+        // way in, not an empty engine, and a second start replaces this one instead of running beside it.
         generation += 1
         let myGeneration = generation
+        state = .loading(modelPath: model.path)
+        loaded()
         log.removeAll()
         partialLine = ""
+        await endProcess()
+        try await checkStillWanted(myGeneration)
 
         guard FileManager.default.fileExists(atPath: model.path) else {
             state = .failed(message: "The model file is missing: \(model.lastPathComponent)")
@@ -150,8 +161,6 @@ public final class EngineServer {
             Task { @MainActor in self?.processEnded(status: status, generation: myGeneration) }
         }
 
-        state = .loading(modelPath: model.path)
-        loaded()
         do {
             try process.run()
         } catch {
@@ -166,7 +175,7 @@ public final class EngineServer {
         // Large models can take minutes to read from disk.
         let deadline = Date().addingTimeInterval(15 * 60)
         while Date() < deadline {
-            guard generation == myGeneration else { throw CancellationError() }
+            try await checkStillWanted(myGeneration)
             if case .failed(let message) = state { throw EngineError(message) }
             if await Self.isHealthy(endpoint, path: healthPath) {
                 guard generation == myGeneration, process.isRunning else { continue }
@@ -179,6 +188,17 @@ public final class EngineServer {
         await stop()
         state = .failed(message: "The engine did not finish loading the model in time.")
         throw EngineError("The engine did not finish loading the model in time.")
+    }
+
+    /// Ends a launch that was cancelled, or that something else has taken the place of.
+    private func checkStillWanted(_ launch: Int) async throws {
+        guard generation == launch else {
+            throw Task.isCancelled ? CancellationError() : EngineError("The model was unloaded before it had finished loading.")
+        }
+        if Task.isCancelled {
+            await stop()
+            throw CancellationError()
+        }
     }
 
     static func arguments(model: URL, port: Int, contextSize: Int, options: LoadOptions) -> [String] {
@@ -213,22 +233,31 @@ public final class EngineServer {
     /// Unloads the model and ends the engine process.
     public func stop() async {
         generation += 1
+        let myGeneration = generation
         try? FileManager.default.removeItem(at: keyFile)
-        guard let process else {
-            if case .loading = state { state = .stopped }
-            if case .ready = state { state = .stopped }
-            return
-        }
+        if case .failed = state { return }
+        state = .stopped
+        await endProcess()
+        // A model may have started loading while this waited, and the file is that process's now.
+        if generation == myGeneration { try? FileManager.default.removeItem(at: pidFile) }
+    }
+
+    /// Asks the running process to end, and waits until it and any asked before it have: a few seconds at most.
+    ///
+    /// The waiting is a task of its own, so that a cancelled caller waits like any other.
+    private func endProcess() async {
+        let (process, earlier) = (self.process, ending)
         self.process = nil
         endpointValue = nil
-        state = .stopped
-        guard process.isRunning else { return }
-        process.terminate()
-        for _ in 0..<30 where process.isRunning {
-            try? await Task.sleep(for: .milliseconds(100))
+        if let process, process.isRunning { process.terminate() }
+        let task = Task {
+            await earlier?.value
+            guard let process else { return }
+            for _ in 0..<30 where process.isRunning { try? await Task.sleep(for: .milliseconds(100)) }
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         }
-        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        try? FileManager.default.removeItem(at: pidFile)
+        ending = task
+        await task.value
     }
 
     /// For app shutdown, where there is no time to wait.

@@ -12,7 +12,7 @@ public struct LocalFolderRepository: ModelRepository {
         URL(fileURLWithPath: (config.location as NSString).expandingTildeInPath, isDirectory: true)
     }
 
-    public func search(_ query: String) async throws -> [RepoModel] {
+    public func search(_ query: String, task: ModelTask?) async throws -> [RepoModel] {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw RepositoryError("The folder \(folder.path) does not exist.")

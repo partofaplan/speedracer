@@ -118,6 +118,23 @@ struct AutomationCenterTests {
         #expect(center.runs(for: automation.id).isEmpty && !AutomationStore.loadAutomations().contains { $0.id == automation.id })
     }
 
+    /// There is a moment between the queue and a run's first step, in which it is busy and can be stopped like at any other.
+    @Test func aRunIsBusyFromWhenItIsAskedForUntilItIsDone() async throws {
+        let automation = automation(asks: false)
+        script([])
+        center.runNow(automation.id)
+        while center.isBusy(automation.id) { await Task.yield() }
+        #expect(center.runs(for: automation.id).map(\.status) == [.finished])
+
+        script([])
+        center.runNow(automation.id)
+        await Task.yield()
+        center.stop(automation.id)
+        while center.isBusy(automation.id) { await Task.yield() }
+        #expect(center.runs(for: automation.id).map(\.status) == [.stopped, .finished])
+        center.delete(automation.id)
+    }
+
     @Test func dismissedPlansChangeNothing() async throws {
         try write("b.pdf", "B")
         let automation = automation(asks: true)
@@ -234,7 +251,7 @@ struct AutomationCenterTests {
 }
 
 /// A test's own folder in the temporary folder, removed when the test ends.
-private final class TemporaryFolder {
+final class TemporaryFolder {
     let url: URL
 
     init() throws {

@@ -34,7 +34,9 @@ struct SnapshotTests {
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: height),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: appearance)
-        let host = NSHostingView(rootView: view.environment(AppState.shared).frame(width: width, height: height))
+        // A window's own background is not among the views that are drawn here, so it is put behind them.
+        let host = NSHostingView(rootView: view.environment(AppState.shared).frame(width: width, height: height)
+            .background(Color(nsColor: .windowBackgroundColor)))
         window.contentView = host
         window.orderFrontRegardless()
         // Suspending, rather than blocking, lets the views' own tasks and network loads run meanwhile.
@@ -312,6 +314,200 @@ struct SnapshotTests {
             let other = model("QuantStack/Qwen-Image-GGUF", family: nil)
             try await render(ImageModelDetailView(model: other, config: hub), width: 760, height: 400, name: "31-image-detail-not-run", wait: 8)
         }
+    }
+
+    /// The Workflows window, from the first question to finished runs, in a scratch data folder that has no workflows yet.
+    /// The models that are in it are offered as they would be. What they make is stood in for here.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderWorkflows() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let center = state.workflows
+        guard center.workflows.isEmpty else { return }
+        func shot(_ name: String, width: CGFloat = 1080, height: CGFloat = 760, appearance: NSAppearance.Name = .aqua) async throws {
+            try await render(WorkflowsView(), width: width, height: height, name: name, appearance: appearance)
+        }
+        func settled() async throws { for _ in 0..<600 where center.working != nil { try await Task.sleep(for: .milliseconds(50)) } }
+
+        try await shot("40-workflows-start")
+        try await shot("40-workflows-start-dark", appearance: .darkAqua)
+        try await shot("40-workflows-start-small", width: 900, height: 560)
+
+        // Images: a prompt, a picture made from it, and a change to that picture.
+        center.add(.images)
+        let images = try #require(center.selectedID)
+        try await shot("41-wizard-prompt")
+        try await shot("41-wizard-prompt-dark", appearance: .darkAqua)
+        try await shot("41-wizard-prompt-small", width: 900, height: 560)
+        center.addStep(.makePicture, to: images)
+        try await shot("41-wizard-picture")
+        center.addStep(.changePicture, to: images)
+        try await shot("41-wizard-change")
+        try await shot("41-wizard-change-small", width: 900, height: 560)
+        let change = try #require(center.workflow(images)?.steps.last)
+        center.updateStep(change.id) { $0.instruction = "Make it a rainy evening, and light the lamps." }
+        center.page = .general
+        try await shot("41-wizard-name")
+        center.finishSetup(of: images)
+        try await shot("42-run-empty")
+
+        // Runs that finish, fail and are under way.
+        let prompt = "A small harbor town at dawn, fishing boats at rest on still water, pastel houses climbing a green hillside, soft golden light from the left, thin mist over the bay, painted in loose watercolor."
+        var hue: CGFloat = 0.55
+        center.scriptedWriter = { _ in prompt }
+        center.scriptedPainter = { request in
+            hue += 0.1
+            let picture = GeneratedImage(request: request, modelName: "flux-2-klein-4b", modelPath: "/models/klein", seconds: 41)
+            try state.images.add(picture, png: try self.samplePicture(width: request.width, height: request.height, hue: hue))
+            return picture
+        }
+        let workflow = try #require(center.workflow(images))
+        let isReady = center.problems(with: workflow).isEmpty
+        center.run(workflow, with: .init(text: "a harbor at dawn"))
+        try await settled()
+        try await shot("43-run-finished", height: 1300)
+        try await shot("43-run-finished-dark", height: 1300, appearance: .darkAqua)
+        center.scriptedPainter = { request in
+            if request.basis != nil { throw EngineError("The image engine stopped before the picture was done. It may have run out of memory.") }
+            let picture = GeneratedImage(request: request, modelName: "flux-2-klein-4b", modelPath: "/models/klein", seconds: 41)
+            try state.images.add(picture, png: try self.samplePicture(width: request.width, height: request.height, hue: 0.1))
+            return picture
+        }
+        center.run(workflow, with: .init(text: "an old bookshop on a corner, with a cat asleep in the window and books piled up to the ceiling behind it"))
+        try await settled()
+        try await shot("43-run-failed", height: 1300)
+        center.scriptedPainter = { request in
+            var job = ImageCenter.Job(request: request, modelName: "flux-2-klein-4b", workflowName: "Prompt, Picture and Edit")
+            job.progress = ImageProgress(stage: .drawing(step: 2, of: 4))
+            job.preview = try self.samplePicture(width: 128, height: 128, hue: 0.4)
+            state.images.showJob(job)
+            defer { state.images.showJob(nil) }
+            try await Task.sleep(for: .seconds(60))
+            throw CancellationError()
+        }
+        center.run(workflow, with: .init(text: "a red fox in fresh snow"))
+        try await Task.sleep(for: .seconds(0.5))
+        try await shot("43-run-drawing", height: 1000)
+        try await render(ImagesView(), width: 1120, height: 760, name: "43-images-window-meanwhile")
+        center.stop()
+        try await settled()
+        try await shot("43-run-stopped", height: 1000)
+
+        // The setup of a workflow that is there already.
+        center.page = .general
+        try await shot("44-setup-general")
+        center.page = .step(change.id)
+        try await shot("44-setup-change")
+        for (index, step) in workflow.steps.enumerated() {
+            center.page = .step(step.id)
+            try await render(WorkflowSetupView(workflow: workflow, showsOptions: true), width: 820, height: 1250, name: "44-setup-step-\(index + 1)-options")
+        }
+        center.updateStep(change.id) { $0.picture.use = .redraw }
+        if let redraw = center.workflow(images) {
+            center.page = .step(change.id)
+            try await render(WorkflowSetupView(workflow: redraw, showsOptions: true), width: 820, height: 1150, name: "44-setup-change-draw-over")
+        }
+        center.updateStep(change.id) { $0.picture.use = .keep }
+
+        // Other: a text, made into a PDF.
+        center.add(.other)
+        let other = try #require(center.selectedID)
+        try await shot("45-other-text")
+        center.addStep(.createPDF, to: other)
+        try await shot("45-other-pdf")
+        let pdf = try #require(center.workflow(other)?.steps.last)
+        center.setDesigned(true, for: pdf.id)
+        try await shot("45-other-pdf-designed", height: 1100)
+        center.setDesigned(false, for: pdf.id)
+        center.finishSetup(of: other)
+        center.scriptedWriter = { _ in
+            """
+            # Welcome to the Garden Crew
+
+            Thank you for giving your Saturday mornings to the community garden. This sheet has what you need for your first day.
+
+            ## What to bring
+
+            - Gloves and closed shoes
+            - A water bottle
+            - A hat, from May on
+
+            ## The first morning
+
+            | Time | What happens |
+            | --- | --- |
+            | 9:00 | Meet at the tool shed |
+            | 9:15 | Walk around the beds |
+            | 10:30 | Tea |
+
+            Ask anyone in a green apron if you are unsure. There is no wrong question on a first day.
+            """
+        }
+        if let workflow = center.workflow(other) {
+            center.run(workflow, with: .init(text: "a welcome sheet for new volunteers in a community garden"))
+            try await settled()
+            try await shot("46-other-finished", height: 1000)
+        }
+        // Something to put right first: a model that has gone, and one that was never chosen.
+        if let step = center.workflow(other)?.steps.first {
+            center.updateStep(step.id) { ($0.modelPath, $0.modelName) = ("/models/gone.gguf", "Old Writer 7B") }
+            try await shot("47-problems")
+            center.page = .step(step.id)
+            try await shot("47-problems-step")
+        }
+
+        // The model windows, while a model is being looked for on a step's behalf.
+        if let step = center.workflow(other)?.steps.first {
+            center.searchingStepID = step.id
+            state.browserSource = .installed
+            try await render(ModelBrowserView(), width: 1180, height: 700, name: "48-models-for-a-step")
+        }
+        center.searchingStepID = change.id
+        state.imageBrowserSource = .installed
+        try await render(ImageModelsView(), width: 1180, height: 700, name: "48-image-models-for-a-step")
+        center.searchingStepID = nil
+        try await render(MainView(), width: 1080, height: 700, name: "49-main-window")
+        #expect(isReady || state.images.engineBinary == nil || state.engineBinary == nil || state.chatModels.isEmpty || state.images.installed.isEmpty)
+    }
+
+    /// A message and a picture that have to wait before there is an engine for them.
+    @Test func renderWaiting() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        var conversation = Conversation()
+        conversation.title = "A picnic in the hills"
+        conversation.messages = [ChatMessage(role: .user, content: "What should we bring for a picnic in the hills?"), ChatMessage(role: .assistant, content: "")]
+        state.conversations.insert(conversation, at: 0)
+        (state.selectedConversationID, state.generatingConversationID) = (conversation.id, conversation.id)
+        let request = ImageRequest(prompt: "a red fox in fresh snow", width: 1024, height: 768, steps: 4, guidance: 1, seed: 1)
+        state.images.showJob(ImageCenter.Job(request: request, modelName: "flux-2-klein-4b"))
+        state.waiting = [.chat: NoRoom(user: .workflow), .picture: NoRoom(user: .automation)]
+        try await render(MainView(), width: 1080, height: 700, name: "50-message-waiting")
+        try await render(ImagesView(), width: 1120, height: 760, name: "50-picture-waiting")
+        (state.waiting, state.generatingConversationID) = ([:], nil)
+        state.images.showJob(nil)
+        state.deleteConversation(conversation.id)
+    }
+
+    /// The tags models carry on the hub: on models that are here, and as a filter when looking for more.
+    @Test func renderTags() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        state.browserSource = .installed
+        try await render(ModelBrowserView(), width: 1180, height: 700, name: "50-tags-installed")
+        state.imageBrowserSource = .installed
+        try await render(ImageModelsView(), width: 1180, height: 700, name: "50-tags-image-models")
+        guard let hub = state.settings.repositories.first(where: { $0.kind == .huggingFace }) else { return }
+        state.browserSource = .repository(hub.id)
+        try await render(ModelBrowserView(), width: 1180, height: 760, name: "51-tags-hub", wait: 8)
+        try await render(ModelBrowserView(), width: 1180, height: 760, name: "51-tags-hub-dark", wait: 8, appearance: .darkAqua)
+        state.imageBrowserSource = .repository(hub.id)
+        try await render(ImageModelsView(), width: 1180, height: 760, name: "51-tags-image-hub", wait: 8)
+        for purpose in ImageModelPurpose.allCases {
+            state.showImageModelSearch(for: purpose)
+            try await render(ImageModelsView(), width: 1180, height: 760, name: "51-tags-image-hub-\(purpose.rawValue)", wait: 8)
+        }
+        state.browserSource = .installed
+        state.imageBrowserSource = .installed
     }
 
     @Test func renderWindows() async throws {

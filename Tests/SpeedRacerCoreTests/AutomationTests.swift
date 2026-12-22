@@ -157,12 +157,13 @@ private func refusal(_ body: () throws -> Void) -> Bool {
         try scratch.file("new.pdf", "content")
         try scratch.file("half.crdownload", "partial")
         try scratch.file("Sub/inside.txt", "not at the top level")
-        for _ in 0..<60 where box.all.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        // macOS tells of changes late when it has many to tell of, such as after a build.
+        for _ in 0..<200 where box.all.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
         #expect(box.all == ["new.pdf"])
 
         // Finishing the download renames it, which is when it counts.
         try FileManager.default.moveItem(at: scratch.url.appendingPathComponent("half.crdownload"), to: scratch.url.appendingPathComponent("song.mp3"))
-        for _ in 0..<60 where box.all.count < 2 { try await Task.sleep(for: .milliseconds(100)) }
+        for _ in 0..<200 where box.all.count < 2 { try await Task.sleep(for: .milliseconds(100)) }
         #expect(box.all == ["new.pdf", "song.mp3"])
     }
 
@@ -179,7 +180,7 @@ private func refusal(_ body: () throws -> Void) -> Bool {
         watcher.ignore(moved)
         try FileManager.default.moveItem(at: moved, to: scratch.url.appendingPathComponent("returning.txt"))
         try scratch.file("other.txt")
-        for _ in 0..<60 where box.all.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        for _ in 0..<200 where box.all.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
         try await Task.sleep(for: .milliseconds(600))
         #expect(box.all == ["other.txt"])
     }

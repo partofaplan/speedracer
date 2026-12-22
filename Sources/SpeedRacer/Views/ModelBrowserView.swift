@@ -9,6 +9,12 @@ enum BrowserSource: Hashable {
     case addOns
 }
 
+/// Gives a search pane a fresh start when its repository changes, or when it is sent to a new search.
+struct PaneID: Hashable {
+    let repository: RepositoryConfig
+    let visit: Int
+}
+
 struct ModelBrowserView: View {
     @Environment(AppState.self) private var state
     @ViewState private var editing: RepositoryConfig?
@@ -52,6 +58,7 @@ struct ModelBrowserView: View {
             }
         } detail: {
             VStack(spacing: 0) {
+                WorkflowSearchBanner(forPictures: false)
                 HardwareSummary()
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
@@ -60,7 +67,7 @@ struct ModelBrowserView: View {
                 case .repository(let id):
                     if let repository = state.repository(id) {
                         RepositoryPane(config: repository)
-                            .id(repository)
+                            .id(PaneID(repository: repository, visit: state.browserVisit))
                     } else {
                         ContentUnavailableView("Repository removed", systemImage: "questionmark.folder")
                     }
@@ -78,6 +85,7 @@ struct ModelBrowserView: View {
         }
         .onAppear {
             state.refreshLibrary()
+            state.learnMissingTags()
             // With nothing installed yet, open on the first place to get a model.
             if state.installed.isEmpty, state.images.installed.isEmpty, state.browserSource == .installed,
                let first = state.settings.repositories.first {
@@ -163,6 +171,7 @@ private struct InstalledRow: View {
                 HStack(spacing: 8) {
                     Text(model.name).font(.headline).lineLimit(1)
                     ModelStatusPill(isLoaded: isLoaded, isSelected: isSelected)
+                    if let task = model.task { TaskPill(task: task) }
                 }
                 Text(facts)
                     .font(.callout)
@@ -184,7 +193,10 @@ private struct InstalledRow: View {
                 }
             }
             Spacer(minLength: 8)
-            if !model.isHelperFile {
+            if let step = state.workflows.searchingStep(wanting: model) {
+                UseInWorkflowButton { state.workflows.choose(model, for: step.id) }
+                    .disabled(!state.workflows.fits(model))
+            } else if !model.isHelperFile {
                 Button(isSelected ? "Chat" : "Use") {
                     state.select(model)
                     openWindow(id: "main")
@@ -225,6 +237,7 @@ private struct InstalledRow: View {
 
 struct RepositoryPane: View {
     @Environment(AppState.self) private var state
+    @Environment(\.openWindow) private var openWindow
     let config: RepositoryConfig
 
     @ViewState private var query = ""
@@ -284,6 +297,14 @@ struct RepositoryPane: View {
             }
             .padding(7)
             .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
+            if config.kind == .huggingFace {
+                @Bindable var state = state
+                TaskFilter(task: $state.browserTask) { purpose in
+                    state.showImageModelSearch(for: purpose, onHub: config.id)
+                    openWindow(id: "image-models")
+                }
+                .font(.callout)
+            }
             if config.kind != .localFolder {
                 Toggle("Only models that fit this Mac", isOn: $fitsOnly)
                     .toggleStyle(.checkbox)
@@ -291,6 +312,7 @@ struct RepositoryPane: View {
             }
         }
         .padding(10)
+        .onChange(of: state.browserTask) { if config.kind == .huggingFace { search(immediately: true) } }
     }
 
     @ViewBuilder private var results: some View {
@@ -331,20 +353,23 @@ struct RepositoryPane: View {
         switch config.kind {
         case .localFolder: return text.isEmpty ? "This folder has no GGUF model files." : "No GGUF files in this folder match “\(text)”."
         case .ollamaRegistry: return "The registry has no model named “\(text)”. Check the spelling and the tag after the colon."
-        case .huggingFace: return text.isEmpty ? "This hub lists no GGUF models." : "No GGUF models match “\(text)”."
+        case .huggingFace:
+            let kind = state.browserTask.map { " tagged \($0.label)" } ?? ""
+            return text.isEmpty ? "This hub lists no GGUF models\(kind)." : "No GGUF models\(kind) match “\(text)”."
         }
     }
 
     private func search(immediately: Bool) {
         searchTask?.cancel()
         let text = query
+        let task = config.kind == .huggingFace ? state.browserTask : nil
         searchTask = Task {
             if !immediately { try? await Task.sleep(for: .milliseconds(350)) }
             guard !Task.isCancelled else { return }
             isSearching = true
             defer { if !Task.isCancelled { isSearching = false } }
             do {
-                let found = try await repository.search(text)
+                let found = try await repository.search(text, task: task)
                 guard !Task.isCancelled else { return }
                 models = found
                 error = nil
@@ -375,20 +400,29 @@ private struct RepoModelRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            if let parameters = model.parameterCount {
-                // Before the files are listed, rate the model at 4-bit, the most common download.
-                VerdictBadge(
-                    estimate: state.estimator.quickEstimate(
-                        parameters: parameters, activeFraction: model.activeFraction, trainedContext: model.trainedContext),
-                    showsSpeed: true)
-                    .help("A first guess from the model's stated size, at 4-bit. Select the model for exact figures per version.")
-            } else {
-                Text("Select to see how it runs")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+            // Side by side where the column is wide enough for both.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { pills }
+                VStack(alignment: .leading, spacing: 4) { pills }
             }
         }
         .padding(.vertical, 3)
+    }
+
+    @ViewBuilder private var pills: some View {
+        if let task = model.task { TaskPill(task: task) }
+        if let parameters = model.parameterCount {
+            // Before the files are listed, rate the model at 4-bit, the most common download.
+            VerdictBadge(
+                estimate: state.estimator.quickEstimate(
+                    parameters: parameters, activeFraction: model.activeFraction, trainedContext: model.trainedContext),
+                showsSpeed: true)
+                .help("A first guess from the model's stated size, at 4-bit. Select the model for exact figures per version.")
+        } else {
+            Text("Select to see how it runs")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
     }
 
     private var facts: String {
@@ -396,7 +430,6 @@ private struct RepoModelRow: View {
         if let author = model.author { parts.append(author) }
         if let parameters = model.parameterCount { parts.append(ParameterCount.label(parameters)) }
         if let downloads = model.downloads { parts.append("\(Format.count(downloads)) downloads") }
-        if let task = model.task, task != "text-generation" { parts.append(task) }
         return parts.joined(separator: " · ")
     }
 }
@@ -428,8 +461,9 @@ struct ModelDetailView: View {
                     Button("Try Again") { Task { await load() } }
                 } else if let detail {
                     if detail.variants.isEmpty {
-                        Text("This repository has no GGUF files, the format the engine loads.")
+                        Text(detail.note ?? "This repository has no GGUF files, the format the engine loads.")
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
                         // The verdict for the chosen version comes first, so it is seen without scrolling.
                         if let variant = detail.variants.first(where: { $0.id == selectedVariant }) {
@@ -484,6 +518,7 @@ struct ModelDetailView: View {
             }
             Text(facts(shown))
                 .foregroundStyle(.secondary)
+            if config.kind == .huggingFace { TaskLine(task: shown.task, canRun: detail?.variants.isEmpty != true) }
         }
     }
 
@@ -680,7 +715,9 @@ private struct VariantAction: View {
     let estimate: RunEstimate
 
     var body: some View {
-        if let installed = state.installedModel(for: variant, of: model) {
+        if let installed = state.installedModel(for: variant, of: model), let step = state.workflows.searchingStep(wanting: installed) {
+            UseInWorkflowButton { state.workflows.choose(installed, for: step.id) }
+        } else if let installed = state.installedModel(for: variant, of: model) {
             Button(state.settings.selectedModelPath == installed.id ? "Chat" : "Use") {
                 state.select(installed)
                 openWindow(id: "main")

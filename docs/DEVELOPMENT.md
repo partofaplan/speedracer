@@ -9,7 +9,8 @@ inside. To use the app, see the [README](../README.md).
 - [The srcheck tool](#the-srcheck-tool)
 - [Making a release](#making-a-release)
 - [How it works](#how-it-works): [the engines](#the-engines), [ratings](#how-the-ratings-work),
-  [model settings](#model-settings), [automations](#automations), [images](#images),
+  [what is listed, and tags](#what-is-listed-and-tags), [model settings](#model-settings),
+  [automations](#automations), [images](#images), [workflows](#workflows),
   [where things are kept](#where-things-are-kept)
 - [Limits](#limits)
 
@@ -45,7 +46,8 @@ Line Tools unaided.
 ```
 Sources/SpeedRacerCore   hardware detection, estimates, repositories, downloads, engine control,
                          automations (triggers, the tool-calling loop, file and web limits, the login vault),
-                         and images (reading model files, the image engine's API, estimates, the gallery)
+                         images (reading model files, the image engine's API, estimates, the gallery),
+                         and workflows (steps and what they work from, prompts, cleaning up answers, PDFs)
 Sources/SpeedRacer       the SwiftUI app
 Sources/srcheck          command-line probe of the core
 Tests/                   unit tests, and a test that renders the app's views to images
@@ -56,13 +58,19 @@ docs/                    this page, and the README's screenshots
 ## Tests
 
 Setting `SPEEDRACER_HOME` makes the app, `srcheck` and the tests use that folder instead of
-`~/Library/Application Support/SpeedRacer`. The tests of the automation runner, the gallery and the
-image and add-on libraries save to the data folder, so they run only when `SPEEDRACER_HOME` is set
-and are skipped without it. Always give the tests a scratch folder. A test that uses the app's
+`~/Library/Application Support/SpeedRacer`. The tests of the automation runner, of workflows and
+their PDFs, of starting engines, of the gallery and of the image and add-on libraries save to the
+data folder, so they run only when `SPEEDRACER_HOME` is set and are skipped without it. Always give
+the tests a scratch folder. A test that uses the app's
 state, such as the renders below (which need only `SPEEDRACER_SNAPSHOT_DIR` to run), sets it up as
 the app does at launch: that stops the chat engine whose process the data folder records and
 empties the data folder's `Downloads/`. With your real folder, it would stop the engine of a
 SpeedRacer that is running.
+
+The tests of engines and workflows load no models. A short Python script takes the place of both
+engines (`Tests/SpeedRacerAppTests/StandInEngines.swift`), run by the `python3` that comes with the
+Command Line Tools. One test opens a server on `127.0.0.1` to check that a page asks for nothing
+while it is made into a PDF.
 
 ```sh
 # Unit tests:
@@ -104,6 +112,11 @@ SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.sa
 SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/qwen-image-edit.gguf \
     SPEEDRACER_IMAGE_BASE=/path/to/picture.png scripts/test.sh --filter ImageEditorLive
 
+# Workflows with real models: a prompt, a picture and a change of it; then a text, a picture and a PDF
+# of both. The scratch folder needs both engines, a chat model and an image model that keeps a
+# picture's person and scene. What the workflows make is left there to be looked at.
+SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_WORKFLOWS=1 scripts/test.sh --filter WorkflowLive
+
 # One test uses the real macOS keychain (under a service name of its own, removed afterwards):
 SPEEDRACER_KEYCHAIN_TEST=1 scripts/test.sh --filter CredentialVaultTests
 ```
@@ -120,6 +133,7 @@ unset to use your own, or set it to try things on a scratch folder.
 ```sh
 swift run srcheck hardware              # what this Mac can run
 swift run srcheck search hf "qwen coder"
+swift run srcheck search hf qwen --tag image-text-to-text      # only models with this tag
 swift run srcheck detail hf bartowski/Meta-Llama-3.1-8B-Instruct-GGUF
 swift run srcheck detail ollama llama3.2:3b
 
@@ -137,6 +151,7 @@ swift run srcheck run /path/to/llama-server /path/to/model.gguf \
 
 # Image models: what a hub offers, what a repository's or a local file's contents are, and one picture.
 swift run srcheck image-search dreamshaper
+swift run srcheck image-search --for changing                  # only models that change pictures (or: drawing)
 swift run srcheck image-detail stabilityai/stable-diffusion-xl-base-1.0
 swift run srcheck image-inspect /path/to/model.safetensors
 swift run srcheck image /path/to/sd-server /path/to/model.safetensors "a lighthouse at dusk" \
@@ -158,6 +173,11 @@ swift run srcheck image /path/to/sd-server /path/to/flux-2-klein-4b.safetensors 
     "the same man, now steering a fishing boat" --from fisherman.png --shape tall --out boat.png
 swift run srcheck image /path/to/sd-server /path/to/model.safetensors "the same pier, as an oil painting" \
     --from fisherman.png --redraw 0.5 --out painting.png
+
+# A PDF, made the way a workflow makes one: from Markdown in the app's own look, or from a page that a
+# model designed. --page also saves the page as it is printed, which shows what became of a design.
+swift run srcheck pdf report.md report.pdf --look classic --paper a4
+swift run srcheck pdf flyer.html flyer.pdf --picture bird.png --page printed.html
 ```
 
 ## Making a release
@@ -170,7 +190,7 @@ swift run srcheck image /path/to/sd-server /path/to/model.safetensors "the same 
    the disk image attached:
 
    ```sh
-   gh release create v1.0.0 build/SpeedRacer-1.0.0.dmg --title "SpeedRacer 1.0.0" --notes-file notes.md
+   gh release create v1.1.0 build/SpeedRacer-1.1.0.dmg --title "SpeedRacer 1.1.0" --notes-file notes.md
    ```
 
 The app in the disk image is ad-hoc signed and not notarized, so the first time someone opens it,
@@ -232,13 +252,35 @@ let one process use.
 Estimates are approximate. Mixture-of-experts models (names like `35B-A3B`) and chips without a
 benchmark are marked as rougher guesses.
 
+### What is listed, and tags
+
+Hugging Face gives most models a tag that says what they are for, such as `text-generation` or
+`image-to-image` (`pipeline_tag` in its API). SpeedRacer shows the tag, keeps it with each download,
+and narrows a search by it. It never decides by it whether a file can be run, because the tag is the
+uploader's word: about one repository in six has none, and some have the wrong one. The file
+decides.
+
+- **Chat models.** The hub does the narrowing when a kind is chosen, so the list is the most
+  downloaded models of that kind. Repositories tagged for pictures, video, sound, embeddings or
+  ranking are left out, and so are those whose network cannot chat, whatever their tag says.
+  Translation models are listed when the hub names a network for them that can chat, since most are
+  packed for other programs.
+- **Image models.** *Makes Pictures* and *Changes Pictures* go by what a model's family can do. The
+  most downloaded models for changing pictures are tagged as ones that draw, so the hub is asked
+  under several headings: the tags, the pipeline a model is for, and the model it was made from.
+- **Workflow steps** list models with an unsuitable tag last and do not choose them by themselves,
+  unless they are the ones in use already.
+- **Older downloads.** Models downloaded before the app kept tags are looked up once. Only
+  huggingface.co itself is asked, about models that were downloaded from it, and never another hub
+  you added.
+
 A repository's files are sorted out before they are rated: helper files that some repositories ship
 beside a model (image projectors, draft heads for speculative decoding) are recognized and left
 out of its versions, since they cannot chat by themselves. A helper file already on the Mac is
 still listed in **Models → Installed**, marked in orange as safe to delete. Files split into parts
-are handled as one model. Hugging Face results leave out GGUF repositories tagged for jobs other
-than chat (embeddings, ranking, text-to-image, speech, translation and the like), and an image
-model in GGUF format found in a folder you added goes to the image library, not the chat lists.
+are handled as one model. GGUF files that do not name their network are left out too, because
+llama.cpp goes by that name; the page says so when a repository has no others. An image model in
+GGUF format found in a folder you added goes to the image library, not the chat lists.
 
 ### Model settings
 
@@ -330,9 +372,11 @@ to the form's address once per run, and the site's cookie is kept for that run o
 that arrives while an answer is streaming waits its turn. If it is the model selected for chat but
 not loaded yet, the run loads it into the chat engine, so a later chat finds it ready, and unloads
 it after the idle time unless a chat has used it. Any other model is loaded in a second engine when
-a run starts and unloaded after a few idle minutes (Settings → Automations). The app
-warns when an automation's model and the chat model will not fit in memory together. *Let the model
-think before each step* makes a reasoning model more careful and several times slower.
+a run starts and unloaded after a few idle minutes (Settings → Automations).
+[Workflows](#workflows) use the same second engine, one job at a time; *Engines and memory* there
+says who goes first. The app warns when an automation's model and the chat model will not fit in
+memory together. *Let the model think before each step* makes a reasoning model more careful and
+several times slower.
 
 **Running in the background.** Automations run while SpeedRacer is open. Closing its windows leaves
 it running, with a menu bar item while any automation is on; quitting stops them. Settings →
@@ -456,8 +500,76 @@ the add-on was turned off.
 minutes (Settings → Images). Chat, automations and pictures share your Mac's memory: when the
 image model will not fit beside an idle chat or automation model, that model is unloaded and comes
 back with your next message; the same happens the other way round. Nothing in the middle of an
-answer, a job or a picture is interrupted. The request that needs the room is refused with the
-reason, to try again afterwards.
+answer, a job or a picture is interrupted: what needs the room waits its turn, as described under
+[Workflows](#workflows), *Engines and memory*.
+
+### Workflows
+
+**Steps.** A workflow is a row of steps (`Workflow.swift`). Each has a model, its own settings, and a
+list of what it works from: the text typed at the start, the picture chosen at the start, or what an
+earlier step made. A new step is given what the one before it made. When steps are added, moved or
+removed, each goes on working from what comes before it. The two kinds, *Images* and *Other*, differ
+only in the steps they offer, and in that an *Images* workflow cannot run until one of its steps
+makes a picture. What is set in the Images window has no part in a workflow.
+
+**Runs.** One run goes at a time, step by step, on the workflow as it was when the run began. A step
+that fails ends the run. *Redo from Here* makes a new run that takes over what the earlier steps
+made, and does again whatever is no longer there, such as a picture that has been deleted.
+
+**What models are told and what is made of their answers.** A step that writes a prompt is told what
+the prompt is for (`WorkflowPrompts`): at most 45 words, in short phrases, for Stable Diffusion,
+whose reader stops after about 75 tokens; a paragraph for the newer families; only the change for a
+model that is shown the picture; the whole picture for one that draws over it. Prompts are asked for
+in English. Models say more than they are asked for all the same, so what a step passes on is
+cleaned first (`WorkflowText`): thinking, introductions, labels, quotation marks, code fences,
+second versions, lists of things to avoid and closing remarks are taken off. A heading over a prompt
+stays unless it speaks of the prompt itself, since it may be all that says what to draw or change.
+What may be the prompt is not given up for something that comes after it, unless that has a label such
+as *Prompt:* or *Refined Prompt:*.
+
+**Context.** A text step gets 8,192 tokens of context, or as much as its text and the room for an
+answer need, in blocks of 4,096, as far as memory allows. The room is 4,000 tokens, or more for a
+long text, so that a translation of it fits. The size of a text is estimated on the high side. When
+the engine still finds it longer than its context, the step is tried once more with enough. An
+answer that runs into the end of the context fails the step: it is kept to be read, but not passed
+on. Word choice comes from Settings → Model. Thinking is a switch of each step that writes, and a
+page is designed without it, at a low temperature.
+
+**Engines and memory.** `EngineRoom.swift` decides, for chat, automations, workflows and pictures
+alike, whether there is room for a model. There are three places for one: the chat engine, the
+second text engine and the image engine. A model that is loaded but idle gives way; one in use never
+does. What needs its room waits and says what for, and holds nothing in the meantime, so that two
+can never wait for each other. A chat message, or a picture asked for in the Images window, goes
+before a workflow's next step, whatever each of them waits for, and all of these go before the next
+automation in line. While an idle model is being unloaded, the room is kept for whoever asked for
+it. An automation does not unload the model of an idle chat, though: that can stay for hours, so
+when it alone is in the way, the run fails and says so.
+
+**PDFs.** No model on the hub makes a PDF, so the app does. The Markdown of a text becomes HTML in
+which only Markdown's own signs mean anything (tags in the text come out as text), pictures are
+written into the page, and WebKit prints it off screen (`WorkflowDocument`, `PDFMaker`). In a step
+that is *Designed by a text model*, the model writes that page. It is treated as a stranger's:
+
+- Its scripts are taken out, and are switched off besides. Every address other than what is written
+  into the page is blocked, by a content rule list and by a content security policy, and the page
+  cannot lead anywhere else.
+- Pictures it made up are taken out, and those it left out go at the end. A page with next to no
+  styling, or one that counts on a style library from the web, gets the app's look.
+- The run says so when more than a tenth of the text's words are not on the page, and when words
+  that are on the page did not make it into the file.
+
+Models design for screens out of habit, so before a page is printed, a script of the app's own fits
+it to paper. It runs apart from the page, and is the only one that does. What scrolls is opened up,
+fixed widths shrink to the paper, a screen's worth of height becomes a sheet's, columns there is no
+room for go on the next line, and tables that are too wide are made smaller by themselves. Grids and
+tables longer than a sheet are taken apart into their rows, so that none is cut in half. A part as
+tall as paper gets a sheet to itself, and headings stay with whatever follows them. WebKit does not
+print all it can show: text that flows through CSS columns comes out in one column, and letters
+filled with a gradient, conic gradients and masks can come out wrong, so the model is told to do
+without them.
+
+The printed pages are then copied into a new file, with page numbers, the title and the links, and
+without blank pages or what macOS notes about who printed them.
 
 ### Where things are kept
 
@@ -466,7 +578,7 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 | Path | Contents |
 | --- | --- |
 | `Models/` | Downloaded models, by repository and model. A GGUF file you put here yourself is listed too, as *Added by hand* |
-| `models.json` | The names and sources of downloaded chat models |
+| `models.json` | The names, sources and tags of downloaded chat models |
 | `Downloads/` | Downloads in progress; emptied at each launch, so a download cut short by quitting starts over |
 | `Engine/` | The llama.cpp build the app installed |
 | `Conversations/` | One JSON file per chat |
@@ -481,18 +593,28 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 | `Image Models/Add-ons/` | Downloaded add-ons, one folder per source repository. An add-on file you put here yourself is listed too |
 | `Image Engine/` | The stable-diffusion.cpp build the app installed |
 | `Images/` | The pictures you made: a PNG each, and a JSON file with its prompt and settings |
-| `image-models.json` | The names and sources of downloaded image models |
+| `image-models.json` | The names, sources and tags of downloaded image models |
 | `image-addons.json` | The names, sources and prompt words of downloaded add-ons |
 | `image-timings.json` | How long pictures took on this Mac, for saying how long the next will take |
 | `image-engine.log` | The image engine's output since it last started |
 | `image-engine-work/` | Empty folders the image engine is pointed at for things the app does itself |
+| `Workflows/` | The workflows, one JSON file each, readable only by you |
+| `Workflows/Runs/` | One folder per run: `run.json`, with what was typed and what each step made, and the PDFs. The pictures are in `Images/` |
+| `Page Rules/` | The rules that keep a page from loading anything while it is made into a PDF, in WebKit's own format |
 | `engine.pid`, `automation-engine.pid`, `image-engine.pid` | The process of each engine while it runs, so one left behind by a crash is stopped at the next launch |
 
 ## Limits
 
 - Chat models must be in GGUF format, the one llama.cpp loads. MLX and safetensors chat models are
   not supported.
-- Chat is text only. Image projector files are skipped.
+- Chat models are given text only, in chat, automations and workflows alike. Image projector files are
+  skipped, so a model that can read pictures works, but only as a model for text.
+- Workflows run one at a time and in a straight line. There are no branches or repeats, and no steps
+  that read files or websites; that is what automations are for. A workflow starts from typed text
+  and from a picture in the gallery.
+- PDFs are US Letter or A4, upright, and at most 200 pages long. A table that runs over a page does
+  not repeat its header. The check for words that did not make it into the file goes by Latin letters,
+  since PDFs give the signs of some other scripts back as look-alikes.
 - A picture can start from one in the gallery, not from a file of your own, and from one picture
   at a time. There is no painting over part of a picture (inpainting) and no upscaling.
 - Keeping a picture's person and scene was tried with one file of each family that offers it: the

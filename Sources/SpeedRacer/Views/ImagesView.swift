@@ -54,7 +54,7 @@ private struct PictureGallery: View {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 6) {
                     ForEach(center.pictures) { picture in
-                        PictureThumbnail(picture: picture, isSelected: picture.id == center.selectedPictureID && !center.isWorking)
+                        PictureThumbnail(picture: picture, isSelected: picture.id == center.selectedPictureID && center.shownJob == nil)
                             .onTapGesture { center.selectedPictureID = picture.id }
                             .contextMenu { PictureActions(picture: picture) }
                     }
@@ -139,7 +139,7 @@ private struct PictureCanvas: View {
     var body: some View {
         let center = state.images
         VStack(spacing: 0) {
-            if let job = center.job {
+            if let job = center.shownJob {
                 JobView(job: job)
             } else if let picture = center.selectedPicture {
                 FinishedPictureView(picture: picture)
@@ -147,7 +147,7 @@ private struct PictureCanvas: View {
             } else {
                 ImageWelcomeView()
             }
-            if let error = center.lastError, center.job == nil {
+            if let error = center.lastError, center.shownJob == nil {
                 // No fixedSize here: inside a split view it makes the window demand the text's height at
                 // its narrowest width, which pushes everything else out of view.
                 Label(error, systemImage: "exclamationmark.triangle")
@@ -164,6 +164,7 @@ private struct PictureCanvas: View {
 }
 
 private struct JobView: View {
+    @Environment(AppState.self) private var state
     let job: ImageCenter.Job
 
     var body: some View {
@@ -189,9 +190,15 @@ private struct JobView: View {
                 } else {
                     ProgressView().progressViewStyle(.linear).frame(maxWidth: 320)
                 }
-                Text(job.progress.label)
+                Text(state.waiting[.picture]?.waiting ?? job.progress.label)
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
+                if let workflow = job.workflowName {
+                    Label("For the workflow “\(workflow)”", systemImage: workflowSymbol)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 Text(job.request.prompt)
                     .font(.callout)
                     .foregroundStyle(.tertiary)
@@ -400,7 +407,7 @@ private struct ImageComposer: View {
                     .background(.background, in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
 
-                if center.isWorking {
+                if center.shownJob != nil {
                     Button(action: center.cancel) {
                         Image(systemName: "stop.circle.fill").font(.system(size: 26))
                     }
@@ -408,7 +415,8 @@ private struct ImageComposer: View {
                     .foregroundStyle(.secondary)
                     .help("Stop making this picture")
                     .keyboardShortcut(".", modifiers: .command)
-                } else {
+                }
+                if center.shownJob == nil || center.takesPrompt {
                     Button(action: generate) {
                         Image(systemName: "arrow.up.circle.fill").font(.system(size: 26))
                     }
@@ -523,6 +531,9 @@ private struct ImageComposer: View {
             return state.images.pictures.isEmpty
                 ? "Needs a picture from another model first"
                 : "Needs a picture: Use as Starting Point"
+        }
+        if state.images.job?.workflowName != nil {
+            return "A workflow is making a picture. Yours \(state.images.nextJob == nil ? "comes after it" : "is next")."
         }
         let request = state.images.request(prompt: "", for: model)
         var parts = [model.name, "\(request.basis?.stepsDrawn(of: request.steps) ?? request.steps) steps"]
@@ -664,10 +675,10 @@ struct StartingPointStrip: View {
         case .keep:
             return "\(model.name) looks at this picture and draws a new one with the same person and place. Say what should be different. It takes two to three times as long as a picture from a description alone."
         case .redraw where canKeep:
-            return "The new picture is drawn over this one, in the same shape. Its layout and colours carry over; the person's face is not held, and changes more the further the slider goes."
+            return "The new picture is drawn over this one, in the same shape. Its layout and colors carry over; the person's face is not held, and changes more the further the slider goes."
         case .redraw:
             let other = state.images.modelsThatKeep.isEmpty ? " A model made for editing keeps both: look for FLUX.2 klein, FLUX.3 Klein or Qwen Image Edit in Image Models." : ""
-            return "\(model.name) can only draw over a picture: the layout and colours carry over, but the person's face is not held.\(other)"
+            return "\(model.name) can only draw over a picture: the layout and colors carry over, but the person's face is not held.\(other)"
         }
     }
 }

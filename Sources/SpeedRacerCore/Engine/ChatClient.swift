@@ -33,13 +33,17 @@ public enum ChatClient {
         }
     }
 
+    /// How long a request may go without a word from the engine, in seconds. The engine answers one request at a time, so this
+    /// takes in what it still has to write for others: a long text by a slow model takes many minutes.
+    static let patience: TimeInterval = 60 * 30
+
     public static func stream(endpoint: EngineEndpoint, turns: [Turn], options: GenerationOptions) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     var request = URLRequest(url: endpoint.baseURL.appendingPathComponent("v1/chat/completions"))
                     request.httpMethod = "POST"
-                    request.timeoutInterval = 60 * 30
+                    request.timeoutInterval = patience
                     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
                     request.httpBody = try streamBody(turns: turns, options: options)
@@ -49,6 +53,7 @@ public enum ChatClient {
                     guard http.statusCode == 200 else {
                         var data = Data()
                         for try await byte in bytes { data.append(byte) }
+                        if let overflow = contextOverflow(in: data) { throw overflow }
                         throw EngineError(ServerSentEvents.errorMessage(in: data) ?? "The engine answered with HTTP \(http.statusCode).")
                     }
 
@@ -56,7 +61,9 @@ public enum ChatClient {
                     var pieces = 0
                     var firstPiece: Date?
                     var lastPiece = Date()
+                    var hasEnded = false
                     for try await line in bytes.lines {
+                        if ServerSentEvents.isEnd(line) { hasEnded = true }
                         for event in try ServerSentEvents.events(fromLine: line) {
                             switch event {
                             case .finished(let reported):
@@ -74,6 +81,8 @@ public enum ChatClient {
                             }
                         }
                     }
+                    // When an engine goes down in the middle of an answer, the lines can simply stop. Half an answer is not to be taken for a whole one.
+                    guard hasEnded else { throw Task.isCancelled ? CancellationError() : URLError(.networkConnectionLost) }
                     // Engines that report no timings: time the stream, counting one token per piece.
                     if stats.tokensPerSecond == nil, let firstPiece, pieces > 1 {
                         let elapsed = lastPiece.timeIntervalSince(firstPiece)
@@ -215,7 +224,7 @@ public enum ChatClient {
 
     /// Asks for the model's next reply, offering it tools in the OpenAI function-calling form.
     public static func completeTools(endpoint: EngineEndpoint, messages: [[String: Any]], tools: [[String: Any]], temperature: Double,
-                                     maxTokens: Int? = nil, allowsThinking: Bool = true, timeout: TimeInterval = 600) async throws -> ToolTurn {
+                                     maxTokens: Int? = nil, allowsThinking: Bool = true) async throws -> ToolTurn {
         var body: [String: Any] = ["messages": messages, "stream": false, "temperature": temperature]
         if !tools.isEmpty { body["tools"] = tools }
         if let maxTokens { body["max_tokens"] = maxTokens }
@@ -223,7 +232,7 @@ public enum ChatClient {
             body["reasoning_effort"] = "none"
             body["chat_template_kwargs"] = ["enable_thinking": false]
         }
-        let data = try await post(try JSONSerialization.data(withJSONObject: body), to: endpoint, timeout: timeout)
+        let data = try await post(try JSONSerialization.data(withJSONObject: body), to: endpoint, timeout: patience)
         return try toolTurn(from: data)
     }
 
@@ -348,6 +357,12 @@ public enum ServerSentEvents {
         }
         if stats.tokens != nil || stats.tokensPerSecond != nil || stats.wasCutOff { events.append(.finished(stats)) }
         return events
+    }
+
+    /// Whether a line says that the answer is over.
+    static func isEnd(_ line: String) -> Bool {
+        guard line.hasPrefix("data:") else { return false }
+        return line.dropFirst(5).trimmingCharacters(in: .whitespaces) == "[DONE]" || line.range(of: #""finish_reason"\s*:\s*""#, options: .regularExpression) != nil
     }
 
     static func errorMessage(in object: [String: Any]) -> String? {

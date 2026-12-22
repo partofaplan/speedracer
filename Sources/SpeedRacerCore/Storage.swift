@@ -127,6 +127,8 @@ public struct InstalledModel: Identifiable, Hashable, Sendable {
     public var isManaged: Bool
     /// True when the file is a helper (a draft head or encoder), not a model that can chat by itself.
     public var isHelperFile = false
+    /// What the model is for, by its tag on the hub it was downloaded from.
+    public var task: ModelTask?
 }
 
 /// What the app recorded about a download, so the library can show a readable name and origin.
@@ -136,13 +138,20 @@ public struct DownloadRecord: Codable, Sendable {
     public var parameterCount: Double?
     public var activeFraction: Double?
     public var quantization: Quantization?
+    /// What the model is for, by its tag on the hub.
+    public var task: ModelTask?
+    /// True once the hub has been asked for the tag, so a model that has none is not asked about again.
+    public var isTaskKnown: Bool?
 
-    public init(name: String, source: String, parameterCount: Double?, activeFraction: Double?, quantization: Quantization?) {
+    public init(name: String, source: String, parameterCount: Double?, activeFraction: Double?, quantization: Quantization?,
+                task: ModelTask? = nil, isTaskKnown: Bool = false) {
         self.name = name
         self.source = source
         self.parameterCount = parameterCount
         self.activeFraction = activeFraction
         self.quantization = quantization
+        self.task = task
+        self.isTaskKnown = isTaskKnown ? true : nil
     }
 }
 
@@ -164,6 +173,7 @@ public enum ModelLibrary {
             var model = InstalledModel(
                 url: found.url, name: record?.name ?? found.label, source: record?.source ?? "Added by hand",
                 architecture: found.architecture, spec: spec, isManaged: true)
+            model.task = record?.task
             markIfHelper(&model, label: found.label)
             result.append(model)
         }

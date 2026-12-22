@@ -74,7 +74,7 @@ public struct OllamaRegistryRepository: ModelRepository {
         return manifest
     }
 
-    public func search(_ query: String) async throws -> [RepoModel] {
+    public func search(_ query: String, task: ModelTask?) async throws -> [RepoModel] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         guard let reference = Reference.parse(trimmed) else {

@@ -13,7 +13,8 @@ struct ChatView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 18) {
                             ForEach(conversation.messages) { message in
-                                MessageRow(message: message, isStreaming: isStreaming(message, in: conversation))
+                                let isStreaming = isStreaming(message, in: conversation)
+                                MessageRow(message: message, isStreaming: isStreaming, waiting: isStreaming ? state.chatWait : nil)
                             }
                         }
                         .padding(.horizontal, 24)
@@ -117,6 +118,8 @@ struct ChatView: View {
 struct MessageRow: View {
     let message: ChatMessage
     let isStreaming: Bool
+    /// What the answer is waiting for, before it has begun.
+    var waiting: String?
     @ViewState private var showsReasoning = false
     @ViewState private var isHovering = false
 
@@ -151,7 +154,7 @@ struct MessageRow: View {
                 } else if isStreaming, message.reasoning == nil {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("Working…").foregroundStyle(.secondary)
+                        Text(waiting ?? "Working…").foregroundStyle(.secondary)
                     }
                 }
                 if let error = message.error {
@@ -398,6 +401,11 @@ struct EngineInstallButton: View {
         kind == .chat ? state.engineInstall : state.images.engineInstall
     }
 
+    /// An engine at work is not replaced.
+    private var isInUse: Bool {
+        kind == .chat ? state.isInUse(.chat) || state.isInUse(.jobs) : state.images.isWorking
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             switch install {
@@ -415,6 +423,8 @@ struct EngineInstallButton: View {
                         if kind == .chat { await state.installEngine() } else { await state.images.installEngine() }
                     }
                 }
+                .disabled(isInUse)
+                .help(isInUse ? "The engine is in use. Try again when it has finished." : "")
                 if install == .upToDate {
                     Text("You have the current build.")
                         .font(.callout)

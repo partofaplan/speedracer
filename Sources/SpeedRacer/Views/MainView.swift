@@ -48,6 +48,14 @@ struct MainView: View {
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button {
+                            openWindow(id: "workflows")
+                        } label: {
+                            Label("Workflows", systemImage: workflowSymbol)
+                        }
+                        .help("Put several models to work one after another, for pictures, texts and PDFs")
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
                             openWindow(id: "automations")
                         } label: {
                             Label("Automations", systemImage: "bolt.horizontal")
@@ -138,7 +146,8 @@ struct EngineStatusView: View {
                     Image(systemName: "eject.fill")
                 }
                 .buttonStyle(.borderless)
-                .help("Unload the model and free its memory")
+                .disabled(state.isInUse(.chat))
+                .help(state.isInUse(.chat) ? "The model is in use" : "Unload the model and free its memory")
             }
         }
         .padding(.horizontal, 12)
