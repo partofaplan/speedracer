@@ -53,6 +53,8 @@ final class AutomationCenter {
     static let contextSize = 8192
 
     let vault: CredentialVault
+    /// Moves a file to the Trash and says where it went. Tests pass one that uses a folder of their own.
+    private let trasher: (URL) throws -> URL
 
     @ObservationIgnored private var watchers: [UUID: FolderWatcher] = [:]
     @ObservationIgnored private var jobs: [Job] = []
@@ -66,8 +68,9 @@ final class AutomationCenter {
     /// True when an automation loaded the chat engine and no chat has used it since.
     @ObservationIgnored private var borrowedChatEngine = false
 
-    init(vault: CredentialVault = CredentialVault()) {
+    init(vault: CredentialVault = CredentialVault(), trasher: @escaping (URL) throws -> URL = FileWorkspace.moveToTrash) {
         self.vault = vault
+        self.trasher = trasher
         automations = AutomationStore.loadAutomations()
         logins = vault.list()
         var saved = AutomationStore.loadRuns()
@@ -363,7 +366,7 @@ final class AutomationCenter {
     /// The files an automation may work with. Anything it puts in place is hidden from the folder
     /// watchers, so automations do not set each other, or themselves, off.
     private func makeWorkspace(for automation: Automation, plansOnly: Bool) -> FileWorkspace {
-        let workspace = FileWorkspace(grants: automation.folders, canTrash: automation.canTrash, plansOnly: plansOnly)
+        let workspace = FileWorkspace(grants: automation.folders, canTrash: automation.canTrash, plansOnly: plansOnly, trasher: trasher)
         let watching = Array(watchers.values)
         workspace.onTouch = { url in watching.forEach { $0.ignore(url) } }
         return workspace
@@ -537,7 +540,7 @@ final class AutomationCenter {
         guard let run = runs.first(where: { $0.id == runID }), run.canUndo else { return }
         let watching = Array(watchers.values)
         // Tell the watchers first, or a file put back would look like a new arrival.
-        let problems = FileWorkspace.undo(run.changes, willRestore: { url in watching.forEach { $0.ignore(url) } })
+        let problems = FileWorkspace.undo(run.changes, trasher: trasher, willRestore: { url in watching.forEach { $0.ignore(url) } })
         update(runID) { run in
             run.isUndone = true
             run.detail = problems.isEmpty ? nil : "Not everything could be put back: " + problems.joined(separator: " ")

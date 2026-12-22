@@ -7,21 +7,41 @@ import SpeedRacerCore
 ///
 /// A scripted stand-in answers in place of a model, so no engine is needed. These tests write
 /// automations and run history to the app's data folder, so they run only when `SPEEDRACER_HOME`
-/// points at a scratch folder: `SPEEDRACER_HOME=/some/empty/folder scripts/test.sh`.
+/// points at a scratch folder: `SPEEDRACER_HOME=/some/empty/folder scripts/test.sh`. What a run
+/// moves to the Trash goes to a folder of the test's own instead, removed with its other files
+/// when the test ends.
 @MainActor
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil), .serialized)
 struct AutomationCenterTests {
-    private let folder: URL
+    private let scratch: TemporaryFolder
     private let center: AutomationCenter
 
     init() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("sr-center-\(UUID().uuidString)").resolvingSymlinksInPath()
-        try FileManager.default.createDirectory(at: folder.appendingPathComponent("Work"), withIntermediateDirectories: true)
-        // Logins go to memory, never to the real keychain.
-        center = AutomationCenter(vault: CredentialVault(file: folder.appendingPathComponent("logins.json"), store: MemorySecretStore()))
+        let scratch = try TemporaryFolder()
+        self.scratch = scratch
+        // Logins go to memory, never to the real keychain, and trashed files to the test's own folder.
+        center = AutomationCenter(vault: CredentialVault(file: scratch.url.appendingPathComponent("logins.json"), store: MemorySecretStore()),
+                                  trasher: Self.trasher(into: scratch.url.appendingPathComponent("Trash")))
     }
 
+    /// Moves a file into `trash` in place of the real Trash, as the core tests do.
+    private nonisolated static func trasher(into trash: URL) -> (URL) throws -> URL {
+        { item in
+            try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+            let destination = trash.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(item.lastPathComponent)")
+            try FileManager.default.moveItem(at: item, to: destination)
+            return destination
+        }
+    }
+
+    private var folder: URL { scratch.url }
     private var work: URL { folder.appendingPathComponent("Work") }
+
+    /// The names of the files in the stand-in Trash, without the prefix that keeps them apart.
+    private var trashed: [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("Trash").path)) ?? [])
+            .map { String($0.dropFirst(7)) }.sorted()
+    }
 
     private func write(_ name: String, _ text: String) throws {
         try Data(text.utf8).write(to: work.appendingPathComponent(name))
@@ -88,6 +108,8 @@ struct AutomationCenterTests {
         let undone = try #require(center.runs(for: automation.id).first)
         #expect(undone.isUndone && !undone.canUndo && undone.detail == nil)
         #expect(text("acme.pdf") == "INV" && text("Log.txt") == "first" && !exists("Invoices"))
+        // The rewritten log went to the Trash, here the test's own.
+        #expect(trashed == ["Log.txt"])
 
         // What was recorded survives a restart.
         let saved = AutomationStore.loadRuns().first { $0.id == run.id }
@@ -121,7 +143,7 @@ struct AutomationCenterTests {
         #expect(run.status == .finished && run.changes.count == 2 && run.planned.isEmpty && run.steps.map(\.state) == [.done, .done])
         #expect(text("c.txt") == "new" && exists("Made"))
         center.undo(run.id)
-        #expect(text("c.txt") == "old" && !exists("Made"))
+        #expect(text("c.txt") == "old" && !exists("Made") && trashed == ["c.txt"])
         center.delete(automation.id)
     }
 
@@ -209,4 +231,16 @@ struct AutomationCenterTests {
         #expect(throws: (any Error).self) { try center.vault.secret(for: renamed) }
         center.delete(automation.id)
     }
+}
+
+/// A test's own folder in the temporary folder, removed when the test ends.
+private final class TemporaryFolder {
+    let url: URL
+
+    init() throws {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent("sr-center-\(UUID().uuidString)").resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: url.appendingPathComponent("Work"), withIntermediateDirectories: true)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: url) }
 }
