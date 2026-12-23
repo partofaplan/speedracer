@@ -422,7 +422,7 @@ private struct AutomationSettings: View {
                     Text(loginError).foregroundStyle(.orange).font(.callout)
                 }
             } footer: {
-                Text("Automations run while SpeedRacer is open. Closing its windows leaves it running, with a menu bar item while any automation is on; quitting stops them.")
+                Text("Automations run while SpeedRacer is open. Closing its window leaves it running, with a menu bar item while any automation is on; quitting stops them.")
                     .foregroundStyle(.secondary)
             }
         }

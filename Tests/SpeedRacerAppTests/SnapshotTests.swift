@@ -29,6 +29,10 @@ struct SnapshotTests {
         view.subviews.forEach(plainSelection)
     }
 
+    /// The app's window, turned to one of its views. Its toolbar, where the views are chosen, is not part of what is drawn.
+    /// The view is fixed, since these tests run side by side and the app's state has room for one choice only.
+    private func window(_ section: AppSection) -> MainView { MainView(fixedSection: section) }
+
     private func render(_ view: some View, width: CGFloat, height: CGFloat, name: String, wait: TimeInterval = 1.5,
                         appearance: NSAppearance.Name = .aqua) async throws {
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: width, height: height),
@@ -150,19 +154,19 @@ struct SnapshotTests {
         }
     }
 
-    /// The image windows. The hub views fetch from the network, as they do in the app.
+    /// Images and Image Models. The hub views fetch from the network, as they do in the app.
     @Test func renderImages() async throws {
         _ = NSApplication.shared
         let state = AppState.shared
         let center = state.images
 
-        try await render(ImagesView(), width: 1120, height: 760, name: "20-images-empty")
+        try await render(window(.images), width: 1120, height: 760, name: "20-images-empty")
         try seedPictures()
-        try await render(ImagesView(), width: 1120, height: 760, name: "21-images")
-        try await render(ImagesView(), width: 1120, height: 760, name: "21-images-dark", appearance: .darkAqua)
+        try await render(window(.images), width: 1120, height: 760, name: "21-images")
+        try await render(window(.images), width: 1120, height: 760, name: "21-images-dark", appearance: .darkAqua)
         if let last = center.pictures.last {
             center.selectedPictureID = last.id
-            try await render(ImagesView(), width: 900, height: 600, name: "21-images-small-window")
+            try await render(window(.images), width: 900, height: 600, name: "21-images-small-window")
         }
 
         let size = ImageShape.landscape.size(for: .sd1)
@@ -170,15 +174,15 @@ struct SnapshotTests {
             request: ImageRequest(prompt: "A harbor town at night, lanterns, rain", width: size.width, height: size.height, steps: 20, guidance: 7, seed: 7),
             modelName: center.installed.first?.name ?? "DreamShaper 8")
         center.showJob(job)
-        try await render(ImagesView(), width: 1120, height: 760, name: "22-images-loading")
+        try await render(window(.images), width: 1120, height: 760, name: "22-images-loading")
         job.progress = ImageProgress(stage: .drawing(step: 8, of: 20))
         job.preview = try samplePicture(width: size.width / 8, height: size.height / 8, hue: 0.6)
         center.showJob(job)
-        try await render(ImagesView(), width: 1120, height: 760, name: "22-images-drawing")
+        try await render(window(.images), width: 1120, height: 760, name: "22-images-drawing")
         center.showJob(nil)
 
         center.lastError = "A chat answer is being written, and there is not enough memory for the chat model and DreamShaper 8 together. Try again when it has finished."
-        try await render(ImagesView(), width: 1120, height: 760, name: "23-images-error")
+        try await render(window(.images), width: 1120, height: 760, name: "23-images-error")
         center.lastError = nil
 
         try await render(ImageWelcomeView(), width: 760, height: 520, name: "24-images-welcome")
@@ -186,23 +190,23 @@ struct SnapshotTests {
         state.settings.images.steps = 30
         state.settings.images.seed = 1_000_003
         try await render(ImageOptions(), width: 380, height: 520, name: "24-images-options-set")
-        try await render(ImagesView(), width: 1120, height: 760, name: "24-images-options-set-window")
+        try await render(window(.images), width: 1120, height: 760, name: "24-images-options-set-window")
         state.settings.images.steps = nil
         state.settings.images.seed = nil
-        try await render(ImageModelsView(), width: 1180, height: 700, name: "25-image-models-installed")
-        try await render(ImageModelsView(), width: 1180, height: 700, name: "25-image-models-installed-dark", appearance: .darkAqua)
+        try await render(window(.imageModels), width: 1180, height: 700, name: "25-image-models-installed")
+        try await render(window(.imageModels), width: 1180, height: 700, name: "25-image-models-installed-dark", appearance: .darkAqua)
         // A few-step model of a newer family has no use for guidance or a list of things to avoid.
         if let turbo = center.installed.first(where: { !$0.spec.family.isSingleFile && $0.spec.isFewStep && $0.isReady }) {
             let before = state.settings.images.selectedModelPath
             center.select(turbo)
             try await render(ImageOptions(), width: 380, height: 470, name: "24-images-options-few-step")
-            try await render(ImagesView(), width: 1120, height: 760, name: "21-images-model-in-parts")
+            try await render(window(.images), width: 1120, height: 760, name: "21-images-model-in-parts")
             state.settings.images.selectedModelPath = before
         }
         if let lacking = center.installed.first(where: { !$0.isReady }) {
             let before = state.settings.images.selectedModelPath
             center.select(lacking)
-            try await render(ImagesView(), width: 1120, height: 760, name: "21-images-model-lacks-parts")
+            try await render(window(.images), width: 1120, height: 760, name: "21-images-model-lacks-parts")
             state.settings.images.selectedModelPath = before
         }
         try await render(ImageEngineSettings(), width: 560, height: 560, name: "26-settings-images")
@@ -211,8 +215,8 @@ struct SnapshotTests {
         if let editor = center.installed.first(where: { $0.spec.family.needsStartingPicture && $0.isReady }) {
             let before = state.settings.images.selectedModelPath
             center.select(editor)
-            try await render(ImagesView(), width: 1120, height: 760, name: "37-editor-needs-a-picture")
-            try await render(ImagesView(), width: 900, height: 600, name: "37-editor-needs-a-picture-small-window")
+            try await render(window(.images), width: 1120, height: 760, name: "37-editor-needs-a-picture")
+            try await render(window(.images), width: 900, height: 600, name: "37-editor-needs-a-picture-small-window")
             state.settings.images.selectedModelPath = before
         }
 
@@ -223,15 +227,15 @@ struct SnapshotTests {
             center.startFrom(source)
             for model in center.installed where model.isReady {
                 center.select(model)
-                try await render(ImagesView(), width: 1120, height: 760, name: "36-start-from-\(model.spec.family.rawValue)")
+                try await render(window(.images), width: 1120, height: 760, name: "36-start-from-\(model.spec.family.rawValue)")
             }
             if let keeper = center.modelsThatKeep.first {
                 center.select(keeper)
                 center.startingPoint?.use = .redraw
                 center.startingPoint?.change = 0.35
-                try await render(ImagesView(), width: 1120, height: 760, name: "36-start-from-draw-over")
-                try await render(ImagesView(), width: 900, height: 600, name: "36-start-from-small-window")
-                try await render(ImagesView(), width: 1120, height: 760, name: "36-start-from-dark", appearance: .darkAqua)
+                try await render(window(.images), width: 1120, height: 760, name: "36-start-from-draw-over")
+                try await render(window(.images), width: 900, height: 600, name: "36-start-from-small-window")
+                try await render(window(.images), width: 1120, height: 760, name: "36-start-from-dark", appearance: .darkAqua)
                 center.startingPoint?.use = .keep
                 // A picture made that way, and one being made.
                 var request = center.request(prompt: "the same lighthouse in a winter storm, waves over the rocks", for: keeper)
@@ -239,11 +243,11 @@ struct SnapshotTests {
                 let size = (request.width, request.height)
                 try center.add(GeneratedImage(request: request, modelName: keeper.name, modelPath: keeper.id, seconds: 96),
                                png: try samplePicture(width: size.0, height: size.1, hue: 0.58))
-                try await render(ImagesView(), width: 1120, height: 760, name: "36-made-from-a-picture")
+                try await render(window(.images), width: 1120, height: 760, name: "36-made-from-a-picture")
                 var job = ImageCenter.Job(request: request, modelName: keeper.name)
                 job.progress = ImageProgress(stage: .studyingPicture)
                 center.showJob(job)
-                try await render(ImagesView(), width: 1120, height: 760, name: "36-start-from-working")
+                try await render(window(.images), width: 1120, height: 760, name: "36-start-from-working")
                 center.showJob(nil)
                 if let made = center.pictures.first { center.delete(made) }
             }
@@ -255,22 +259,22 @@ struct SnapshotTests {
         let hubs = state.settings.repositories.filter { $0.kind == .huggingFace }
         for (index, model) in center.installed.enumerated() {
             state.showAddOns(for: model)
-            try await render(ImageModelsView(), width: 1180, height: 760, name: "32-addons-page-\(index + 1)-\(model.spec.family.rawValue)", wait: 8)
+            try await render(window(.imageModels), width: 1180, height: 760, name: "32-addons-page-\(index + 1)-\(model.spec.family.rawValue)", wait: 8)
         }
         if let model = center.installed.first(where: { !center.addOns(for: $0).isEmpty }), let addOn = center.addOns(for: model).first {
             let before = state.settings
             state.showAddOns(for: model)
-            try await render(ImageModelsView(), width: 1180, height: 760, name: "32-addons-page-dark", wait: 8, appearance: .darkAqua)
+            try await render(window(.imageModels), width: 1180, height: 760, name: "32-addons-page-dark", wait: 8, appearance: .darkAqua)
             try await render(InstalledAddOnDetail(addOn: addOn, model: model) {}, width: 640, height: 420, name: "33-addon-off")
             center.setOn(true, addOn, for: model)
             center.setStrength(0.7, of: addOn, for: model)
             center.select(model)
             try await render(InstalledAddOnDetail(addOn: addOn, model: model) {}, width: 640, height: 460, name: "33-addon-on")
             try await render(ImageAddOnsPopover(model: model), width: 380, height: 360, name: "34-addons-popover")
-            try await render(ImagesView(), width: 1120, height: 760, name: "34-images-with-add-on")
-            try await render(ImageModelsView(), width: 1180, height: 760, name: "32-addons-page-on", wait: 8)
+            try await render(window(.images), width: 1120, height: 760, name: "34-images-with-add-on")
+            try await render(window(.imageModels), width: 1180, height: 760, name: "32-addons-page-on", wait: 8)
             state.imageBrowserSource = .installed
-            try await render(ImageModelsView(), width: 1180, height: 700, name: "25-image-models-installed-add-ons")
+            try await render(window(.imageModels), width: 1180, height: 700, name: "25-image-models-installed-add-ons")
             if let hub = hubs.first {
                 var repo = RepoModel(id: "artificialguybr/pixelartredmond-1-5v-pixel-art-loras-for-sd-1-5", repositoryID: hub.id,
                                      name: "pixelartredmond-1-5v-pixel-art-loras-for-sd-1-5", author: "artificialguybr")
@@ -316,7 +320,7 @@ struct SnapshotTests {
         }
     }
 
-    /// The Workflows window, from the first question to finished runs, in a scratch data folder that has no workflows yet.
+    /// Workflows, from the first question to finished runs, in a scratch data folder that has no workflows yet.
     /// The models that are in it are offered as they would be. What they make is stood in for here.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderWorkflows() async throws {
         _ = NSApplication.shared
@@ -324,7 +328,7 @@ struct SnapshotTests {
         let center = state.workflows
         guard center.workflows.isEmpty else { return }
         func shot(_ name: String, width: CGFloat = 1080, height: CGFloat = 760, appearance: NSAppearance.Name = .aqua) async throws {
-            try await render(WorkflowsView(), width: width, height: height, name: name, appearance: appearance)
+            try await render(window(.workflows), width: width, height: height, name: name, appearance: appearance)
         }
         func settled() async throws { for _ in 0..<600 where center.working != nil { try await Task.sleep(for: .milliseconds(50)) } }
 
@@ -387,7 +391,7 @@ struct SnapshotTests {
         center.run(workflow, with: .init(text: "a red fox in fresh snow"))
         try await Task.sleep(for: .seconds(0.5))
         try await shot("43-run-drawing", height: 1000)
-        try await render(ImagesView(), width: 1120, height: 760, name: "43-images-window-meanwhile")
+        try await render(window(.images), width: 1120, height: 760, name: "43-images-window-meanwhile")
         center.stop()
         try await settled()
         try await shot("43-run-stopped", height: 1000)
@@ -455,17 +459,17 @@ struct SnapshotTests {
             try await shot("47-problems-step")
         }
 
-        // The model windows, while a model is being looked for on a step's behalf.
+        // The model views, while a model is being looked for on a step's behalf.
         if let step = center.workflow(other)?.steps.first {
             center.searchingStepID = step.id
             state.browserSource = .installed
-            try await render(ModelBrowserView(), width: 1180, height: 700, name: "48-models-for-a-step")
+            try await render(window(.models), width: 1180, height: 700, name: "48-models-for-a-step")
         }
         center.searchingStepID = change.id
         state.imageBrowserSource = .installed
-        try await render(ImageModelsView(), width: 1180, height: 700, name: "48-image-models-for-a-step")
+        try await render(window(.imageModels), width: 1180, height: 700, name: "48-image-models-for-a-step")
         center.searchingStepID = nil
-        try await render(MainView(), width: 1080, height: 700, name: "49-main-window")
+        try await render(window(.chat), width: 1080, height: 700, name: "49-main-window")
         #expect(isReady || state.images.engineBinary == nil || state.engineBinary == nil || state.chatModels.isEmpty || state.images.installed.isEmpty)
     }
 
@@ -481,8 +485,8 @@ struct SnapshotTests {
         let request = ImageRequest(prompt: "a red fox in fresh snow", width: 1024, height: 768, steps: 4, guidance: 1, seed: 1)
         state.images.showJob(ImageCenter.Job(request: request, modelName: "flux-2-klein-4b"))
         state.waiting = [.chat: NoRoom(user: .workflow), .picture: NoRoom(user: .automation)]
-        try await render(MainView(), width: 1080, height: 700, name: "50-message-waiting")
-        try await render(ImagesView(), width: 1120, height: 760, name: "50-picture-waiting")
+        try await render(window(.chat), width: 1080, height: 700, name: "50-message-waiting")
+        try await render(window(.images), width: 1120, height: 760, name: "50-picture-waiting")
         (state.waiting, state.generatingConversationID) = ([:], nil)
         state.images.showJob(nil)
         state.deleteConversation(conversation.id)
@@ -493,18 +497,18 @@ struct SnapshotTests {
         _ = NSApplication.shared
         let state = AppState.shared
         state.browserSource = .installed
-        try await render(ModelBrowserView(), width: 1180, height: 700, name: "50-tags-installed")
+        try await render(window(.models), width: 1180, height: 700, name: "50-tags-installed")
         state.imageBrowserSource = .installed
-        try await render(ImageModelsView(), width: 1180, height: 700, name: "50-tags-image-models")
+        try await render(window(.imageModels), width: 1180, height: 700, name: "50-tags-image-models")
         guard let hub = state.settings.repositories.first(where: { $0.kind == .huggingFace }) else { return }
         state.browserSource = .repository(hub.id)
-        try await render(ModelBrowserView(), width: 1180, height: 760, name: "51-tags-hub", wait: 8)
-        try await render(ModelBrowserView(), width: 1180, height: 760, name: "51-tags-hub-dark", wait: 8, appearance: .darkAqua)
+        try await render(window(.models), width: 1180, height: 760, name: "51-tags-hub", wait: 8)
+        try await render(window(.models), width: 1180, height: 760, name: "51-tags-hub-dark", wait: 8, appearance: .darkAqua)
         state.imageBrowserSource = .repository(hub.id)
-        try await render(ImageModelsView(), width: 1180, height: 760, name: "51-tags-image-hub", wait: 8)
+        try await render(window(.imageModels), width: 1180, height: 760, name: "51-tags-image-hub", wait: 8)
         for purpose in ImageModelPurpose.allCases {
             state.showImageModelSearch(for: purpose)
-            try await render(ImageModelsView(), width: 1180, height: 760, name: "51-tags-image-hub-\(purpose.rawValue)", wait: 8)
+            try await render(window(.imageModels), width: 1180, height: 760, name: "51-tags-image-hub-\(purpose.rawValue)", wait: 8)
         }
         state.browserSource = .installed
         state.imageBrowserSource = .installed
@@ -519,10 +523,10 @@ struct SnapshotTests {
         try await render(ChatView(), width: 840, height: 640, name: "1-welcome")
         if let seeded = state.conversations.first(where: { !$0.messages.isEmpty }) {
             state.selectedConversationID = seeded.id
-            try await render(MainView(), width: 1080, height: 700, name: "2-chat")
-            try await render(MainView(), width: 1080, height: 700, name: "2-chat-dark", appearance: .darkAqua)
+            try await render(window(.chat), width: 1080, height: 700, name: "2-chat")
+            try await render(window(.chat), width: 1080, height: 700, name: "2-chat-dark", appearance: .darkAqua)
         }
-        try await render(ModelBrowserView(), width: 1180, height: 700, name: "3-browser-installed")
+        try await render(window(.models), width: 1180, height: 700, name: "3-browser-installed")
 
         if let hub = state.settings.repositories.first(where: { $0.kind == .huggingFace }) {
             try await render(RepositoryPane(config: hub), width: 980, height: 700, name: "4-hub-search", wait: 6)
@@ -543,8 +547,8 @@ struct SnapshotTests {
             try await render(ModelDetailView(model: model, config: hub), width: 760, height: 900, name: "9-helper-files-hidden", wait: 8)
         }
         try await seedAutomations()
-        try await render(AutomationsView(), width: 1040, height: 680, name: "10-automations")
-        try await render(AutomationsView(), width: 1040, height: 680, name: "10-automations-dark", appearance: .darkAqua)
+        try await render(window(.automations), width: 1040, height: 680, name: "10-automations")
+        try await render(window(.automations), width: 1040, height: 680, name: "10-automations-dark", appearance: .darkAqua)
         if let first = state.automations.automations.first {
             try await render(AutomationDetail(automation: first, initialTab: .setup), width: 780, height: 1500, name: "11-automation-setup")
             try await render(AutomationDetail(automation: first, initialTab: .setup), width: 780, height: 1500, name: "11-automation-setup-dark", appearance: .darkAqua)

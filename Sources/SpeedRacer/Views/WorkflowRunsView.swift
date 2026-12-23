@@ -120,7 +120,7 @@ private struct PictureChooser: View {
                 if let chosen { GalleryThumbnail(picture: chosen, edge: 64) }
                 VStack(alignment: .leading, spacing: 4) {
                     if pictures.isEmpty {
-                        Text("The gallery is empty. Make a picture in the Images window first, or start the workflow with a step that makes one.")
+                        Text("The gallery is empty. Make a picture in Images first, or start the workflow with a step that makes one.")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
@@ -490,7 +490,6 @@ private struct WrittenText: View {
 
 private struct MadePicture: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let id: UUID
     @ViewState private var image: NSImage?
 
@@ -514,7 +513,7 @@ private struct MadePicture: View {
                 HStack(spacing: 8) {
                     Button("Show in Images") {
                         state.images.selectedPictureID = id
-                        openWindow(id: "images")
+                        state.show(.images)
                     }
                     Button("Copy") { PictureExport.copy(picture) }
                     Button("Save As…") { PictureExport.save(picture) }

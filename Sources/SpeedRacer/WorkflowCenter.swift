@@ -316,7 +316,7 @@ final class WorkflowCenter {
         return step
     }
 
-    /// Turns the workflows window to the step a model was looked for, and ends the search. The caller opens the window.
+    /// Turns Workflows to the step a model was looked for, and ends the search. The caller shows it.
     func returnToSearchingStep() {
         if let id = searchingStepID, let workflow = workflow(with: id) {
             selectedID = workflow.id
@@ -598,7 +598,7 @@ final class WorkflowCenter {
         if let path = step.modelPath, !FileManager.default.fileExists(atPath: path) {
             return "\(step.modelName ?? "The model") was deleted before this step was done."
         }
-        if Self.isStop(error) { return step.usesImageModel ? "Stopped in the Images window." : "Stopped." }
+        if Self.isStop(error) { return step.usesImageModel ? "Stopped in Images." : "Stopped." }
         if let code = (error as? URLError)?.code, code == .cannotConnectToHost || code == .networkConnectionLost {
             return "The engine stopped before the model had finished. Use Redo from Here to try again."
         }

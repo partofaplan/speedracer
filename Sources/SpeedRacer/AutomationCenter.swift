@@ -46,6 +46,8 @@ final class AutomationCenter {
     private(set) var nextFires: [UUID: Date] = [:]
     private(set) var working: Working?
     private(set) var queuedCount = 0
+    /// The automation the window shows.
+    var selectedID: UUID?
 
     /// A second engine, for automations and workflows whose model is not the one loaded for chat.
     let engine = EngineServer(name: AutomationCenter.engineName)
@@ -391,7 +393,7 @@ final class AutomationCenter {
     /// Explains, before anything runs, why an automation's model could not be used. `nil` means it can.
     func modelProblem(_ automation: Automation) -> String? {
         let app = AppState.shared
-        guard app.engineBinary != nil else { return "The engine is not installed yet. Install it from the main window." }
+        guard app.engineBinary != nil else { return "The engine is not installed yet. Install it under Chat." }
         guard let model = resolveModel(automation) else {
             return automation.modelPath == nil ? "No model is selected for chat. Choose a model for this automation."
                                                : "The chosen model is no longer installed. Choose another."

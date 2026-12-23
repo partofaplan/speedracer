@@ -8,61 +8,23 @@ struct SpeedRacerApp: App {
     @ViewState private var state = AppState.shared
 
     var body: some Scene {
+        // The one window. Its views are chosen with the buttons at its top.
         Window("SpeedRacer", id: "main") {
             MainView()
                 .environment(state)
-                .frame(minWidth: 760, minHeight: 480)
+                .frame(minWidth: 940, minHeight: 560)
         }
-        .defaultSize(width: 1080, height: 720)
+        .defaultSize(width: 1180, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Chat") { state.newConversation() }
-                    .keyboardShortcut("n")
+                NewChatCommand()
             }
             CommandGroup(after: .sidebar) {
-                OpenModelsCommand()
-                OpenAutomationsCommand()
-                OpenImagesCommand()
-                OpenWorkflowsCommand()
+                SectionCommands()
             }
         }
 
-        Window("Models", id: "models") {
-            ModelBrowserView()
-                .environment(state)
-                .frame(minWidth: 940, minHeight: 520)
-        }
-        .defaultSize(width: 1180, height: 720)
-
-        Window("Automations", id: "automations") {
-            AutomationsView()
-                .environment(state)
-                .frame(minWidth: 880, minHeight: 520)
-        }
-        .defaultSize(width: 1040, height: 680)
-
-        Window("Images", id: "images") {
-            ImagesView()
-                .environment(state)
-                .frame(minWidth: 820, minHeight: 540)
-        }
-        .defaultSize(width: 1120, height: 760)
-
-        Window("Image Models", id: "image-models") {
-            ImageModelsView()
-                .environment(state)
-                .frame(minWidth: 940, minHeight: 520)
-        }
-        .defaultSize(width: 1180, height: 720)
-
-        Window("Workflows", id: "workflows") {
-            WorkflowsView()
-                .environment(state)
-                .frame(minWidth: 900, minHeight: 560)
-        }
-        .defaultSize(width: 1080, height: 760)
-
-        // Automations keep running with every window closed; this is how to reach them then.
+        // Automations keep running with the window closed; this is how to reach them then.
         MenuBarExtra("SpeedRacer", systemImage: state.automations.working == nil ? "bolt.horizontal" : "bolt.horizontal.fill",
                      isInserted: Binding(get: { state.automations.hasEnabledAutomation }, set: { _ in })) {
             AutomationMenu()
@@ -76,39 +38,33 @@ struct SpeedRacerApp: App {
     }
 }
 
-private struct OpenAutomationsCommand: View {
+private struct NewChatCommand: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("Automations…") { openWindow(id: "automations") }
-            .keyboardShortcut("a", modifiers: [.command, .shift])
+        Button("New Chat") {
+            AppState.shared.newConversation()
+            AppState.shared.show(.chat)
+            openWindow(id: "main")
+        }
+        .keyboardShortcut("n")
     }
 }
 
-private struct OpenImagesCommand: View {
+/// The View menu's way to each of the window's views. It opens the window when it has been closed.
+private struct SectionCommands: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("Images…") { openWindow(id: "images") }
-            .keyboardShortcut("i", modifiers: [.command, .shift])
-    }
-}
-
-private struct OpenWorkflowsCommand: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button("Workflows…") { openWindow(id: "workflows") }
-            .keyboardShortcut("f", modifiers: [.command, .shift])
-    }
-}
-
-private struct OpenModelsCommand: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button("Models…") { openWindow(id: "models") }
-            .keyboardShortcut("m", modifiers: [.command, .shift])
+        Divider()
+        ForEach(AppSection.allCases) { section in
+            Button(section.title) {
+                AppState.shared.show(section)
+                openWindow(id: "main")
+            }
+            .keyboardShortcut(section.key, modifiers: .command)
+            .help(section.purpose)
+        }
     }
 }
 

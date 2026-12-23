@@ -872,7 +872,7 @@ struct WorkflowCenterTests {
             #expect(app.images.shownJob?.workflowName == "Chain")
             app.images.cancel()
             let run = try await place.finished(id)
-            #expect(run.status == .stopped && run.steps[1].problem == "Stopped in the Images window." && app.images.lastError == nil && isAllGivenBack)
+            #expect(run.status == .stopped && run.steps[1].problem == "Stopped in Images." && app.images.lastError == nil && isAllGivenBack)
         }
 
         @Test func troubleWithAnEngineIsSaidInWords() async throws {

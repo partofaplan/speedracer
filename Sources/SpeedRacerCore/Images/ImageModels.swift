@@ -758,7 +758,7 @@ extension HuggingFaceRepository {
                   await RangedRead.isRefused(fileURL, headers: requestHeaders) {
             // The hub lists the files of such a repository for everyone, so only a request for one of them tells.
             note = "\(config.name) gives these files only to people who have agreed to the publisher's terms. Agree to them on the model's page and add an access token "
-                + "to \(config.name) in the Models window, or look for the same model from another publisher."
+                + "to \(config.name) in Models, or look for the same model from another publisher."
         } else if variants.isEmpty {
             note = "Nothing here is a model SpeedRacer can run. The files are add-ons, parts that go with another file, or a family it does not run yet."
         }

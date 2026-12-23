@@ -122,7 +122,7 @@ public struct ModelTask: Hashable, Sendable {
         case .text: return "SpeedRacer uses models like this for chat, automations and the writing steps of a workflow."
         case .textOnly: return "SpeedRacer gives it text only: it chats and writes like any other model, but cannot be shown a picture or a recording."
         case .poorFit: return "SpeedRacer cannot show a model a picture, so a model like this is of little use here."
-        case .pictures: return "SpeedRacer runs models like this in the Images window and in the picture steps of a workflow."
+        case .pictures: return "SpeedRacer runs models like this in Images and in the picture steps of a workflow."
         case .none: return nil
         }
     }

@@ -34,7 +34,7 @@ enum EngineInstallState: Equatable {
     static let isInUse = EngineError("There is a newer build, but the engine is in use. Try again when it has finished.")
 }
 
-/// Everything the windows share: this Mac's profile, models, the engine, downloads and conversations.
+/// Everything the window's views share: this Mac's profile, models, the engine, downloads and conversations.
 @MainActor
 @Observable
 final class AppState {
@@ -67,17 +67,19 @@ final class AppState {
     /// The job whose request the chat engine had before the message that is being answered.
     private var jobBeforeChat: EngineUser?
     var freeDiskBytes: Int64?
-    /// What the Models and Image Models windows show. Kept here so a menu can open either on its Installed list.
+    /// The view the window shows.
+    var section: AppSection = .chat
+    /// What Models and Image Models show. Kept here so a menu can open either on its Installed list.
     var browserSource: BrowserSource? = .installed
     var imageBrowserSource: BrowserSource? = .installed
-    /// The hub tag the Models window's search is narrowed to. `nil` lists every kind.
+    /// The hub tag the search in Models is narrowed to. `nil` lists every kind.
     var browserTask: ModelTask?
-    /// What models in the Image Models window have to be able to do. `nil` lists every kind.
+    /// What models in Image Models have to be able to do. `nil` lists every kind.
     var imageBrowserPurpose: ImageModelPurpose?
-    /// Go up each time the Models or the Image Models window is sent to a new search, which clears what was typed there before.
+    /// Go up each time Models or Image Models is sent to a new search, which clears what was typed there before.
     var browserVisit = 0
     var imageBrowserVisit = 0
-    /// The image model whose add-ons and helpers the Image Models window shows. `nil` means the one pictures are made with.
+    /// The image model whose add-ons and helpers Image Models shows. `nil` means the one pictures are made with.
     var addOnModelPath: String?
 
     @ObservationIgnored private var generationTask: Task<Void, Never>?
@@ -156,7 +158,7 @@ final class AppState {
                     case .refused: break
                     }
                 } catch {
-                    // A hub that cannot be reached is not asked about its other models. The next window to open tries again.
+                    // A hub that cannot be reached is not asked about its other models. The next view to be shown tries again.
                     unreachable.insert(question.hub.id)
                 }
             }
@@ -164,17 +166,52 @@ final class AppState {
         }
     }
 
+    // MARK: The window's views
+
+    /// Turns the window to a view.
+    func show(_ section: AppSection) {
+        self.section = section
+    }
+
+    /// Brings a view up to date as it comes into sight.
+    func prepare(_ section: AppSection) {
+        switch section {
+        case .chat:
+            break
+        case .images:
+            refreshLibrary()
+        case .workflows:
+            refreshLibrary()
+            learnMissingTags()
+        case .automations:
+            if automations.selectedID == nil { automations.selectedID = automations.automations.first?.id }
+        case .models:
+            refreshLibrary()
+            learnMissingTags()
+            // With nothing installed yet, open on the first place to get a model.
+            if installed.isEmpty, images.installed.isEmpty, browserSource == .installed, let first = settings.repositories.first {
+                browserSource = .repository(first.id)
+            }
+        case .imageModels:
+            refreshLibrary()
+            learnMissingTags()
+            if images.installed.isEmpty, imageBrowserSource == .installed, let first = firstHub {
+                imageBrowserSource = .repository(first.id)
+            }
+        }
+    }
+
     /// The first hub that can be searched for models.
     var firstHub: RepositoryConfig? { settings.repositories.first { $0.kind == .huggingFace } }
 
-    /// Turns the Models window to a hub's most downloaded models. The caller opens it.
+    /// Turns Models to a hub's most downloaded models. The caller shows it.
     func showChatModelSearch() {
         browserTask = nil
         browserVisit += 1
         if let hub = firstHub { browserSource = .repository(hub.id) }
     }
 
-    /// Turns the Image Models window to a hub's models for one purpose: `hubID`'s, or else the first hub's. The caller opens it.
+    /// Turns Image Models to a hub's models for one purpose: `hubID`'s, or else the first hub's. The caller shows it.
     func showImageModelSearch(for purpose: ImageModelPurpose, onHub hubID: UUID? = nil) {
         imageBrowserPurpose = purpose
         imageBrowserVisit += 1
@@ -552,7 +589,7 @@ final class AppState {
         images.installed.first { $0.id == addOnModelPath } ?? selectedImageModel ?? images.installed.first
     }
 
-    /// Turns the Image Models window to the page of what goes with a model. The caller opens the window.
+    /// Turns Image Models to the page of what goes with a model. The caller shows it.
     func showAddOns(for model: InstalledImageModel?) {
         addOnModelPath = model?.id
         imageBrowserSource = .addOns
@@ -585,7 +622,7 @@ final class AppState {
         let parts = model.missingParts
         guard !parts.isEmpty else { return }
         guard let repo = settings.repositories.first(where: { $0.kind == .huggingFace }) else {
-            presentError("No hub to get the parts from", "Add a Hugging Face–compatible repository in the Models window, then try again.")
+            presentError("No hub to get the parts from", "Add a Hugging Face–compatible repository in Models, then try again.")
             return
         }
         download(id: Self.partsDownloadID(model), bytes: parts.reduce(0) { $0 + $1.bytes }) {

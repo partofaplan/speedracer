@@ -8,7 +8,7 @@ inside. To use the app, see the [README](../README.md).
 - [Tests](#tests)
 - [The srcheck tool](#the-srcheck-tool)
 - [Making a release](#making-a-release)
-- [How it works](#how-it-works): [the engines](#the-engines), [ratings](#how-the-ratings-work),
+- [How it works](#how-it-works): [the window](#the-window), [the engines](#the-engines), [ratings](#how-the-ratings-work),
   [what is listed, and tags](#what-is-listed-and-tags), [model settings](#model-settings),
   [automations](#automations), [images](#images), [workflows](#workflows),
   [where things are kept](#where-things-are-kept)
@@ -50,7 +50,7 @@ Sources/SpeedRacerCore   hardware detection, estimates, repositories, downloads,
                          and workflows (steps and what they work from, prompts, cleaning up answers, PDFs)
 Sources/SpeedRacer       the SwiftUI app
 Sources/srcheck          command-line probe of the core
-Tests/                   unit tests, and a test that renders the app's views to images
+Tests/                   unit tests, tests that press keys in the app's window, and one that renders its views to images
 scripts/                 build-app.sh, make-dmg.sh, test.sh, and make-icon.swift, which draws the app icon
 docs/                    this page, and the README's screenshots
 ```
@@ -202,6 +202,18 @@ image with `xcrun notarytool submit … --wait` and staple the ticket with `xcru
 
 ## How it works
 
+### The window
+
+The app has one window (`MainView.swift`). A row of buttons in its toolbar chooses among six views
+(`AppSection`): Chat, Images, Workflows, Automations, Models and Image Models. Each view supplies a
+sidebar and a content part to the same split view. The sidebar of the chosen view is the only one
+that exists. The content of every view that has been looked at is kept, with the others moved out
+of sight and switched off, so that what was typed, searched for and scrolled to is there on coming
+back. `AppState.show(_:)` turns the window to a view from anywhere in the app, and
+`AppState.prepare(_:)` brings a view up to date each time it comes into sight, which is what
+opening its window used to do. Nothing else is in the toolbar beside the buttons, so that they are
+never crowded into its overflow menu: the model menus are under the message box and the prompt.
+
 ### The engines
 
 Chat runs in [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server`. On first launch
@@ -212,7 +224,7 @@ Settings → Engine. An automation whose model is not the one selected for chat 
 engine of the same kind.
 
 Pictures are made by [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)'s
-`sd-server`. The Images window offers to install it the first time: a build for your Mac (about
+`sd-server`. Images offers to install it the first time: a build for your Mac (about
 50 MB) from the project's GitHub releases, checked against the published SHA-256. The published
 build needs macOS 26 or later. Settings → Images updates it (**Check for Update**, offered for the
 build the app installed), or points the app at your own `sd-server`.
@@ -378,7 +390,7 @@ says who goes first. The app warns when an automation's model and the chat model
 memory together. *Let the model think before each step* makes a reasoning model more careful and
 several times slower.
 
-**Running in the background.** Automations run while SpeedRacer is open. Closing its windows leaves
+**Running in the background.** Automations run while SpeedRacer is open. Closing its window leaves
 it running, with a menu bar item while any automation is on; quitting stops them. Settings →
 Automations can open the app at login. A file that arrives, or a scheduled time that passes, while
 the app is not running is not made up later.
@@ -411,7 +423,7 @@ too, and used in place. If such a file belongs to a family that comes in parts, 
 **Ratings and speed.** Each file is rated for memory (*Fits*, *Tight fit*, *Too large*), and one is
 recommended: the one that keeps the most of the model's detail while sitting comfortably in
 memory. Nothing is said about speed until a picture has been made on your Mac, because there is no
-benchmark to predict it from; after that, the line under the prompt in the Images window says about
+benchmark to predict it from; after that, the line under the prompt in Images says about
 how long the next one will take. For
 scale, measured on an M3 Pro with 36 GB, with the model already downloaded:
 
@@ -510,7 +522,7 @@ list of what it works from: the text typed at the start, the picture chosen at t
 earlier step made. A new step is given what the one before it made. When steps are added, moved or
 removed, each goes on working from what comes before it. The two kinds, *Images* and *Other*, differ
 only in the steps they offer, and in that an *Images* workflow cannot run until one of its steps
-makes a picture. What is set in the Images window has no part in a workflow.
+makes a picture. What is set in Images has no part in a workflow.
 
 **Runs.** One run goes at a time, step by step, on the workflow as it was when the run began. A step
 that fails ends the run. *Redo from Here* makes a new run that takes over what the earlier steps
@@ -539,7 +551,7 @@ page is designed without it, at a low temperature.
 alike, whether there is room for a model. There are three places for one: the chat engine, the
 second text engine and the image engine. A model that is loaded but idle gives way; one in use never
 does. What needs its room waits and says what for, and holds nothing in the meantime, so that two
-can never wait for each other. A chat message, or a picture asked for in the Images window, goes
+can never wait for each other. A chat message, or a picture asked for in Images, goes
 before a workflow's next step, whatever each of them waits for, and all of these go before the next
 automation in line. While an idle model is being unloaded, the room is kept for whoever asked for
 it. An automation does not unload the model of an idle chat, though: that can stay for hours, so

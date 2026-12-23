@@ -2,66 +2,63 @@ import AppKit
 import SpeedRacerCore
 import SwiftUI
 
-/// The Automations window: the list of automations, and for each its runs and its setup.
-struct AutomationsView: View {
+/// The sidebar of Automations: the list of them.
+struct AutomationsSidebar: View {
     @Environment(AppState.self) private var state
-    @ViewState private var selection: UUID?
 
     var body: some View {
-        let center = state.automations
-        NavigationSplitView {
-            List(selection: $selection) {
-                ForEach(center.automations) { automation in
-                    AutomationRow(automation: automation)
-                        .tag(automation.id)
-                        .contextMenu {
-                            Button("Run Now") { center.runNow(automation.id) }
-                            Button("Delete Automation", role: .destructive) { AutomationActions.delete(automation, in: state) { selection = nil } }
-                        }
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 320)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                HStack {
-                    Menu {
-                        Button("New Automation") { add(Automation(name: "New Automation")) }
-                        Section("Start from an example") {
-                            ForEach(AutomationExample.allCases, id: \.self) { example in
-                                Button(example.title + "…") { addExample(example) }
-                            }
-                        }
-                    } label: {
-                        Label("New Automation", systemImage: "plus")
+        @Bindable var center = state.automations
+        List(selection: $center.selectedID) {
+            ForEach(center.automations) { automation in
+                AutomationRow(automation: automation)
+                    .tag(automation.id)
+                    .contextMenu {
+                        Button("Run Now") { center.runNow(automation.id) }
+                        Button("Delete Automation", role: .destructive) { AutomationActions.delete(automation, in: state) }
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    Spacer()
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(.bar)
-                .overlay(alignment: .top) { Divider() }
-            }
-        } detail: {
-            if let id = selection, let automation = center.automation(id) {
-                AutomationDetail(automation: automation)
-                    .id(id)
-            } else {
-                AutomationsIntro(add: { add(Automation(name: "New Automation")) })
             }
         }
-        .navigationTitle("Automations")
-        .onAppear { if selection == nil { selection = center.automations.first?.id } }
-    }
-
-    private func add(_ automation: Automation) {
-        state.automations.save(automation)
-        selection = automation.id
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack {
+                Menu {
+                    Button("New Automation") { AutomationActions.add(Automation(name: "New Automation"), in: state) }
+                    Section("Start from an example") {
+                        ForEach(AutomationExample.allCases, id: \.self) { example in
+                            Button(example.title + "…") { addExample(example) }
+                        }
+                    }
+                } label: {
+                    Label("New Automation", systemImage: "plus")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(.bar)
+            .overlay(alignment: .top) { Divider() }
+        }
     }
 
     private func addExample(_ example: AutomationExample) {
         guard let folder = FolderChooser.choose(message: "Choose the folder for “\(example.title)”", prompt: "Choose") else { return }
-        add(example.make(folder: folder))
+        AutomationActions.add(example.make(folder: folder), in: state)
+    }
+}
+
+/// The rest of Automations: the chosen automation's runs and its setup.
+struct AutomationsContent: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        let center = state.automations
+        if let id = center.selectedID, let automation = center.automation(id) {
+            AutomationDetail(automation: automation)
+                .id(id)
+        } else {
+            AutomationsIntro(add: { AutomationActions.add(Automation(name: "New Automation"), in: state) })
+        }
     }
 }
 
@@ -88,15 +85,22 @@ enum FolderChooser {
 }
 
 enum AutomationActions {
+    /// Saves a new automation and shows it.
     @MainActor
-    static func delete(_ automation: Automation, in state: AppState, then: () -> Void = {}) {
+    static func add(_ automation: Automation, in state: AppState) {
+        state.automations.save(automation)
+        state.automations.selectedID = automation.id
+    }
+
+    @MainActor
+    static func delete(_ automation: Automation, in state: AppState) {
         let alert = NSAlert()
         alert.messageText = "Delete “\(automation.name)”?"
         alert.informativeText = "Its history is deleted too. Changes it has already made stay as they are."
         alert.addButton(withTitle: "Delete")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        then()
+        if state.automations.selectedID == automation.id { state.automations.selectedID = nil }
         state.automations.delete(automation.id)
     }
 }
@@ -260,7 +264,7 @@ struct AutomationDetail: View {
     }
 
     /// The folder is looked at only now, when asked: looking at Downloads, Desktop or Documents
-    /// can make macOS ask for permission, which merely opening this window should not.
+    /// can make macOS ask for permission, which merely looking at an automation should not.
     private func runOnWaitingFiles() {
         let waiting = state.automations.filesWaiting(for: automation)
         let folder = automation.trigger.watchedFolder.map { FileManager.default.displayName(atPath: $0.path) } ?? "the folder"
@@ -876,7 +880,8 @@ struct AutomationMenu: View {
     }
 
     private func showAutomations() {
-        openWindow(id: "automations")
+        state.show(.automations)
+        openWindow(id: "main")
         NSApp.activate(ignoringOtherApps: true)
     }
 }

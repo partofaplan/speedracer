@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ChatView: View {
     @Environment(AppState.self) private var state
+    @Environment(\.isShown) private var isShown
     @ViewState private var draft = ""
     @FocusState private var composerFocused: Bool
 
@@ -35,6 +36,8 @@ struct ChatView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         .onAppear { composerFocused = true }
         .onChange(of: state.selectedConversationID) { composerFocused = true }
+        // Back from another view, the next thing typed is a message again.
+        .onChange(of: isShown) { if isShown { composerFocused = true } }
     }
 
     private func isStreaming(_ message: ChatMessage, in conversation: Conversation) -> Bool {
@@ -46,17 +49,10 @@ struct ChatView: View {
     private var composer: some View {
         VStack(spacing: 6) {
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(placeholder, text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...8)
-                    .font(.body)
+                // Return starts a new line, as it does wherever a text of several lines is typed.
+                TextBox(title: "Message", text: $draft, prompt: placeholder, lines: 1...8)
                     .focused($composerFocused)
-                    .onSubmit(send)
                     .disabled(state.selectedModel == nil || state.engineBinary == nil)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(.background, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
 
                 if isGenerating {
                     Button(action: state.stopGenerating) {
@@ -73,15 +69,20 @@ struct ChatView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(canSend ? Color.accentColor : Color.secondary.opacity(0.5))
                     .disabled(!canSend)
-                    .help("Send (Return). Option-Return adds a line.")
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("Send (Command-Return). Return starts a new line.")
                 }
             }
-            if let model = state.selectedModel {
-                Text(footer(model))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 4)
+            HStack(spacing: 8) {
+                ModelPicker()
+                    .controlSize(.small)
+                if let model = state.selectedModel {
+                    Text(footer(model))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, 24)
@@ -111,7 +112,7 @@ struct ChatView: View {
     private func footer(_ model: InstalledModel) -> String {
         let estimate = state.estimate(model.spec)
         let speed = state.measuredSpeed(model).map { "\(RunEstimate.format($0)) tok/s on this Mac" } ?? "\(estimate.speedLabel) expected"
-        return "\(model.name) · \(speed) · runs entirely on this Mac"
+        return "\(speed) · runs entirely on this Mac"
     }
 }
 
@@ -314,7 +315,6 @@ private struct CodeBlock: View {
 /// Shown in an empty chat: what this Mac can run, and the two things needed before chatting.
 struct WelcomeView: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         ScrollView {
@@ -380,9 +380,9 @@ struct WelcomeView: View {
             Text("Pick a model from Hugging Face, the Ollama library, or any repository you add. Each one is rated for this Mac before you download it.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Browse Models…") { openWindow(id: "models") }
+            Button("Browse Models…") { state.show(.models) }
         } else {
-            Text("\(state.chatModels.count) models are installed. Choose one in the toolbar.")
+            Text("\(state.chatModels.count) models are installed. Choose one under the message box.")
                 .foregroundStyle(.secondary)
         }
     }

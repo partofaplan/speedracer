@@ -128,7 +128,7 @@ struct TaskLine: View {
 /// Narrows a search for chat models to those with one of the hub's tags, and says what the chosen tag means.
 struct TaskFilter: View {
     @Binding var task: ModelTask?
-    /// Models for pictures are found in a window of their own. This is told which kind to look for there.
+    /// Models for pictures are found in a view of their own. This is told which kind to look for there.
     let openImageModels: (ImageModelPurpose) -> Void
 
     var body: some View {

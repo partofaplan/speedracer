@@ -248,9 +248,15 @@ final class ImageCenter {
         return ImageShape.nearest(toWidth: source.request.width, height: source.request.height)
     }
 
-    /// Models on this Mac that can keep a picture's person and scene, for offering one when the chosen model cannot.
+    /// Models on this Mac that can keep a picture's person and scene, for choosing among where a picture is changed that way.
     var modelsThatKeep: [InstalledImageModel] {
         installed.filter { $0.spec.family.keepsPersonAndScene && $0.isReady }
+    }
+
+    /// Turns to one of those models and has it keep the person and scene of the starting picture.
+    func keep(with model: InstalledImageModel) {
+        select(model)
+        startingPoint?.use = .keep
     }
 
     // MARK: Making a picture
@@ -441,7 +447,7 @@ final class ImageCenter {
                 let missing = model.spec.family.companions.filter { !$0.isOnDisk }
                 guard missing.isEmpty else {
                     throw EngineError("\(model.name) needs \(missing.count == 1 ? "a shared part that is" : "\(missing.count) shared parts that are") not on this Mac "
-                        + "(\(ByteFormat.gigabytes(missing.reduce(0) { $0 + $1.bytes }))). Get \(missing.count == 1 ? "it" : "them") in the Image Models window.")
+                        + "(\(ByteFormat.gigabytes(missing.reduce(0) { $0 + $1.bytes }))). Get \(missing.count == 1 ? "it" : "them") in Image Models.")
                 }
             }
             // A loaded model may need more room than it did, for a larger picture or more add-ons, so this is asked each time.

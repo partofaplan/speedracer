@@ -15,81 +15,49 @@ struct PaneID: Hashable {
     let visit: Int
 }
 
-struct ModelBrowserView: View {
+/// The sidebar of Models: what is on this Mac, and the repositories to get more from.
+struct ModelsSidebar: View {
     @Environment(AppState.self) private var state
     @ViewState private var editing: RepositoryConfig?
 
     var body: some View {
         @Bindable var state = state
-        let source = state.browserSource
-        NavigationSplitView {
-            List(selection: $state.browserSource) {
-                Section("On This Mac") {
-                    Label("Installed", systemImage: "internaldrive")
-                        .badge(state.installed.count + state.images.installed.count)
-                        .tag(BrowserSource.installed)
-                }
-                Section("Repositories") {
-                    ForEach(state.settings.repositories) { repository in
-                        Label(repository.name, systemImage: icon(repository.kind))
-                            .tag(BrowserSource.repository(repository.id))
-                            .contextMenu {
-                                Button("Edit…") { editing = repository }
-                                Button("Remove", role: .destructive) {
-                                    if source == .repository(repository.id) { state.browserSource = .installed }
-                                    state.removeRepository(repository.id)
-                                }
+        List(selection: $state.browserSource) {
+            Section("On This Mac") {
+                Label("Installed", systemImage: "internaldrive")
+                    .badge(state.installed.count + state.images.installed.count)
+                    .tag(BrowserSource.installed)
+            }
+            Section("Repositories") {
+                ForEach(state.settings.repositories) { repository in
+                    Label(repository.name, systemImage: icon(repository.kind))
+                        .tag(BrowserSource.repository(repository.id))
+                        .contextMenu {
+                            Button("Edit…") { editing = repository }
+                            Button("Remove", role: .destructive) {
+                                if state.browserSource == .repository(repository.id) { state.browserSource = .installed }
+                                state.removeRepository(repository.id)
                             }
-                    }
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button {
-                    editing = RepositoryConfig(name: "", kind: .huggingFace, location: "https://")
-                } label: {
-                    Label("Add Repository…", systemImage: "plus")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.borderless)
-                .padding(12)
-                .background(.bar)
-                .overlay(alignment: .top) { Divider() }
-            }
-        } detail: {
-            VStack(spacing: 0) {
-                WorkflowSearchBanner(forPictures: false)
-                HardwareSummary()
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                Divider()
-                switch source {
-                case .repository(let id):
-                    if let repository = state.repository(id) {
-                        RepositoryPane(config: repository)
-                            .id(PaneID(repository: repository, visit: state.browserVisit))
-                    } else {
-                        ContentUnavailableView("Repository removed", systemImage: "questionmark.folder")
-                    }
-                default:
-                    InstalledPane()
+                        }
                 }
             }
         }
-        .navigationTitle("Models")
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button {
+                editing = RepositoryConfig(name: "", kind: .huggingFace, location: "https://")
+            } label: {
+                Label("Add Repository…", systemImage: "plus")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderless)
+            .padding(12)
+            .background(.bar)
+            .overlay(alignment: .top) { Divider() }
+        }
         .sheet(item: $editing) { repository in
             RepositoryEditor(original: repository) { saved in
                 state.save(saved)
                 state.browserSource = .repository(saved.id)
-            }
-        }
-        .onAppear {
-            state.refreshLibrary()
-            state.learnMissingTags()
-            // With nothing installed yet, open on the first place to get a model.
-            if state.installed.isEmpty, state.images.installed.isEmpty, state.browserSource == .installed,
-               let first = state.settings.repositories.first {
-                state.browserSource = .repository(first.id)
             }
         }
     }
@@ -99,6 +67,32 @@ struct ModelBrowserView: View {
         case .huggingFace: return "globe"
         case .ollamaRegistry: return "shippingbox"
         case .localFolder: return "folder"
+        }
+    }
+}
+
+/// The rest of Models: what this Mac can run, and the installed models or a repository's.
+struct ModelsContent: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        VStack(spacing: 0) {
+            WorkflowSearchBanner(forPictures: false)
+            HardwareSummary()
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            Divider()
+            switch state.browserSource {
+            case .repository(let id):
+                if let repository = state.repository(id) {
+                    RepositoryPane(config: repository)
+                        .id(PaneID(repository: repository, visit: state.browserVisit))
+                } else {
+                    ContentUnavailableView("Repository removed", systemImage: "questionmark.folder")
+                }
+            default:
+                InstalledPane()
+            }
         }
     }
 }
@@ -158,7 +152,6 @@ struct InstalledPane: View {
 
 private struct InstalledRow: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let model: InstalledModel
     @Binding var pendingDelete: InstalledItem?
 
@@ -199,7 +192,7 @@ private struct InstalledRow: View {
             } else if !model.isHelperFile {
                 Button(isSelected ? "Chat" : "Use") {
                     state.select(model)
-                    openWindow(id: "main")
+                    state.show(.chat)
                 }
                 .disabled(state.engineBinary == nil)
                 .help(state.engineBinary == nil ? "Install the engine first" : "Load this model and chat with it")
@@ -237,7 +230,6 @@ private struct InstalledRow: View {
 
 struct RepositoryPane: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let config: RepositoryConfig
 
     @ViewState private var query = ""
@@ -301,7 +293,7 @@ struct RepositoryPane: View {
                 @Bindable var state = state
                 TaskFilter(task: $state.browserTask) { purpose in
                     state.showImageModelSearch(for: purpose, onHub: config.id)
-                    openWindow(id: "image-models")
+                    state.show(.imageModels)
                 }
                 .font(.callout)
             }
@@ -438,7 +430,6 @@ private struct RepoModelRow: View {
 
 struct ModelDetailView: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let model: RepoModel
     let config: RepositoryConfig
 
@@ -651,7 +642,6 @@ struct ModelDetailView: View {
 
 private struct VariantRow: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let variant: ModelVariant
     let model: RepoModel
     let title: String
@@ -709,7 +699,6 @@ private struct VariantRow: View {
 /// Download, progress, retry or use: whatever applies to a version right now.
 private struct VariantAction: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let variant: ModelVariant
     let model: RepoModel
     let estimate: RunEstimate
@@ -720,7 +709,7 @@ private struct VariantAction: View {
         } else if let installed = state.installedModel(for: variant, of: model) {
             Button(state.settings.selectedModelPath == installed.id ? "Chat" : "Use") {
                 state.select(installed)
-                openWindow(id: "main")
+                state.show(.chat)
             }
             .disabled(state.engineBinary == nil)
             .help(state.engineBinary == nil ? "Install the engine first" : "Load this model and chat with it")

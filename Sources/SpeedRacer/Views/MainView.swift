@@ -1,85 +1,224 @@
 import SpeedRacerCore
 import SwiftUI
 
-struct MainView: View {
-    @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
+/// The views the window turns between with the buttons at its top.
+enum AppSection: String, CaseIterable, Identifiable {
+    case chat, images, workflows, automations, models, imageModels
 
-    var body: some View {
-        @Bindable var state = state
-        NavigationSplitView {
-            List(selection: $state.selectedConversationID) {
-                ForEach(state.conversations) { conversation in
-                    Label(conversation.title, systemImage: "bubble.left")
-                        .lineLimit(1)
-                        .tag(conversation.id)
-                        .contextMenu {
-                            Button("Delete Chat", role: .destructive) { state.deleteConversation(conversation.id) }
-                        }
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 340)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                EngineStatusView()
-            }
-            .toolbar {
-                ToolbarItem {
-                    Button {
-                        state.newConversation()
-                    } label: {
-                        Label("New Chat", systemImage: "square.and.pencil")
-                    }
-                    .help("New Chat")
-                }
-            }
-        } detail: {
-            ChatView()
-                .toolbar {
-                    ToolbarItem(placement: .navigation) {
-                        ModelPicker()
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            openWindow(id: "images")
-                        } label: {
-                            Label("Images", systemImage: "photo")
-                        }
-                        .help("Make pictures with an image model")
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            openWindow(id: "workflows")
-                        } label: {
-                            Label("Workflows", systemImage: workflowSymbol)
-                        }
-                        .help("Put several models to work one after another, for pictures, texts and PDFs")
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            openWindow(id: "automations")
-                        } label: {
-                            Label("Automations", systemImage: "bolt.horizontal")
-                        }
-                        .help("Jobs a model does by itself, such as sorting a folder")
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            openWindow(id: "models")
-                        } label: {
-                            Label("Models", systemImage: "square.stack.3d.up")
-                        }
-                        .help("See, remove and download models")
-                    }
-                }
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .chat: return "Chat"
+        case .images: return "Images"
+        case .workflows: return "Workflows"
+        case .automations: return "Automations"
+        case .models: return "Models"
+        case .imageModels: return "Image Models"
         }
-        .navigationTitle(state.currentConversation?.title ?? "SpeedRacer")
+    }
+
+    /// What the view is for, for the menu and for VoiceOver.
+    var purpose: String {
+        switch self {
+        case .chat: return "Chat with a model"
+        case .images: return "Make pictures with an image model"
+        case .workflows: return "Put several models to work one after another, for pictures, texts and PDFs"
+        case .automations: return "Jobs a model does by itself, such as sorting a folder"
+        case .models: return "See, remove and download models"
+        case .imageModels: return "See, remove and download image models and their add-ons"
+        }
+    }
+
+    /// Command and this number turns the window to the view.
+    var key: KeyEquivalent { KeyEquivalent(Character(String((Self.allCases.firstIndex(of: self) ?? 0) + 1))) }
+}
+
+private struct IsShownKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// Whether the view is the one the window shows. The others are kept as they were left, out of sight.
+    var isShown: Bool {
+        get { self[IsShownKey.self] }
+        set { self[IsShownKey.self] = newValue }
     }
 }
 
-/// The toolbar menu for choosing which installed model answers.
+/// The app's window: the buttons at its top choose a view, whose list fills the sidebar and whose content fills the rest.
+struct MainView: View {
+    @Environment(AppState.self) private var state
+    /// A view to show whatever the window is turned to. For drawing the app's views to pictures, several at a time.
+    var fixedSection: AppSection?
+    /// The views looked at since the window was opened. Each stays as it was left: what was typed, searched for and scrolled to.
+    @ViewState private var opened: Set<AppSection> = []
+    @ViewState private var anchor = WindowAnchor.Holder()
+
+    var body: some View {
+        @Bindable var state = state
+        let section = fixedSection ?? state.section
+        NavigationSplitView {
+            Group {
+                switch section {
+                case .chat: ChatSidebar()
+                case .images: ImagesSidebar()
+                case .workflows: WorkflowsSidebar()
+                case .automations: AutomationsSidebar()
+                case .models: ModelsSidebar()
+                case .imageModels: ImageModelsSidebar()
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
+        } detail: {
+            ZStack {
+                ForEach(AppSection.allCases) { each in
+                    if each == section || opened.contains(each) {
+                        content(of: each)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .modifier(KeptOutOfSight(isShown: each == section))
+                    }
+                }
+            }
+            .toolbar {
+                // Alone in the toolbar, so that it is never crowded out of it: each view's own controls are in the view.
+                ToolbarItem(placement: .principal) {
+                    SectionSwitch(section: Binding(get: { section }, set: { state.section = $0 }))
+                        .fixedSize()
+                }
+            }
+        }
+        .navigationTitle(section == .chat ? state.currentConversation?.title ?? "SpeedRacer" : section.title)
+        .modifier(TitleLeftOutOfToolbar())
+        .background { WindowAnchor(holder: anchor) }
+        .onChange(of: section, initial: true) { old, new in
+            // Nothing that is out of sight goes on being typed in.
+            if old != new { anchor.view?.window?.makeFirstResponder(nil) }
+            opened.insert(new)
+            state.prepare(new)
+        }
+    }
+
+    @ViewBuilder private func content(of section: AppSection) -> some View {
+        switch section {
+        case .chat: ChatView()
+        case .images: ImagesContent()
+        case .workflows: WorkflowsContent()
+        case .automations: AutomationsContent()
+        case .models: ModelsContent()
+        case .imageModels: ImageModelsContent()
+        }
+    }
+}
+
+/// A view of no size, through which the window it is in can be found.
+private struct WindowAnchor: NSViewRepresentable {
+    final class Holder {
+        weak var view: NSView?
+    }
+
+    let holder: Holder
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        holder.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
+/// The buttons at the top of the window, one for each view, each as wide as its name.
+private struct SectionSwitch: NSViewRepresentable {
+    @Binding var section: AppSection
+
+    final class Coordinator: NSObject {
+        var section: Binding<AppSection>
+        init(_ section: Binding<AppSection>) { self.section = section }
+
+        @objc func choose(_ sender: NSSegmentedControl) {
+            guard AppSection.allCases.indices.contains(sender.selectedSegment) else { return }
+            section.wrappedValue = AppSection.allCases[sender.selectedSegment]
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator($section) }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl(labels: AppSection.allCases.map(\.title), trackingMode: .selectOne,
+                                         target: context.coordinator, action: #selector(Coordinator.choose(_:)))
+        // SwiftUI's own makes every button as wide as the widest, which leaves the toolbar no room to spare in a small window.
+        control.segmentDistribution = .fit
+        for (index, each) in AppSection.allCases.enumerated() { control.setToolTip(each.purpose, forSegment: index) }
+        control.setAccessibilityLabel("View")
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.section = $section
+        control.selectedSegment = AppSection.allCases.firstIndex(of: section) ?? 0
+    }
+}
+
+/// The buttons say which view this is, and the sidebar which chat, so the toolbar has no need to. macOS 14 cannot leave the title out.
+private struct TitleLeftOutOfToolbar: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) { content.toolbar(removing: .title) } else { content }
+    }
+}
+
+/// Keeps a view that is not the one shown, so that it is found again as it was left, where it can be neither seen nor used.
+private struct KeptOutOfSight: ViewModifier {
+    let isShown: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isShown ? 1 : 0)
+            // Beyond the window's edge, where no pointer comes across what is left of it.
+            .offset(x: isShown ? 0 : 20_000)
+            .allowsHitTesting(isShown)
+            // Its keyboard shortcuts are for the view that is shown, and the Tab key stays there.
+            .disabled(!isShown)
+            .accessibilityHidden(!isShown)
+            .environment(\.isShown, isShown)
+    }
+}
+
+/// The chats, and the engine's state beneath them.
+struct ChatSidebar: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        @Bindable var state = state
+        List(selection: $state.selectedConversationID) {
+            ForEach(state.conversations) { conversation in
+                Label(conversation.title, systemImage: "bubble.left")
+                    .lineLimit(1)
+                    .tag(conversation.id)
+                    .contextMenu {
+                        Button("Delete Chat", role: .destructive) { state.deleteConversation(conversation.id) }
+                    }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            EngineStatusView()
+        }
+        .toolbar {
+            ToolbarItem {
+                Button {
+                    state.newConversation()
+                } label: {
+                    Label("New Chat", systemImage: "square.and.pencil")
+                }
+                .help("New Chat")
+            }
+        }
+    }
+}
+
+/// The menu under the message box for choosing which installed model answers.
 struct ModelPicker: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Menu {
@@ -101,18 +240,19 @@ struct ModelPicker: View {
             Divider()
             Button("Manage Installed Models…") {
                 state.browserSource = .installed
-                openWindow(id: "models")
+                state.show(.models)
             }
             Button("Get More Models…") {
                 if state.browserSource == .installed, let first = state.settings.repositories.first {
                     state.browserSource = .repository(first.id)
                 }
-                openWindow(id: "models")
+                state.show(.models)
             }
         } label: {
             Label(state.selectedModel?.name ?? "Choose a Model", systemImage: "cpu")
                 .labelStyle(.titleAndIcon)
         }
+        .fixedSize()
         .help("Choose which model answers")
     }
 

@@ -2,38 +2,21 @@ import SpeedRacerCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The Images window: pictures made so far on the left, the chosen or current one in the middle,
-/// and the prompt at the bottom.
-struct ImagesView: View {
-    @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
-
+/// The sidebar of Images: the pictures made so far, and the image engine's state beneath them.
+struct ImagesSidebar: View {
     var body: some View {
-        NavigationSplitView {
-            PictureGallery()
-                .navigationSplitViewColumnWidth(min: 190, ideal: 250, max: 380)
-                .safeAreaInset(edge: .bottom, spacing: 0) { ImageEngineStatusView() }
-        } detail: {
-            PictureCanvas()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .textBackgroundColor))
-                .safeAreaInset(edge: .bottom, spacing: 0) { ImageComposer() }
-                .toolbar {
-                    ToolbarItem(placement: .navigation) {
-                        ImageModelPicker()
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            openWindow(id: "image-models")
-                        } label: {
-                            Label("Image Models", systemImage: "square.stack.3d.up")
-                        }
-                        .help("Browse and download image models")
-                    }
-                }
-        }
-        .navigationTitle("Images")
-        .onAppear { state.refreshLibrary() }
+        PictureGallery()
+            .safeAreaInset(edge: .bottom, spacing: 0) { ImageEngineStatusView() }
+    }
+}
+
+/// The rest of Images: the chosen or current picture, and the prompt at the bottom.
+struct ImagesContent: View {
+    var body: some View {
+        PictureCanvas()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .textBackgroundColor))
+            .safeAreaInset(edge: .bottom, spacing: 0) { ImageComposer() }
     }
 }
 
@@ -308,7 +291,6 @@ private struct FinishedPictureView: View {
 /// Shown before there is a picture: the two things needed first.
 struct ImageWelcomeView: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let center = state.images
@@ -371,9 +353,9 @@ struct ImageWelcomeView: View {
             Text("Pick an image model from Hugging Face. Each one is checked against this Mac's memory before you download it.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Browse Image Models…") { openWindow(id: "image-models") }
+            Button("Browse Image Models…") { state.show(.imageModels) }
         } else {
-            Text("\(state.images.installed.count) image models are installed. Choose one in the toolbar.")
+            Text("\(state.images.installed.count) image models are installed. Choose one under the prompt.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -383,6 +365,7 @@ struct ImageWelcomeView: View {
 
 private struct ImageComposer: View {
     @Environment(AppState.self) private var state
+    @Environment(\.isShown) private var isShown
     @FocusState private var promptFocused: Bool
     @ViewState private var showsOptions = false
     @ViewState private var showsAddOns = false
@@ -427,6 +410,8 @@ private struct ImageComposer: View {
                 }
             }
             HStack(spacing: 10) {
+                ImageModelPicker()
+
                 Picker("Shape", selection: lockedShape.map { Binding.constant($0) } ?? $state.settings.images.shape) {
                     ForEach(ImageShape.allCases) { shape in
                         Text(shapeLabel(shape)).tag(shape)
@@ -472,6 +457,7 @@ private struct ImageComposer: View {
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
         .onAppear { promptFocused = true }
+        .onChange(of: isShown) { if isShown { promptFocused = true } }
     }
 
     private var placeholder: String {
@@ -596,11 +582,13 @@ struct StartingPointStrip: View {
                     HStack(spacing: 10) {
                         usePicker(canKeep: canKeep)
                         if basis.use == .redraw { changeSlider }
+                        if basis.use == .keep, hasOtherKeepers { keeperMenu("With \(model.name)") }
                         Spacer(minLength: 0)
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         usePicker(canKeep: canKeep)
                         if basis.use == .redraw { changeSlider }
+                        if basis.use == .keep, hasOtherKeepers { keeperMenu("With \(model.name)") }
                     }
                 }
                 Text(explanation(canKeep: canKeep))
@@ -609,17 +597,48 @@ struct StartingPointStrip: View {
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if !canKeep, let other = center.modelsThatKeep.first {
-                    Button("Use \(other.name) to Keep the Person and Scene") {
-                        center.select(other)
-                        center.startingPoint?.use = .keep
+                    if center.modelsThatKeep.count == 1 {
+                        Button("Use \(other.name) to Keep the Person and Scene") { center.keep(with: other) }
+                            .help("\(other.name) can be shown a picture and asked for a new one with the same person and place")
+                    } else {
+                        keeperMenu("Keep the Person and Scene With")
                     }
-                    .help("\(other.name) can be shown a picture and asked for a new one with the same person and place")
                 }
             }
         }
         .controlSize(.small)
         .padding(8)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    /// Whether another model here could keep this picture's person and scene in place of the chosen one.
+    private var hasOtherKeepers: Bool {
+        state.images.modelsThatKeep.contains { $0.id != model.id }
+    }
+
+    /// Every model here that can keep a picture's person and scene, to choose which one changes this picture.
+    private func keeperMenu(_ title: String) -> some View {
+        Menu(title) {
+            ForEach(state.images.modelsThatKeep) { other in
+                let name = "\(other.name) — \(other.spec.family.label)"
+                Button {
+                    state.images.keep(with: other)
+                } label: {
+                    if other.id == model.id {
+                        Label(name, systemImage: "checkmark")
+                    } else {
+                        Text(name)
+                    }
+                }
+            }
+            Divider()
+            Button("Get More Models That Keep a Person and Scene…") {
+                state.showImageModelSearch(for: .changing)
+                state.show(.imageModels)
+            }
+        }
+        .fixedSize()
+        .help("The models on this Mac that can be shown a picture and asked for a new one with the same person and place")
     }
 
     @ViewBuilder private func usePicker(canKeep: Bool) -> some View {
@@ -794,12 +813,11 @@ struct ImageOptions: View {
     }
 }
 
-// MARK: - Toolbar and status
+// MARK: - Model menu and status
 
-/// The toolbar menu for choosing which installed image model draws.
+/// The menu under the prompt for choosing which installed image model draws.
 struct ImageModelPicker: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Menu {
@@ -820,19 +838,20 @@ struct ImageModelPicker: View {
             Divider()
             Button("Manage Installed Image Models…") {
                 state.imageBrowserSource = .installed
-                openWindow(id: "image-models")
+                state.show(.imageModels)
             }
             Button("Get More Image Models…") {
                 if state.imageBrowserSource == .installed,
                    let first = state.settings.repositories.first(where: { $0.kind == .huggingFace }) {
                     state.imageBrowserSource = .repository(first.id)
                 }
-                openWindow(id: "image-models")
+                state.show(.imageModels)
             }
         } label: {
             Label(state.selectedImageModel?.name ?? "Choose an Image Model", systemImage: "paintpalette")
                 .labelStyle(.titleAndIcon)
         }
+        .fixedSize()
         .help("Choose which model draws")
     }
 

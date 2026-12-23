@@ -21,58 +21,57 @@ extension WorkflowStep.Kind {
     }
 }
 
-/// The Workflows window: the list of workflows, and for each its runs and its setup.
-struct WorkflowsView: View {
+/// The sidebar of Workflows: the list of them.
+struct WorkflowsSidebar: View {
     @Environment(AppState.self) private var state
 
     var body: some View {
         @Bindable var center = state.workflows
-        NavigationSplitView {
-            List(selection: $center.selectedID) {
-                ForEach(center.workflows) { workflow in
-                    WorkflowRow(workflow: workflow)
-                        .tag(workflow.id)
-                        .contextMenu {
-                            Button("Delete Workflow…", role: .destructive) { WorkflowActions.delete(workflow, in: state) }
-                        }
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 320)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if center.unreadableCount > 0 {
-                        Text(center.unreadableCount == 1 ? "1 workflow could not be read. Its file has been left alone."
-                                                         : "\(center.unreadableCount) workflows could not be read. Their files have been left alone.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
+        List(selection: $center.selectedID) {
+            ForEach(center.workflows) { workflow in
+                WorkflowRow(workflow: workflow)
+                    .tag(workflow.id)
+                    .contextMenu {
+                        Button("Delete Workflow…", role: .destructive) { WorkflowActions.delete(workflow, in: state) }
                     }
-                    Button {
-                        center.selectedID = nil
-                    } label: {
-                        Label("New Workflow", systemImage: "plus")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.borderless)
-                }
-                .padding(12)
-                .background(.bar)
-                .overlay(alignment: .top) { Divider() }
-            }
-        } detail: {
-            if let workflow = center.selected {
-                Group {
-                    if workflow.isBeingSetUp { WorkflowSetupView(workflow: workflow) } else { WorkflowDetail(workflow: workflow) }
-                }
-                .id(workflow.id)
-            } else {
-                NewWorkflowView()
             }
         }
-        .navigationTitle("Workflows")
-        .onAppear {
-            state.refreshLibrary()
-            state.learnMissingTags()
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                if center.unreadableCount > 0 {
+                    Text(center.unreadableCount == 1 ? "1 workflow could not be read. Its file has been left alone."
+                                                     : "\(center.unreadableCount) workflows could not be read. Their files have been left alone.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                }
+                Button {
+                    center.selectedID = nil
+                } label: {
+                    Label("New Workflow", systemImage: "plus")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.borderless)
+            }
+            .padding(12)
+            .background(.bar)
+            .overlay(alignment: .top) { Divider() }
+        }
+    }
+}
+
+/// The rest of Workflows: the chosen workflow's runs or its setup, or the start of a new one.
+struct WorkflowsContent: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        if let workflow = state.workflows.selected {
+            Group {
+                if workflow.isBeingSetUp { WorkflowSetupView(workflow: workflow) } else { WorkflowDetail(workflow: workflow) }
+            }
+            .id(workflow.id)
+        } else {
+            NewWorkflowView()
         }
     }
 }
@@ -296,12 +295,11 @@ private struct StatusLine: View {
     }
 }
 
-// MARK: - From the model windows
+// MARK: - From the model views
 
-/// Shown over the model windows while a model is being looked for on a workflow's behalf.
+/// Shown over the model views while a model is being looked for on a workflow's behalf.
 struct WorkflowSearchBanner: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let forPictures: Bool
 
     var body: some View {
@@ -323,7 +321,7 @@ struct WorkflowSearchBanner: View {
                     Spacer(minLength: 8)
                     Button("Back to the Workflow") {
                         center.returnToSearchingStep()
-                        openWindow(id: "workflows")
+                        state.show(.workflows)
                     }
                     Button {
                         center.searchingStepID = nil
@@ -346,7 +344,6 @@ struct WorkflowSearchBanner: View {
 /// Takes the place of a model's own button while the model is one that a workflow's step could use.
 struct UseInWorkflowButton: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let choose: () -> Void
 
     var body: some View {
@@ -354,7 +351,7 @@ struct UseInWorkflowButton: View {
             // In this order, since the search is over once the step has its model.
             state.workflows.returnToSearchingStep()
             choose()
-            openWindow(id: "workflows")
+            state.show(.workflows)
         }
         .buttonStyle(.borderedProminent)
         .help("Use this model for the step, and go back to the workflow")

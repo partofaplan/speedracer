@@ -1,67 +1,65 @@
 import SpeedRacerCore
 import SwiftUI
 
-/// The Image Models window: the image models on this Mac, and the hubs to get more from.
-struct ImageModelsView: View {
-    @Environment(AppState.self) private var state
-
+extension AppState {
     /// Image models are looked for on hubs only. Folders on this Mac are read for the Installed list.
-    private var hubs: [RepositoryConfig] {
-        state.settings.repositories.filter { $0.kind == .huggingFace }
+    var imageHubs: [RepositoryConfig] {
+        settings.repositories.filter { $0.kind == .huggingFace }
     }
+}
+
+/// The sidebar of Image Models: what is on this Mac, and the hubs to get more from.
+struct ImageModelsSidebar: View {
+    @Environment(AppState.self) private var state
 
     var body: some View {
         @Bindable var state = state
-        let source = state.imageBrowserSource
-        NavigationSplitView {
-            List(selection: $state.imageBrowserSource) {
-                Section("On This Mac") {
-                    Label("Installed", systemImage: "internaldrive")
-                        .badge(state.images.installed.count)
-                        .tag(BrowserSource.installed)
-                    Label("Add-ons & Helpers", systemImage: "puzzlepiece.extension")
-                        .badge(state.images.addOns.count)
-                        .tag(BrowserSource.addOns)
-                }
-                Section("Hubs") {
-                    ForEach(hubs) { hub in
-                        Label(hub.name, systemImage: "globe")
-                            .tag(BrowserSource.repository(hub.id))
-                    }
-                }
+        List(selection: $state.imageBrowserSource) {
+            Section("On This Mac") {
+                Label("Installed", systemImage: "internaldrive")
+                    .badge(state.images.installed.count)
+                    .tag(BrowserSource.installed)
+                Label("Add-ons & Helpers", systemImage: "puzzlepiece.extension")
+                    .badge(state.images.addOns.count)
+                    .tag(BrowserSource.addOns)
             }
-            .navigationSplitViewColumnWidth(min: 190, ideal: 210, max: 280)
-        } detail: {
-            VStack(spacing: 0) {
-                WorkflowSearchBanner(forPictures: true)
-                // The add-ons page is about one model, and says what that model needs in its own heading.
-                if source != .addOns {
-                    ImageHardwareSummary()
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                    Divider()
-                }
-                switch source {
-                case .addOns:
-                    ImageAddOnsPane(hubs: hubs)
-                case .repository(let id):
-                    if let hub = hubs.first(where: { $0.id == id }) {
-                        ImageHubPane(config: hub)
-                            .id(PaneID(repository: hub, visit: state.imageBrowserVisit))
-                    } else {
-                        ContentUnavailableView("Repository removed", systemImage: "questionmark.folder")
-                    }
-                default:
-                    InstalledImagesPane(firstHub: hubs.first) { state.imageBrowserSource = .repository($0) }
+            Section("Hubs") {
+                ForEach(state.imageHubs) { hub in
+                    Label(hub.name, systemImage: "globe")
+                        .tag(BrowserSource.repository(hub.id))
                 }
             }
         }
-        .navigationTitle("Image Models")
-        .onAppear {
-            state.refreshLibrary()
-            state.learnMissingTags()
-            if state.images.installed.isEmpty, state.imageBrowserSource == .installed, let first = hubs.first {
-                state.imageBrowserSource = .repository(first.id)
+    }
+}
+
+/// The rest of Image Models: the installed image models, what goes with one of them, or a hub's.
+struct ImageModelsContent: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        let source = state.imageBrowserSource, hubs = state.imageHubs
+        VStack(spacing: 0) {
+            WorkflowSearchBanner(forPictures: true)
+            // The add-ons page is about one model, and says what that model needs in its own heading.
+            if source != .addOns {
+                ImageHardwareSummary()
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                Divider()
+            }
+            switch source {
+            case .addOns:
+                ImageAddOnsPane(hubs: hubs)
+            case .repository(let id):
+                if let hub = hubs.first(where: { $0.id == id }) {
+                    ImageHubPane(config: hub)
+                        .id(PaneID(repository: hub, visit: state.imageBrowserVisit))
+                } else {
+                    ContentUnavailableView("Repository removed", systemImage: "questionmark.folder")
+                }
+            default:
+                InstalledImagesPane(firstHub: hubs.first) { state.imageBrowserSource = .repository($0) }
             }
         }
     }
@@ -103,7 +101,7 @@ private struct InstalledImagesPane: View {
                 Label("No Image Models Yet", systemImage: "paintpalette")
             } description: {
                 Text(firstHub == nil
-                    ? "Add a Hugging Face–compatible repository in the Models window to find one."
+                    ? "Add a Hugging Face–compatible repository in Models to find one."
                     : "Choose a hub on the left to find one. Every model is checked against this Mac's memory before you download it.")
             } actions: {
                 if let firstHub { Button("Browse \(firstHub.name)") { open(firstHub.id) } }
@@ -129,7 +127,6 @@ private struct InstalledImagesPane: View {
 
 struct InstalledImageRow: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let model: InstalledImageModel
     @Binding var pendingDelete: InstalledItem?
 
@@ -169,7 +166,7 @@ struct InstalledImageRow: View {
             } else if model.isReady {
                 Button(isSelected ? "Make Pictures" : "Use") {
                     state.images.select(model)
-                    openWindow(id: "images")
+                    state.show(.images)
                 }
                 .disabled(!estimate.fits)
                 .help(estimate.fits ? "Make pictures with this model" : "This model needs more memory than this Mac can give a model")
@@ -241,7 +238,7 @@ extension InstalledImageRow {
 
     fileprivate func showAddOns() {
         state.showAddOns(for: model)
-        openWindow(id: "image-models")
+        state.show(.imageModels)
     }
 
     fileprivate var missingNote: String {
@@ -734,7 +731,6 @@ private struct ImageVariantRow: View {
 /// Download, progress, retry or use: whatever applies to a file right now.
 private struct ImageVariantAction: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let variant: ImageVariant
     let model: RepoModel
     let estimate: ImageEstimate
@@ -745,7 +741,7 @@ private struct ImageVariantAction: View {
         } else if let installed = state.installedImageModel(for: variant, of: model) {
             Button(state.settings.images.selectedModelPath == installed.id ? "Make Pictures" : "Use") {
                 state.images.select(installed)
-                openWindow(id: "images")
+                state.show(.images)
             }
             .help("Make pictures with this model")
         } else if let download = state.downloads[variant.id] {

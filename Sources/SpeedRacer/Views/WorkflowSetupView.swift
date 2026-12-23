@@ -630,7 +630,6 @@ private struct ChoiceRow<Content: View>: View {
 /// The models on this Mac that can do a step, and the way to one that is not here yet.
 private struct StepModelSection: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let step: WorkflowStep
 
     var body: some View {
@@ -751,10 +750,10 @@ private struct StepModelSection: View {
         state.workflows.searchingStepID = step.id
         if let purpose = step.purpose {
             state.showImageModelSearch(for: purpose)
-            openWindow(id: "image-models")
+            state.show(.imageModels)
         } else {
             state.showChatModelSearch()
-            openWindow(id: "models")
+            state.show(.models)
         }
     }
 }

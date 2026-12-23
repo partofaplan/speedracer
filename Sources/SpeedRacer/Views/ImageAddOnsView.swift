@@ -11,7 +11,6 @@ private enum AddOnSelection: Hashable {
 /// fit it, and a hub search that lists only add-ons made for its family.
 struct ImageAddOnsPane: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let hubs: [RepositoryConfig]
 
     @ViewState private var hubID: UUID?
@@ -90,7 +89,7 @@ struct ImageAddOnsPane: View {
                 Spacer(minLength: 8)
                 Button(state.settings.images.selectedModelPath == model.id ? "Make Pictures" : "Use This Model") {
                     state.images.select(model)
-                    openWindow(id: "images")
+                    state.show(.images)
                 }
                 .disabled(!model.isReady)
                 .help(model.isReady ? "Make pictures with this model and the add-ons turned on for it" : "This model needs its helper files first")
@@ -161,7 +160,7 @@ struct ImageAddOnsPane: View {
                         Button("Try Again") { search(model, immediately: true) }
                     }
                 } else if hub == nil {
-                    Text("Add a Hugging Face–compatible repository in the Models window to find add-ons.")
+                    Text("Add a Hugging Face–compatible repository in Models to find add-ons.")
                         .foregroundStyle(.secondary)
                 } else if results.isEmpty, !isSearching {
                     Text(query.trimmingCharacters(in: .whitespaces).isEmpty
@@ -494,7 +493,7 @@ struct AddOnAdvice: View {
                         }
                         .controlSize(.small)
                         .disabled(state.images.draftContains(word))
-                        .help(state.images.draftContains(word) ? "Already in the prompt" : "Add “\(word)” to the prompt in the Images window")
+                        .help(state.images.draftContains(word) ? "Already in the prompt" : "Add “\(word)” to the prompt in Images")
                     }
                 }
             }
@@ -635,7 +634,7 @@ struct AddOnRepoDetailView: View {
             }
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
-            Text("A download is turned on for \(model.name) straight away. You can turn it off, or set how strongly it is applied, here or in the Images window.")
+            Text("A download is turned on for \(model.name) straight away. You can turn it off, or set how strongly it is applied, here or in Images.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -740,12 +739,11 @@ private struct AddOnVariantRow: View {
     }
 }
 
-// MARK: - In the Images window
+// MARK: - In Images
 
 /// The add-ons behind the Add-ons button under the prompt: the ones that fit the chosen model, each with its switch.
 struct ImageAddOnsPopover: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
     let model: InstalledImageModel
 
     var body: some View {
@@ -781,7 +779,7 @@ struct ImageAddOnsPopover: View {
             HStack {
                 Button(fitting.isEmpty ? "Find Add-ons for This Model…" : "Find More…") {
                     state.showAddOns(for: model)
-                    openWindow(id: "image-models")
+                    state.show(.imageModels)
                 }
                 .help("See the add-ons on a hub that were made for \(model.spec.family.label) models")
                 Spacer()
@@ -795,7 +793,6 @@ struct ImageAddOnsPopover: View {
 /// The add-ons on this Mac, as one line of an Installed list.
 struct AddOnsSummaryRow: View {
     @Environment(AppState.self) private var state
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let addOns = state.images.addOns
@@ -815,7 +812,7 @@ struct AddOnsSummaryRow: View {
                 Spacer(minLength: 8)
                 Button("Manage…") {
                     state.showAddOns(for: nil)
-                    openWindow(id: "image-models")
+                    state.show(.imageModels)
                 }
                 .help("See the add-ons for each model, turn them on and off, and delete them")
                 Button {
