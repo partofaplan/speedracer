@@ -190,7 +190,7 @@ swift run srcheck pdf flyer.html flyer.pdf --picture bird.png --page printed.htm
    the disk image attached:
 
    ```sh
-   gh release create v1.1.0 build/SpeedRacer-1.1.0.dmg --title "SpeedRacer 1.1.0" --notes-file notes.md
+   gh release create v1.2.0 build/SpeedRacer-1.2.0.dmg --title "SpeedRacer 1.2.0" --notes-file notes.md
    ```
 
 The app in the disk image is ad-hoc signed and not notarized, so the first time someone opens it,
