@@ -38,6 +38,8 @@ up by hand. Your chats and pictures stay on your Mac.
 - **Hand off small jobs.** An automation can sort new files in Downloads, keep a log or tidy a
   folder every day, using only the folders and websites you give it. By default it lists the changes
   it wants to make to your files and waits for your OK.
+- **Use it from your phone.** Turn on a page that your phone opens over your home Wi-Fi, and chat
+  or make pictures from the sofa with the models on your Mac.
 - **Tune the answers**: a system prompt, a style from precise to creative, a cap on reply length,
   and more.
 
@@ -53,6 +55,7 @@ up by hand. Your chats and pictures stay on your Mac.
 - [Make pictures](#make-pictures): [change a picture](#change-a-picture), [add-ons](#add-ons)
 - [Workflows](#workflows): [set one up](#set-up-a-workflow), [PDFs](#pdfs)
 - [Automations](#automations)
+- [Use it from your phone](#use-it-from-your-phone)
 - [Privacy and your data](#privacy-and-your-data)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Good to know](#good-to-know)
@@ -298,7 +301,7 @@ options**.
 one SpeedRacer installed. You can also point SpeedRacer at your own `llama-server`, open the engine's
 log, or unload the model.
 
-**Images**, **Automations** and **Logins** are covered below.
+**Images**, **Automations**, **Logins** and **Phone** are covered below.
 
 ## Make pictures
 
@@ -367,6 +370,15 @@ settings that made it. Under a picture:
   make it again or change it a little.
 - **Copy**, **Save As…** (a PNG file) and **Delete**, which deletes it straight away without asking.
   Right-click a picture for **Show in Finder** as well.
+
+**To have every new picture saved to a folder of yours as well**, open Settings → **Images** and
+click **Choose a Folder…** beside **Save new pictures to**. From then on each picture is also saved
+there as a PNG file named after the start of its prompt (`A harbor at dusk.png`, then
+`A harbor at dusk 2.png`), where Finder, Photos and other apps can reach it. This covers pictures
+made in Images, by a workflow and from your phone. The gallery keeps its own copy, so deleting a
+picture there leaves the file in your folder, and pictures made before you chose the folder are not
+copied. **Save As…** opens on the same folder. **Gallery Only** stops the saving. The first time,
+macOS may ask whether SpeedRacer may use a folder such as Pictures or Documents.
 
 ### Change a picture
 
@@ -657,11 +669,65 @@ while your chat model isn't loaded.
 A small model (around 4 billion parameters) handles one-step jobs well but may stop early on jobs
 with several parts. Larger models, or thinking turned on, do better.
 
+## Use it from your phone
+
+SpeedRacer can serve a page that your phone opens in its browser, to chat and make pictures with the
+models on your Mac. Nothing is installed on the phone and nothing leaves your network: the phone is
+one more screen for the app, and the Mac does the work.
+
+**To turn it on:**
+
+1. Open Settings → **Phone** and turn on **Use SpeedRacer from a phone**.
+2. Point your phone's camera at the code that appears and open the link it finds. The phone has to
+   be on the same Wi-Fi as the Mac.
+3. That's it. The phone remembers the Mac, so next time open the same page from its history, or add
+   it to the home screen from the browser's share menu.
+
+**What you can do there:**
+
+- **Chat.** Pick a chat model, write a message and watch the answer arrive. **Chats** lists your
+  conversations, the same ones as on the Mac, so you can carry one on from either.
+- **Images.** Pick an image model and a shape, describe the picture and tap **Make Picture**. You
+  see it take shape, and it lands in the gallery on the Mac too. Tap a picture to see it whole, to
+  **Start From This Picture** or to use its prompt again. Touch and hold a picture to save it to
+  the phone.
+
+The page shows what the app has: the model you choose there is the model chosen on the Mac, and one
+answer or picture is made at a time, whoever asked for it. Downloading models, add-ons, workflows,
+automations and settings stay on the Mac.
+
+**Good to know:**
+
+- **SpeedRacer has to be open and the Mac awake.** Its window can be closed. **Keep this Mac awake
+  while this is on** stops the Mac from going to sleep when idle; a laptop with its lid shut sleeps
+  anyway.
+- **The code holds a key.** Whoever has the link can use your models and see your chats and
+  pictures, so share it only with your own devices. **Make a New Key** disconnects every phone
+  until it scans the new code.
+- **The connection is not encrypted.** Someone else on the same network could listen in, so use this
+  on a network you trust and turn it off on public Wi-Fi. It works away from home only over a
+  private network of your own, such as a VPN to your home.
+- **If the phone can't open the link**, choose a number in place of the Mac's name under
+  **Address** (some Android phones cannot find a Mac by name), and scan again. A number changes when
+  your router gives the Mac a new one.
+- **If the Mac's firewall is on**, it keeps phones out until you let SpeedRacer through. macOS may
+  ask whether SpeedRacer may accept incoming connections: click **Allow**. If it didn't ask, or
+  you said no, Settings → Phone says *This Mac's firewall is keeping phones out*. Open System
+  Settings → **Network** → **Firewall** → **Options…**, add SpeedRacer with **+**, and set it to
+  **Allow incoming connections**. SpeedRacer isn't signed by a registered developer, so macOS may
+  ask again after you update it.
+- **Port** is the number at the end of the address. Change it only if SpeedRacer says another
+  program is using it.
+
 ## Privacy and your data
 
 - Your chats, pictures, workflows, automations and models are kept on your Mac, in
   `~/Library/Application Support/SpeedRacer`. So are the texts and PDFs your workflows made.
 - The engines run on your Mac and accept connections only from it.
+- Nothing on your Mac can be reached from another device unless you turn on
+  [the page for your phone](#use-it-from-your-phone). While that is on, a device on your network
+  that has the key can read your chats and pictures and use your models. The key is kept in the
+  settings file.
 - SpeedRacer goes online only to download the engines (from GitHub), to browse and download models
   (from Hugging Face, the Ollama Library and repositories you add), and to reach the websites you
   let an automation use. A model you downloaded from Hugging Face with version 1.0.0 is looked up

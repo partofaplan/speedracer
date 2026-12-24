@@ -405,6 +405,7 @@ final class ImageCenter {
                 let picture = GeneratedImage(request: request, modelName: model.name, modelPath: model.id, seconds: result.seconds)
                 try ImageStore.save(picture, png: result.png)
                 pictures.insert(picture, at: 0)
+                saveCopy(of: picture, png: result.png)
                 // A picture with add-ons takes a little longer, so it is not what the next plain one is timed by.
                 // Nor is one drawn over another, which skips a number of steps the engine does not report exactly.
                 if request.addOns.isEmpty, request.basis?.use != .redraw {
@@ -416,6 +417,17 @@ final class ImageCenter {
         }
         // The engine's job was called off.
         throw CancellationError()
+    }
+
+    /// Saves the picture to the folder chosen in Settings as well, when one is. The gallery has it either way.
+    private func saveCopy(of picture: GeneratedImage, png: Data) {
+        let folder = AppState.shared.settings.images.saveFolder
+        guard !folder.isEmpty else { return }
+        do {
+            try ImageStore.export(picture, png: png, to: URL(fileURLWithPath: folder, isDirectory: true))
+        } catch {
+            lastError = "The picture is in the gallery, but could not be saved to \((folder as NSString).abbreviatingWithTildeInPath): \(error.localizedDescription)"
+        }
     }
 
     /// Stops the picture that the Images window shows: one that was asked for there and is next, or else the one being made.

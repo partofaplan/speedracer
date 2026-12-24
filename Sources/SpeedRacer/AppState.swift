@@ -45,8 +45,15 @@ final class AppState {
     let automations = AutomationCenter()
     let images = ImageCenter()
     let workflows = WorkflowCenter()
+    let phone = PhoneAccess()
 
-    var settings: AppSettings { didSet { if settings != oldValue { JSONFile.save(settings, to: AppPaths.settings, ownerOnly: true) } } }
+    var settings: AppSettings {
+        didSet {
+            guard settings != oldValue else { return }
+            JSONFile.save(settings, to: AppPaths.settings, ownerOnly: true)
+            if settings.phone != oldValue.phone { phone.apply(settings.phone) }
+        }
+    }
     var calibration: Calibration { didSet { JSONFile.save(calibration, to: AppPaths.calibration) } }
     var installed: [InstalledModel] = []
     var conversations: [Conversation] = []
@@ -341,6 +348,15 @@ final class AppState {
         selectedConversationID = conversation.id
     }
 
+    /// A conversation with nothing in it yet, for a message that comes from somewhere other than the window.
+    /// What the window shows stays as it is.
+    func emptyConversationID() -> UUID {
+        if let empty = conversations.first(where: { $0.messages.isEmpty }) { return empty.id }
+        let conversation = Conversation()
+        conversations.insert(conversation, at: 0)
+        return conversation.id
+    }
+
     func deleteConversation(_ id: UUID) {
         if generatingConversationID == id { stopGenerating() }
         conversations.removeAll { $0.id == id }
@@ -372,8 +388,14 @@ final class AppState {
     }
 
     func send(_ text: String) {
+        if let conversationID = selectedConversationID { send(text, in: conversationID) }
+    }
+
+    /// Sends a message in a conversation, which need not be the one the window shows. Returns whether it was taken.
+    @discardableResult
+    func send(_ text: String, in conversationID: UUID) -> Bool {
         let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, canSend, let conversationID = selectedConversationID, let model = selectedModel else { return }
+        guard !prompt.isEmpty, canSend, conversations.contains(where: { $0.id == conversationID }), let model = selectedModel else { return false }
 
         var reply = ChatMessage(role: .assistant, content: "")
         reply.modelName = model.name
@@ -454,6 +476,7 @@ final class AppState {
                 }
             }
         }
+        return true
     }
 
     func stopGenerating() {

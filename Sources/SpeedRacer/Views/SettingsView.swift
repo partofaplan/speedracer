@@ -17,8 +17,11 @@ struct SettingsView: View {
                 .tabItem { Label("Automations", systemImage: "bolt.horizontal") }
             LoginSettings()
                 .tabItem { Label("Logins", systemImage: "key") }
+            PhoneSettingsTab()
+                .tabItem { Label("Phone", systemImage: "iphone") }
         }
-        .frame(width: 560, height: 500)
+        // Wide enough for seven tabs side by side.
+        .frame(width: 620, height: 500)
     }
 }
 
@@ -314,7 +317,29 @@ struct ImageEngineSettings: View {
     var body: some View {
         @Bindable var state = state
         let center = state.images
+        let folder = state.settings.images.saveFolder
         Form {
+            Section {
+                LabeledContent("Save new pictures to") {
+                    Text(folder.isEmpty ? "The gallery only" : (folder as NSString).abbreviatingWithTildeInPath)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                        .help(folder)
+                }
+                HStack {
+                    Button(folder.isEmpty ? "Choose a Folder…" : "Choose Another…", action: chooseSaveFolder)
+                    if !folder.isEmpty {
+                        Button("Show in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: folder, isDirectory: true)) }
+                        Button("Gallery Only") { state.settings.images.saveFolder = "" }
+                    }
+                }
+            } header: {
+                Text("Pictures")
+            } footer: {
+                Text("Every picture is kept in the gallery. With a folder chosen, each new picture is also saved there as a PNG file named after its prompt, where Finder, Photos and other apps can reach it. Deleting a picture from the gallery leaves that file.")
+                    .foregroundStyle(.secondary)
+            }
             Section {
                 if let binary = center.engineBinary {
                     LabeledContent("Version", value: binary.version ?? "Unknown")
@@ -393,6 +418,19 @@ struct ImageEngineSettings: View {
         case .ready: return state.images.isWorking ? "Making a picture" : "Ready, model loaded"
         case .failed(let message): return message
         }
+    }
+
+    private func chooseSaveFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Save Here"
+        panel.message = "Choose the folder that new pictures are saved to"
+        let current = state.settings.images.saveFolder
+        panel.directoryURL = current.isEmpty ? FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first : URL(fileURLWithPath: current, isDirectory: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        state.settings.images.saveFolder = url.path
     }
 
     private func choose() {

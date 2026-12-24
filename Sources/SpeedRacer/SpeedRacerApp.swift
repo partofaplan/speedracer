@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             AppState.shared.automations.activate()
             AppState.shared.images.activate()
+            AppState.shared.phone.activate()
         }
     }
 
@@ -111,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             AppState.shared.engine.stopImmediately()
             AppState.shared.automations.shutDown()
             AppState.shared.images.shutDown()
+            AppState.shared.phone.shutDown()
         }
     }
 

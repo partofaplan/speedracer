@@ -222,6 +222,8 @@ public struct ImageSettings: Codable, Equatable, Sendable {
     public var seed: Int?
     /// The add-ons turned on for each model, by the model's file path.
     public var addOns: [String: [ImageAddOnUse]] = [:]
+    /// A folder that every new picture is also saved to, as a file named after its prompt. Empty keeps pictures in the gallery only.
+    public var saveFolder: String = ""
 
     public init() {}
 
@@ -236,6 +238,7 @@ public struct ImageSettings: Codable, Equatable, Sendable {
         negativePrompt = try container.decodeIfPresent(String.self, forKey: .negativePrompt) ?? ""
         seed = try container.decodeIfPresent(Int.self, forKey: .seed)
         addOns = try container.decodeIfPresent([String: [ImageAddOnUse]].self, forKey: .addOns) ?? [:]
+        saveFolder = try container.decodeIfPresent(String.self, forKey: .saveFolder) ?? ""
     }
 
     /// Seeds the engine takes. It reads a negative one as "pick at random".

@@ -10,7 +10,7 @@ inside. To use the app, see the [README](../README.md).
 - [Making a release](#making-a-release)
 - [How it works](#how-it-works): [the window](#the-window), [the engines](#the-engines), [ratings](#how-the-ratings-work),
   [what is listed, and tags](#what-is-listed-and-tags), [model settings](#model-settings),
-  [automations](#automations), [images](#images), [workflows](#workflows),
+  [automations](#automations), [images](#images), [workflows](#workflows), [the phone page](#the-phone-page),
   [where things are kept](#where-things-are-kept)
 - [Limits](#limits)
 
@@ -47,7 +47,8 @@ Line Tools unaided.
 Sources/SpeedRacerCore   hardware detection, estimates, repositories, downloads, engine control,
                          automations (triggers, the tool-calling loop, file and web limits, the login vault),
                          images (reading model files, the image engine's API, estimates, the gallery),
-                         and workflows (steps and what they work from, prompts, cleaning up answers, PDFs)
+                         workflows (steps and what they work from, prompts, cleaning up answers, PDFs),
+                         and the web server for the phone page (reading requests, the key, this Mac's addresses)
 Sources/SpeedRacer       the SwiftUI app
 Sources/srcheck          command-line probe of the core
 Tests/                   unit tests, tests that press keys in the app's window, and one that renders its views to images
@@ -70,7 +71,9 @@ SpeedRacer that is running.
 The tests of engines and workflows load no models. A short Python script takes the place of both
 engines (`Tests/SpeedRacerAppTests/StandInEngines.swift`), run by the `python3` that comes with the
 Command Line Tools. One test opens a server on `127.0.0.1` to check that a page asks for nothing
-while it is made into a PDF.
+while it is made into a PDF. The tests of [the phone page](#the-phone-page) open its server on a free
+port, which listens on every interface of this Mac for the few seconds they take; it answers nobody
+without a key that is made for the test.
 
 ```sh
 # Unit tests:
@@ -594,6 +597,61 @@ without them.
 The printed pages are then copied into a new file, with page numbers, the title and the links, and
 without blank pages or what macOS notes about who printed them.
 
+### The phone page
+
+Settings → Phone turns on a web server in the app, so that a phone on the same network can chat and
+make pictures. It is off until then. This is a first version on the `phone-access` branch, built to
+find out whether the idea holds up.
+
+- **The server** (`Phone/WebServer.swift` in the core) is written on Network.framework, with no
+  dependencies. It reads one HTTP/1.1 request per connection and closes it: at most 16 KB of
+  headers and a 1 MB body, no chunked bodies, 48 connections at a time, and 20 seconds to send a
+  request. Every answer carries `Cache-Control: no-store` (pictures excepted), `nosniff`,
+  `Referrer-Policy: no-referrer` and a content security policy that lets the page load only its own
+  files and forbids framing.
+- **The key.** Turning the page on makes a key of 32 random bytes, kept in `settings.json`. The code
+  in Settings is the link `http://<host>:<port>/?key=<key>`. The answer to that link sets the key as
+  a cookie (`HttpOnly`, `SameSite=Strict`, one year) and sends the browser on to `/`, which keeps
+  the key out of the address bar. Everything except the locked page, `app.css` and `app.js` needs
+  the cookie, compared in constant time. A request that changes something also needs the header
+  `X-SpeedRacer`, which another site cannot add without a preflight that is never granted. A new key
+  shuts out every phone. There is no TLS: the key and everything else cross the network in the clear.
+- **The page** (`PhonePage.swift`) is plain HTML, CSS and JavaScript held in Swift strings, so the
+  app bundle needs no resources. What a model writes is put on the page with `textContent`, never as
+  markup. Code between lines of three backticks is the only formatting.
+- **The requests** (`PhoneAccess.swift`) are answered on the main actor, from the same `AppState`
+  the window shows. `GET /api/state` gives the chat models, the conversations and what is being
+  answered; `GET /api/chat?id=` a whole conversation. `POST /api/chat/send` calls
+  `AppState.send(_:in:)`, which sends in any conversation without changing the one the window shows.
+  An answer is followed with `GET /api/chat/tail?id=&message=&content=&reasoning=`: the phone says
+  how many UTF-8 bytes of the answer and of the reasoning it has, and the request waits up to two
+  seconds for more before it comes back empty. No connection is held open longer than that, so a
+  phone that was locked for a minute only has to ask again. `GET /api/pictures` gives the image
+  models, the job and the newest 90 pictures; `POST /api/pictures/make` calls
+  `ImageCenter.generate`, so a picture from the phone waits its turn like one from the window.
+  `/picture?id=` serves a gallery picture by its id, never by a path, and `size=small` a 512-pixel
+  JPEG for the grid.
+- **Addresses.** The code uses the Mac's Bonjour name (`<name>.local`), which survives a change of
+  IP address. The IPv4 addresses of its interfaces can be chosen instead.
+- **The firewall.** With the macOS firewall on, connections to an ad-hoc signed app are dropped
+  without an answer until the app is allowed, and that includes a connection from the Mac to its
+  own network address; `127.0.0.1` gets through. So once the page is on, and whenever the settings
+  tab is opened, `PhoneAccess.checkReach` asks for `app.css` at the Mac's first IPv4 address. A
+  timeout after four seconds counts as blocked, and the tab says how to allow SpeedRacer.
+  `socketfilterfw --getappblocked` is no use for this: it reported "permitted" for a build whose
+  connections were being dropped. Measured on macOS 27 with the firewall on: a Python server on the
+  same port answered at the network address, and SpeedRacer did not.
+
+The tests ask `PhoneAccess.answer` directly for most things. `thePageWorksInABrowser` opens the
+server on a free port and drives the real page in an off-screen `WKWebView` against the stand-in
+engines: the key hand-over, a message and its answer, a model's markup shown as text, and a picture
+from prompt to gallery. With `SPEEDRACER_SNAPSHOT_DIR` set it saves pictures of the page
+(`17-phone-*.png`) and of the settings tab.
+
+Not done, and worth knowing before this goes further: nothing has been tried on a real phone, only
+in WebKit on the Mac at a phone's size. There is no TLS, no list of connected phones (one key for
+all), no upload of a picture from the phone, and no formatting of answers beyond code blocks.
+
 ### Where things are kept
 
 Everything lives in `~/Library/Application Support/SpeedRacer`:
@@ -605,7 +663,7 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 | `Downloads/` | Downloads in progress; emptied at each launch, so a download cut short by quitting starts over |
 | `Engine/` | The llama.cpp build the app installed |
 | `Conversations/` | One JSON file per chat |
-| `settings.json` | Preferences and repositories, readable only by you (it can hold access tokens) |
+| `settings.json` | Preferences and repositories, readable only by you (it can hold access tokens, and holds the key of the phone page) |
 | `calibration.json` | Speeds measured on this Mac |
 | `engine.log` | The engine's output from its latest model load, for diagnosing a failed load |
 | `Automations/` | The automations, the history of their runs, and the previous versions of files they rewrote (for undo) |
@@ -615,7 +673,7 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 | `Image Models/Parts/` | The files image models share (prompt readers and pixel decoders), one folder per source repository |
 | `Image Models/Add-ons/` | Downloaded add-ons, one folder per source repository. An add-on file you put here yourself is listed too |
 | `Image Engine/` | The stable-diffusion.cpp build the app installed |
-| `Images/` | The pictures you made: a PNG each, and a JSON file with its prompt and settings |
+| `Images/` | The pictures you made: a PNG each, and a JSON file with its prompt and settings. With a folder chosen in Settings → Images, each new picture is also written there under a name made from its prompt (`ImageStore.export`), never over a file that is already there |
 | `image-models.json` | The names, sources and tags of downloaded image models |
 | `image-addons.json` | The names, sources and prompt words of downloaded add-ons |
 | `image-timings.json` | How long pictures took on this Mac, for saying how long the next will take |

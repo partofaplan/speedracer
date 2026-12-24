@@ -85,6 +85,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var automationIdleMinutes: Int = 5
     /// The image model in use and how pictures are made.
     public var images = ImageSettings()
+    /// The web page a phone can use the app through.
+    public var phone = PhoneSettings()
 
     public init() {}
 
@@ -104,6 +106,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         repositories = try container.decodeIfPresent([RepositoryConfig].self, forKey: .repositories) ?? fallback.repositories
         automationIdleMinutes = try container.decodeIfPresent(Int.self, forKey: .automationIdleMinutes) ?? fallback.automationIdleMinutes
         images = try container.decodeIfPresent(ImageSettings.self, forKey: .images) ?? fallback.images
+        phone = try container.decodeIfPresent(PhoneSettings.self, forKey: .phone) ?? fallback.phone
     }
 
     /// Settings files written before there were other word-choice settings kept the temperature at the top level.

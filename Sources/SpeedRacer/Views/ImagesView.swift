@@ -103,6 +103,9 @@ enum PictureExport {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = picture.suggestedFileName
+        // Opens on the folder that new pictures are saved to, when one is chosen.
+        let folder = AppState.shared.settings.images.saveFolder
+        if !folder.isEmpty { panel.directoryURL = URL(fileURLWithPath: folder, isDirectory: true) }
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         do {
             if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }

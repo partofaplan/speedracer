@@ -564,6 +564,8 @@ struct SnapshotTests {
         try await render(LoginEditor(draft: formDraft), width: 500, height: 560, name: "15-add-login-form")
         try await render(SettingsView(), width: 560, height: 500, name: "7-settings")
         try await render(ModelSettings(), width: 560, height: 1000, name: "7-settings-model")
+        try await render(ImageEngineSettings(), width: 560, height: 900, name: "7-settings-images")
+        try await render(PhoneSettingsTab(), width: 560, height: 500, name: "7-settings-phone-off")
         try await render(ModelSettings(), width: 560, height: 1000, name: "7-settings-model-dark", appearance: .darkAqua)
         let blank = RepositoryConfig(name: "", kind: .huggingFace, location: "https://")
         try await render(RepositoryEditor(original: blank) { _ in }, width: 480, height: 300, name: "8-add-repository")

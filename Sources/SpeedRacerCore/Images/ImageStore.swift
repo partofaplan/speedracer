@@ -52,6 +52,24 @@ public enum ImageStore {
         JSONFile.save(image, to: detailFile(image.id))
     }
 
+    /// Saves a copy of a picture in a folder of the user's, under a name they can read: the start of its prompt.
+    /// The folder is made when it is not there. A file that is already there is never replaced: the copy gets a number.
+    @discardableResult
+    public static func export(_ image: GeneratedImage, png: Data, to folder: URL) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = (image.suggestedFileName as NSString).deletingPathExtension
+        var number = 1
+        while true {
+            let file = folder.appendingPathComponent(number == 1 ? "\(name).png" : "\(name) \(number).png")
+            do {
+                try png.write(to: file, options: .withoutOverwriting)
+                return file
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                number += 1
+            }
+        }
+    }
+
     public static func delete(_ id: UUID) {
         try? FileManager.default.removeItem(at: pictureFile(id))
         try? FileManager.default.removeItem(at: detailFile(id))
