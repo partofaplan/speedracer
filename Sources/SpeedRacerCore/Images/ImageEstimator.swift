@@ -64,6 +64,10 @@ public struct ImageEstimator: Sendable {
     /// files), and FLUX.1 has the same layers and parts. It was no more than 0.2 GB over the files for
     /// Z-Image, FLUX.2 klein 4B and 9B and FLUX.3 Klein, which are given the smallest allowance all the same.
     /// Qwen Image Edit peaked 0.6 GB over its files and add-on (20.1 GB against 19.5 GB).
+    ///
+    /// A model that makes clips holds every frame of one at once, so for those `megapixels` is the pixels of all
+    /// the frames it holds (`ImageRequest.workload`). FastWan 2.2 5B with its parts (9.6 GB of files) peaked at
+    /// about 11 GiB for clips of two and three seconds at 832 by 480, and about 12 GiB for one of five seconds.
     static func workingBytes(megapixels: Double, family: ImageFamily) -> Int64 {
         let base: Double
         switch family {
@@ -71,16 +75,17 @@ public struct ImageEstimator: Sendable {
         case .flux1, .flux1Kontext: base = 3_000_000_000
         case .sd1, .sd2, .zImage, .flux2Klein4B, .flux2Klein9B, .flux3Klein: base = 300_000_000
         case .qwenImageEdit: base = 500_000_000
+        case .wan22: base = 2_000_000_000
         }
         return Int64(base + 250_000_000 * max(megapixels, 0.1))
     }
 
-    /// `megapixels` nil rates the model at its own picture size. `addOnBytes` is the size of the add-ons
+    /// `megapixels` nil rates the model at its own picture size, or for a clip of the usual length. `addOnBytes` is the size of the add-ons
     /// applied with it, which the engine holds beside the model: measured at 0.1 to 0.2 GB for add-ons of that size.
     public func estimate(_ spec: ImageModelSpec, megapixels: Double? = nil, addOnBytes: Int64 = 0) -> ImageEstimate {
         let native = Double(spec.nativeEdge * spec.nativeEdge) / 1_000_000
         var estimate = ImageEstimate(fit: .comfortable, weightBytes: spec.loadedBytes + addOnBytes,
-                                     workingBytes: Self.workingBytes(megapixels: megapixels ?? native, family: spec.family),
+                                     workingBytes: Self.workingBytes(megapixels: megapixels ?? spec.family.usualClipWorkload ?? native, family: spec.family),
                                      budgetBytes: hardware.modelBudgetBytes)
         switch estimate.memoryRatio {
         case 1...: estimate.fit = .tooLarge
@@ -114,6 +119,7 @@ public struct ImageTimings: Codable, Equatable, Sendable {
         public var secondsPerStep: Double
         /// Everything that is not a drawing step: reading the prompt and turning the result into pixels.
         public var otherSeconds: Double
+        /// How much was drawn: the picture's pixels in millions, or for a clip those of all the frames the model held. See `ImageRequest.workload`.
         public var megapixels: Double
         public var family: ImageFamily
     }
@@ -134,15 +140,15 @@ public struct ImageTimings: Codable, Equatable, Sendable {
     public mutating func record(modelPath: String, family: ImageFamily, request: ImageRequest, result: ImageResult, wasAlreadyLoaded: Bool) {
         // A picture drawn over another takes fewer steps than it asks for, and each takes as long as any other.
         let steps = request.basis?.stepsDrawn(of: request.steps) ?? request.steps
-        guard steps > 0, result.drawingSeconds > 0, request.megapixels > 0 else { return }
+        guard steps > 0, result.drawingSeconds > 0, request.workload > 0 else { return }
         let key = Self.key(modelPath, keeping: request.basis?.use == .keep)
         var other = max(0, result.seconds - result.drawingSeconds)
         // Keep the faster of the two when the earlier figure was taken with the model already in memory.
         if !wasAlreadyLoaded, let known = samples[key] {
-            other = min(other, known.otherSeconds * request.megapixels / known.megapixels)
+            other = min(other, known.otherSeconds * request.workload / known.megapixels)
         }
         samples[key] = Sample(secondsPerStep: result.drawingSeconds / Double(steps), otherSeconds: other,
-                              megapixels: request.megapixels, family: family)
+                              megapixels: request.workload, family: family)
     }
 
     /// Seconds a picture should take, from this model's last run, or failing that another model of its family.
@@ -156,10 +162,11 @@ public struct ImageTimings: Codable, Equatable, Sendable {
             scale = 1.1
         }
         guard let sample, sample.megapixels > 0 else { return nil }
-        let ratio = request.megapixels / sample.megapixels
+        let ratio = request.workload / sample.megapixels
         let steps = request.basis?.stepsDrawn(of: request.steps) ?? request.steps
-        // Measured: four times the pixels takes about five and a half times as long per step.
-        return (Double(steps) * sample.secondsPerStep * pow(ratio, 1.2) + sample.otherSeconds * ratio) * scale
+        // Measured: four times the pixels takes about five and a half times as long per step. A clip grows faster with its length,
+        // as every frame is drawn with an eye on every other: 13, 23 and 54 seconds a step for clips of two, three and five seconds.
+        return (Double(steps) * sample.secondsPerStep * pow(ratio, request.isClip ? 1.5 : 1.2) + sample.otherSeconds * ratio) * scale
     }
 
     /// "about 15 seconds", "about 2 minutes".

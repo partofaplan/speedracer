@@ -236,15 +236,16 @@ final class ImageCenter {
         startingPoint = nil
     }
 
-    /// The starting point as a model can use it: a model that cannot keep a person and scene draws over the picture instead.
+    /// The starting point as a model can use it: a model that cannot keep a person and scene draws over the picture instead,
+    /// and one that makes clips begins the clip with it.
     func basis(for model: InstalledImageModel) -> ImageBasis? {
         guard let point = startingPoint, startingPicture != nil else { return nil }
         return point.resolved(for: model.spec.family)
     }
 
-    /// The shape the next picture has to be: a picture drawn over another keeps that one's proportions.
+    /// The shape the next picture has to be: one drawn over another keeps that one's proportions, and so does a clip that begins with one.
     func lockedShape(for model: InstalledImageModel) -> ImageShape? {
-        guard basis(for: model)?.use == .redraw, let source = startingPicture else { return nil }
+        guard let use = basis(for: model)?.use, use != .keep, let source = startingPicture else { return nil }
         return ImageShape.nearest(toWidth: source.request.width, height: source.request.height)
     }
 
@@ -283,6 +284,7 @@ final class ImageCenter {
         var request = ImageRequest(prompt: prompt, settings: settings, recipe: model.recipe, size: shape.size(for: model.spec),
                                    addOns: uses(for: model))
         request.basis = basis(for: model)
+        request.setClip(seconds: settings.clipSeconds, family: model.spec.family)
         return request
     }
 
@@ -389,7 +391,8 @@ final class ImageCenter {
         }
         var basisPNG: Data?
         if let basis = request.basis {
-            guard let source = pictures.first(where: { $0.id == basis.pictureID }), let data = try? Data(contentsOf: source.fileURL) else {
+            // A clip is carried on from where it ends.
+            guard let source = pictures.first(where: { $0.id == basis.pictureID }), let data = try? Data(contentsOf: source.startingFileURL) else {
                 throw EngineError("The picture to start from is no longer in the gallery. Choose another, or clear the starting point.")
             }
             basisPNG = basis.use == .keep ? data : ImageBasisPicture.fitted(data, width: request.width, height: request.height)
@@ -403,9 +406,9 @@ final class ImageCenter {
             case .preview(let data): job?.preview = data
             case .finished(let result):
                 let picture = GeneratedImage(request: request, modelName: model.name, modelPath: model.id, seconds: result.seconds)
-                try ImageStore.save(picture, png: result.png)
+                if let clip = result.clip { try ImageStore.save(picture, clip: clip) } else { try ImageStore.save(picture, png: result.png) }
                 pictures.insert(picture, at: 0)
-                saveCopy(of: picture, png: result.png)
+                saveCopy(of: picture, data: result.clip?.mp4 ?? result.png)
                 // A picture with add-ons takes a little longer, so it is not what the next plain one is timed by.
                 // Nor is one drawn over another, which skips a number of steps the engine does not report exactly.
                 if request.addOns.isEmpty, request.basis?.use != .redraw {
@@ -419,14 +422,14 @@ final class ImageCenter {
         throw CancellationError()
     }
 
-    /// Saves the picture to the folder chosen in Settings as well, when one is. The gallery has it either way.
-    private func saveCopy(of picture: GeneratedImage, png: Data) {
+    /// Saves the picture, or the clip's video, to the folder chosen in Settings as well, when one is. The gallery has it either way.
+    private func saveCopy(of picture: GeneratedImage, data: Data) {
         let folder = AppState.shared.settings.images.saveFolder
         guard !folder.isEmpty else { return }
         do {
-            try ImageStore.export(picture, png: png, to: URL(fileURLWithPath: folder, isDirectory: true))
+            try ImageStore.export(picture, data: data, to: URL(fileURLWithPath: folder, isDirectory: true))
         } catch {
-            lastError = "The picture is in the gallery, but could not be saved to \((folder as NSString).abbreviatingWithTildeInPath): \(error.localizedDescription)"
+            lastError = "The \(picture.isClip ? "clip" : "picture") is in the gallery, but could not be saved to \((folder as NSString).abbreviatingWithTildeInPath): \(error.localizedDescription)"
         }
     }
 
@@ -509,10 +512,10 @@ final class ImageCenter {
         try estimate(request, with: model).memoryBytes + heldAddOnBytes(for: request, with: model) - addOnBytes(request.addOns)
     }
 
-    /// The pixels a picture takes room for. A model that is shown a picture holds that one beside the one it draws.
-    /// One that is not in the gallery, as it has yet to be made, counts as being the same size.
+    /// The pixels a picture takes room for, or all the frames of a clip that the model holds. A model that is shown a picture
+    /// holds that one beside the one it draws. One that is not in the gallery, as it has yet to be made, counts as being the same size.
     private func megapixels(_ request: ImageRequest) -> Double {
-        guard let basis = request.basis, basis.use == .keep else { return request.megapixels }
+        guard let basis = request.basis, basis.use == .keep else { return request.workload }
         return request.megapixels + (pictures.first { $0.id == basis.pictureID }?.request.megapixels ?? request.megapixels)
     }
 
@@ -522,7 +525,7 @@ final class ImageCenter {
         let addOnBytes = addOnBytes(request.addOns)
         let need = estimator.estimate(model.spec, megapixels: megapixels(request), addOnBytes: addOnBytes)
         guard need.fits else {
-            throw EngineError("\(model.name) is too large for this Mac at this picture size\(addOnBytes > 0 ? " with these add-ons" : ""): it needs about "
+            throw EngineError("\(model.name) is too large for this Mac at this \(request.isClip ? "clip length" : "picture size")\(addOnBytes > 0 ? " with these add-ons" : ""): it needs about "
                 + "\(ByteFormat.gigabytes(need.memoryBytes)) and about \(ByteFormat.gigabytes(need.budgetBytes, decimals: 0)) is available to a model.")
         }
         return need
@@ -574,6 +577,9 @@ final class ImageCenter {
         app.settings.images.steps = picture.request.steps
         app.settings.images.guidance = picture.request.shownGuidance
         app.settings.images.seed = picture.request.seed
+        if let seconds = picture.request.clipSeconds {
+            app.settings.images.clipSeconds = ClipLength.choices.min { abs(Double($0) - seconds) < abs(Double($1) - seconds) } ?? ClipLength.usual
+        }
         // The picture it started from, when it started from one that is still here.
         startingPoint = picture.request.basis.flatMap { basis in pictures.contains { $0.id == basis.pictureID } ? basis : nil }
         if let model = installed.first(where: { $0.id == picture.modelPath }) {
@@ -610,9 +616,9 @@ final class ImageCenter {
         if job != nil { selectedPictureID = nil } else if selectedPictureID == nil { selectedPictureID = pictures.first?.id }
     }
 
-    /// For tests and previews: adds a picture that was made elsewhere.
-    func add(_ picture: GeneratedImage, png: Data) throws {
-        try ImageStore.save(picture, png: png)
+    /// For tests and previews: adds a picture that was made elsewhere, or a clip.
+    func add(_ picture: GeneratedImage, png: Data, clip: Clip? = nil) throws {
+        if let clip { try ImageStore.save(picture, clip: clip) } else { try ImageStore.save(picture, png: png) }
         pictures.insert(picture, at: 0)
         selectedPictureID = picture.id
     }

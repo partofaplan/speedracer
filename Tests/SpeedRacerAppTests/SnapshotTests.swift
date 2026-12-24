@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 @testable import SpeedRacer
-import SpeedRacerCore
+@testable import SpeedRacerCore
 
 /// Draws the app's main views into PNG files so the UI can be reviewed without launching the app
 /// or granting screen-recording permission.
@@ -471,6 +471,84 @@ struct SnapshotTests {
         center.searchingStepID = nil
         try await render(window(.chat), width: 1080, height: 700, name: "49-main-window")
         #expect(isReady || state.images.engineBinary == nil || state.engineBinary == nil || state.chatModels.isEmpty || state.images.installed.isEmpty)
+    }
+
+    /// The Images window with a model that makes clips: the length to choose, a clip in the gallery, one on its way,
+    /// and one that the next carries on from.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderClips() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared, center = state.images
+        let before = (settings: state.settings, engine: center.engineBinary, start: center.startingPoint, selected: center.selectedPictureID)
+        // A file of the model's size, and of each part it shares, that takes no room on disk. The library finds them as it would the real ones.
+        func placeholder(at url: URL, bytes: Int64) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(bytes))
+            try handle.close()
+        }
+        let spec = ImageModelSpec(bytes: 5_412_844_128, family: .wan22, precision: "Q8_0", isFewStep: true)
+        let relative = "Green-Sky - FastWan2.2-TI2V-5B-FullAttn-GGUF/FastWan2.2-TI2V-5B-q8_0.gguf"
+        let file = AppPaths.imageModels.appendingPathComponent(relative)
+        try placeholder(at: file, bytes: spec.bytes)
+        let stoodIn = ImageFamily.wan22.companions.filter { !$0.isOnDisk }
+        for part in stoodIn { try placeholder(at: part.localURL, bytes: part.bytes) }
+        ImageLibrary.record(ImageDownloadRecord(name: "FastWan2.2-TI2V-5B-q8_0", source: "Hugging Face", spec: spec), forRelativePath: relative)
+        state.refreshLibrary()
+        defer {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            for part in stoodIn { try? FileManager.default.removeItem(at: part.folder) }
+            state.refreshLibrary()
+        }
+        let model = try #require(center.installed.first { $0.spec.family == .wan22 })
+        if center.engineBinary == nil { center.engineBinary = EngineBinary(url: URL(fileURLWithPath: "/usr/bin/true"), origin: .custom, version: nil) }
+        center.select(model)
+        center.clearStartingPoint()
+        state.settings.images.shape = .wide
+        try await render(window(.images), width: 1120, height: 760, name: "60-clips-composer")
+
+        let size = ImageShape.wide.size(for: .wan22)
+        let frames = try (0..<9).map { index -> Data in
+            let png = try samplePicture(width: size.width, height: size.height, hue: 0.05 + 0.02 * CGFloat(index))
+            return try #require(NSBitmapImageRep(data: png)?.representation(using: .jpeg, properties: [.compressionFactor: 0.9]))
+        }
+        var request = ImageRequest(prompt: "A red fox trots across a snowy field at sunrise, steady camera", width: size.width, height: size.height,
+                                   steps: 3, guidance: 1, seed: 7)
+        request.setClip(seconds: 3, family: .wan22)
+        let clip = GeneratedImage(request: request, modelName: model.name, modelPath: model.id, seconds: 84)
+        try center.add(clip, png: Data(), clip: try await Clip.make(fromAVI: StandInEngines.avi(frames: frames, rate: 24, width: size.width, height: size.height)))
+        try await render(window(.images), width: 1120, height: 760, name: "60-clips", wait: 3)
+        try await render(window(.images), width: 1120, height: 760, name: "60-clips-dark", wait: 3, appearance: .darkAqua)
+        try await render(window(.images), width: 900, height: 600, name: "60-clips-small-window", wait: 3)
+
+        center.startFrom(clip)
+        try await render(window(.images), width: 1120, height: 760, name: "60-clips-carry-on")
+        center.clearStartingPoint()
+        if let picture = center.pictures.first(where: { !$0.isClip }) {
+            center.startFrom(picture)
+            try await render(window(.images), width: 1120, height: 760, name: "60-clips-begin-with-a-picture")
+            center.clearStartingPoint()
+        }
+
+        var job = ImageCenter.Job(request: request, modelName: model.name)
+        job.progress = ImageProgress(stage: .drawing(step: 2, of: 3))
+        job.preview = try samplePicture(width: size.width / 8, height: size.height / 8, hue: 0.07)
+        center.showJob(job)
+        try await render(window(.images), width: 1120, height: 760, name: "60-clips-drawing")
+        job.progress = ImageProgress(stage: .finishing)
+        center.showJob(job)
+        try await render(window(.images), width: 1120, height: 760, name: "60-clips-finishing")
+        center.showJob(nil)
+
+        try await render(ImageOptions(), width: 380, height: 470, name: "60-clips-options")
+        state.imageBrowserSource = .installed
+        try await render(window(.imageModels), width: 1180, height: 700, name: "60-clips-models")
+        state.showAddOns(for: model)
+        try await render(window(.imageModels), width: 1180, height: 700, name: "60-clips-add-ons")
+        state.imageBrowserSource = .installed
+
+        center.delete(clip)
+        (state.settings, center.engineBinary, center.startingPoint, center.selectedPictureID) = (before.settings, before.engine, before.start, before.selected)
     }
 
     /// A message and a picture that have to wait before there is an engine for them.

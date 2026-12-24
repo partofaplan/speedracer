@@ -87,7 +87,7 @@ struct ImageAddOnsPane: View {
                 .fixedSize()
                 .help("The model whose helpers and add-ons are shown")
                 Spacer(minLength: 8)
-                Button(state.settings.images.selectedModelPath == model.id ? "Make Pictures" : "Use This Model") {
+                Button(state.settings.images.selectedModelPath == model.id ? (model.spec.family.makesVideo ? "Make Clips" : "Make Pictures") : "Use This Model") {
                     state.images.select(model)
                     state.show(.images)
                 }
@@ -127,7 +127,8 @@ struct ImageAddOnsPane: View {
         return List(selection: $selection) {
             Section("On This Mac") {
                 if mine.isEmpty {
-                    Text("No add-ons for \(model.spec.family.label) yet.")
+                    Text(model.spec.family.hasAddOns ? "No add-ons for \(model.spec.family.label) yet."
+                                                     : "SpeedRacer does not use add-ons with the models that make clips.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(mine) { addOn in
@@ -163,7 +164,8 @@ struct ImageAddOnsPane: View {
                     Text("Add a Hugging Face–compatible repository in Models to find add-ons.")
                         .foregroundStyle(.secondary)
                 } else if results.isEmpty, !isSearching {
-                    Text(query.trimmingCharacters(in: .whitespaces).isEmpty
+                    Text(!model.spec.family.hasAddOns ? "There are none to look for."
+                        : query.trimmingCharacters(in: .whitespaces).isEmpty
                         ? "This hub lists no add-ons for \(model.spec.family.label)."
                         : "No add-ons for \(model.spec.family.label) match “\(query.trimmingCharacters(in: .whitespaces))”.")
                         .foregroundStyle(.secondary)
@@ -198,7 +200,17 @@ struct ImageAddOnsPane: View {
         }
     }
 
+    @ViewBuilder
     private func placeholder(_ model: InstalledImageModel) -> some View {
+        if !model.spec.family.hasAddOns {
+            ContentUnavailableView("No add-ons for this model", systemImage: "puzzlepiece.extension",
+                                   description: Text("An add-on changes how a model draws: a style, a subject, a look. SpeedRacer uses them with models that make pictures, and not with \(model.spec.family.label), which makes clips."))
+        } else {
+            addOnPlaceholder(model)
+        }
+    }
+
+    private func addOnPlaceholder(_ model: InstalledImageModel) -> some View {
         ContentUnavailableView("Select an add-on", systemImage: "puzzlepiece.extension",
                                description: Text("An add-on changes how a model draws: a style, a subject, a look. Each is made for one kind of model, so only those for \(model.spec.family.label) are listed."))
     }

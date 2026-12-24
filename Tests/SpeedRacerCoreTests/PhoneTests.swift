@@ -112,12 +112,12 @@ struct PhoneTests {
         let picture = GeneratedImage(request: ImageRequest(prompt: "A harbor at dusk: boats/nets", width: 512, height: 512, steps: 4, guidance: 1, seed: 1),
                                      modelName: "Test", modelPath: "/test.gguf")
         // The folder is made on the way.
-        let first = try ImageStore.export(picture, png: Data([1]), to: folder)
-        let second = try ImageStore.export(picture, png: Data([2]), to: folder)
-        let third = try ImageStore.export(picture, png: Data([3]), to: folder)
+        let first = try ImageStore.export(picture, data: Data([1]), to: folder)
+        let second = try ImageStore.export(picture, data: Data([2]), to: folder)
+        let third = try ImageStore.export(picture, data: Data([3]), to: folder)
         #expect([first, second, third].map(\.lastPathComponent) == ["A harbor at dusk boatsnets.png", "A harbor at dusk boatsnets 2.png", "A harbor at dusk boatsnets 3.png"])
         #expect(try Data(contentsOf: first) == Data([1]) && Data(contentsOf: third) == Data([3]))
         // Somewhere that cannot be written to is an error, not a loop.
-        #expect(throws: (any Error).self) { try ImageStore.export(picture, png: Data([1]), to: first.appendingPathComponent("inside a file")) }
+        #expect(throws: (any Error).self) { try ImageStore.export(picture, data: Data([1]), to: first.appendingPathComponent("inside a file")) }
     }
 }

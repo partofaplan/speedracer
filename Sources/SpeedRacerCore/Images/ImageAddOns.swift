@@ -21,8 +21,13 @@ extension ImageFamily {
         case .flux3Klein: return ["black-forest-labs/flux-3-image-klein", "black-forest-labs/flux-3-image-klein-base"]
         case .flux1Kontext: return ["black-forest-labs/FLUX.1-Kontext-dev"]
         case .qwenImageEdit: return ["Qwen/Qwen-Image-Edit-2511", "Qwen/Qwen-Image-Edit-2509"]
+        // Add-ons for the models that make clips have not been tried, so none are offered.
+        case .wan22: return []
         }
     }
+
+    /// Whether add-ons are offered for models of this family at all.
+    public var hasAddOns: Bool { !baseModelIDs.isEmpty }
 
     /// The family whose layers an add-on for this family has. FLUX.1 Kontext is FLUX.1 trained further,
     /// so a file for it looks like one for FLUX.1; only its page says otherwise.

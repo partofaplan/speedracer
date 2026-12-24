@@ -32,6 +32,7 @@ up by hand. Your chats and pictures stay on your Mac.
   *Image-to-Image*, is shown beside its name, and you can list one kind only.
 - **Make pictures** from a description, then change them: the same person with a hat on, or in a
   new pose in the same room.
+- **Make short video clips** from a description, or from a picture that the clip begins with.
 - **Put models to work one after another.** In a workflow, one model writes a prompt, a second draws
   the picture and a third changes it. Or a model writes a text and SpeedRacer turns it into a PDF.
   Set it up once and run it as often as you like.
@@ -52,7 +53,7 @@ up by hand. Your chats and pictures stay on your Mac.
 - [Chat](#chat)
 - [Find and manage models](#find-and-manage-models)
 - [Settings](#settings)
-- [Make pictures](#make-pictures): [change a picture](#change-a-picture), [add-ons](#add-ons)
+- [Make pictures](#make-pictures): [change a picture](#change-a-picture), [make a clip](#make-a-clip), [add-ons](#add-ons)
 - [Workflows](#workflows): [set one up](#set-up-a-workflow), [PDFs](#pdfs)
 - [Automations](#automations)
 - [Use it from your phone](#use-it-from-your-phone)
@@ -193,7 +194,7 @@ Click **Models** at the top of the window, or choose View → **Models** (⌘5).
   name. Point at it to see what it means; the model's page adds what SpeedRacer can do with that
   kind of model.
 - **List one kind only** with the **Every Kind** menu under the search box. The entries under **In
-  Image Models** turn the window to the models that make or change pictures. A tag is the publisher's
+  Image Models** turn the window to the models that make or change pictures or make clips. A tag is the publisher's
   own word: some models have none, so they are missing from such a list, and a few have the wrong
   one.
 - **Ollama Library** has no search: type a model's exact name the way Ollama writes it, such as
@@ -340,6 +341,9 @@ SpeedRacer runs two kinds of image model:
   uses them, and removes them with the last one. The window says what a download includes before you
   start it.
 
+One more model, which comes in parts too, makes short video clips in place of pictures: see
+[Make a clip](#make-a-clip).
+
 **Image Models** searches the Hugging Face–compatible hubs set up in **Models**. A model file
 in a folder you added there is listed too, and used where it is; if it needs shared parts, its row
 offers **Get Parts**.
@@ -424,6 +428,39 @@ macOS may ask whether SpeedRacer may use a folder such as Pictures or Documents.
   back too.
 - Only pictures in the gallery can be starting points. The starting point is cleared when you quit
   SpeedRacer, or delete its picture.
+
+### Make a clip
+
+A clip is a few seconds of video without sound, made from a description the way a picture is. It is
+made in **Images**, with a model that makes clips in place of pictures, and kept in the same gallery.
+
+1. In **Image Models**, open a hub and choose **Makes Clips** in the **Every Kind** menu. SpeedRacer
+   runs one such model, **FastWan 2.2 (5B)**: download the file marked as recommended. With the two
+   parts it shares, the download is about 10 GB. It takes 12 to 15 GB of memory while it works, so a
+   Mac with 24 GB or more suits it; each file is rated for your Mac before you download it.
+2. In **Images**, choose it in the model menu under the prompt. A **length** menu appears beside the
+   shape: **2**, **3** or **5 seconds**.
+3. Describe a few seconds: who or what is in it, what moves, and how the camera sees it. Press Return.
+   A rough view of a frame appears while the clip is made.
+
+The clip plays in the window, over and over, and its thumbnail in the gallery shows its length.
+**Save As…**, **Copy** and **Show in Finder** give you an ordinary MP4 file, and a folder chosen under
+**Save new pictures to** gets a copy of each clip too.
+
+- **Begin a clip with a picture.** Click a picture in the gallery and **Use as Starting Point**, with
+  the clip model chosen. The clip opens on that picture, in its shape, and your prompt says what
+  happens: *she turns and walks toward the door*.
+- **Carry a clip on.** Use a clip as the starting point and the next clip begins with its last frame,
+  so the two can be played one after the other. **Carry on from each new clip** does this for every
+  clip you make. A model that makes pictures can start from a clip as well: it uses the last frame.
+- **How long it takes.** On an M3 Pro with 36 GB of memory, a 2-second clip takes just under a
+  minute, 3 seconds about a minute and a half, and 5 seconds about three minutes. A clip takes more
+  than its share longer as it grows, since every frame is drawn with an eye on every other.
+- **What to expect.** Clips are 832 × 480 pixels or close to it, 24 frames a second, and a little
+  soft. Simple movement comes out best: one subject, one action, a steady camera. Hands, small
+  lettering and fast action often go wrong. The model was trained on 5-second clips, and that is
+  the longest on offer.
+- Clips can't be made in a workflow, and add-ons aren't used with a clip model.
 
 ### Add-ons
 
@@ -689,8 +726,11 @@ one more screen for the app, and the Mac does the work.
   conversations, the same ones as on the Mac, so you can carry one on from either.
 - **Images.** Pick an image model and a shape, describe the picture and tap **Make Picture**. You
   see it take shape, and it lands in the gallery on the Mac too. Tap a picture to see it whole, to
-  **Start From This Picture** or to use its prompt again. Touch and hold a picture to save it to
+  **Start From This** or to use its prompt again. Touch and hold a picture to save it to
   the phone.
+- **Clips.** With a model that makes clips chosen, the page offers a length and the button reads
+  **Make Clip**. A clip in the gallery is marked with its length; tap it to play it, and
+  **Save Clip** to keep it on the phone.
 
 The page shows what the app has: the model you choose there is the model chosen on the Mac, and one
 answer or picture is made at a time, whoever asked for it. Downloading models, add-ons, workflows,
@@ -764,7 +804,9 @@ automations and settings stay on the Mac.
   outside the model file, so if a model from there replies oddly, get the same model from Hugging
   Face.
 - **A picture** can start from one in the gallery, not from a file of your own, and from one picture
-  at a time. There is no painting over part of a picture, and no upscaling. On macOS 14 or 15,
+  at a time. There is no painting over part of a picture, and no upscaling.
+- **A clip** is up to 5 seconds long, has no sound, and is made by one model, FastWan 2.2 (5B). The
+  larger video models, and longer or sharper clips, are more than SpeedRacer does. On macOS 14 or 15,
   making pictures needs an image engine you build yourself (see the
   [developer page](docs/DEVELOPMENT.md#limits)).
 - **Workflows** run one at a time, and only when you press **Run**. Their chat models read text only:

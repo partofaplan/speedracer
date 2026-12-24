@@ -40,6 +40,12 @@ public struct ImageModelSpec: Codable, Hashable, Sendable {
         // The two Z-Image models hold the same layers, so the name has to say which one this is. Only the
         // few-step one is offered: the full model drew blank pictures with the image engine when it was tried.
         if family == .zImage, !lowered.contains("turbo") { return nil }
+        // FastWan is the 5B model of Wan 2.2 taught to finish a clip in three steps. It holds the same layers as the
+        // model it was made from, so the name has to say which one this is, and it is the only one offered. Tried with the
+        // image engine on an M3 Pro, at 832 by 480: FastWan made two seconds of clip in 50 seconds. The model as released
+        // took seven minutes over a second and a half at twenty steps, and its clip came out washed out. The small
+        // model of Wan 2.1 (1.3B) works on four times as many patches a frame and did not finish a clip in the time given it.
+        if family == .wan22, !lowered.contains("fastwan") { return nil }
         let fewStep: Bool
         switch family {
         case .sd1, .sd2, .sdxl: fewStep = ImageRecipe.fewStepKind(in: name) != nil
@@ -50,6 +56,7 @@ public struct ImageModelSpec: Codable, Hashable, Sendable {
         case .flux1Kontext: fewStep = false
         // Repackagings with a speed-up folded in say so in their names.
         case .qwenImageEdit: fewStep = lowered.contains("lightning") || lowered.contains("rapid")
+        case .wan22: fewStep = true
         }
         self.init(bytes: bytes, family: family, precision: Quantization.parse(from: name)?.name ?? contents.precision,
                   isFewStep: fewStep, edge: Self.edge(for: family, name: name))
@@ -73,6 +80,9 @@ public struct ImageRecipe: Equatable, Sendable {
     public var scheduler: String?
     /// A setting of the schedule that some families need to be given. `nil` leaves it to the engine.
     public var flowShift: Double?
+    /// The noise level each step starts from and the one the last step ends at, for a few-step model that was
+    /// trained on particular ones. It fits `steps` only: with another number of steps the engine's own schedule is used.
+    public var sigmas: [Double]?
     public var guidanceKind: GuidanceKind
 
     /// What the guidance setting does for a model, which decides whether it and the list of things to avoid are offered.
@@ -87,12 +97,13 @@ public struct ImageRecipe: Equatable, Sendable {
     }
 
     public init(steps: Int, guidance: Double, sampler: String? = nil, scheduler: String? = nil, flowShift: Double? = nil,
-                guidanceKind: GuidanceKind = .prompt) {
+                sigmas: [Double]? = nil, guidanceKind: GuidanceKind = .prompt) {
         self.steps = steps
         self.guidance = guidance
         self.sampler = sampler
         self.scheduler = scheduler
         self.flowShift = flowShift
+        self.sigmas = sigmas
         self.guidanceKind = guidanceKind
     }
 
@@ -133,6 +144,9 @@ public struct ImageRecipe: Equatable, Sendable {
             return spec.isFewStep
                 ? ImageRecipe(steps: statedSteps(in: name) ?? 4, guidance: 1, sampler: "euler", flowShift: 3, guidanceKind: .fixed)
                 : ImageRecipe(steps: 20, guidance: 2.5, sampler: "euler", flowShift: 3)
+        case .wan22:
+            // FastWan's three steps and the noise levels it was trained on, from the engine's guide.
+            return ImageRecipe(steps: 3, guidance: 1, sampler: "lcm", sigmas: [1, 0.757, 0.522, 0], guidanceKind: .fixed)
         case .sd1, .sd2, .sdxl:
             break
         }
@@ -189,12 +203,24 @@ public enum ImageShape: String, Codable, CaseIterable, Identifiable, Sendable {
 
     /// The picture size for a model family, in pixels. Both sides are multiples of eight, as the engine requires.
     public func size(for family: ImageFamily) -> (width: Int, height: Int) {
-        size(edge: family.nativeEdge)
+        family.makesVideo ? clipSize : size(edge: family.nativeEdge)
     }
 
     /// The picture size for one model, which can differ from its family's.
     public func size(for spec: ImageModelSpec) -> (width: Int, height: Int) {
-        size(edge: spec.nativeEdge)
+        spec.family.makesVideo ? clipSize : size(edge: spec.nativeEdge)
+    }
+
+    /// The size of a clip's frames. The video models were trained at about 832 × 480, and take sides that are
+    /// multiples of 32 only, so each shape is a size of its own and not a scaled picture size.
+    var clipSize: (width: Int, height: Int) {
+        switch self {
+        case .square: return (640, 640)
+        case .portrait: return (544, 736)
+        case .landscape: return (736, 544)
+        case .tall: return (480, 832)
+        case .wide: return (832, 480)
+        }
     }
 
     func size(edge: Int) -> (width: Int, height: Int) {
@@ -224,6 +250,8 @@ public struct ImageSettings: Codable, Equatable, Sendable {
     public var addOns: [String: [ImageAddOnUse]] = [:]
     /// A folder that every new picture is also saved to, as a file named after its prompt. Empty keeps pictures in the gallery only.
     public var saveFolder: String = ""
+    /// How long a clip is, in seconds, for the models that make clips.
+    public var clipSeconds: Int = ClipLength.usual
 
     public init() {}
 
@@ -239,6 +267,7 @@ public struct ImageSettings: Codable, Equatable, Sendable {
         seed = try container.decodeIfPresent(Int.self, forKey: .seed)
         addOns = try container.decodeIfPresent([String: [ImageAddOnUse]].self, forKey: .addOns) ?? [:]
         saveFolder = try container.decodeIfPresent(String.self, forKey: .saveFolder) ?? ""
+        clipSeconds = try container.decodeIfPresent(Int.self, forKey: .clipSeconds) ?? ClipLength.usual
     }
 
     /// Seeds the engine takes. It reads a negative one as "pick at random".
@@ -253,6 +282,8 @@ extension ImageRequest {
                   width: size.width, height: size.height, steps: settings.steps ?? recipe.steps, guidance: 1,
                   seed: settings.seed ?? ImageRequest.randomSeed(), sampler: recipe.sampler, scheduler: recipe.scheduler)
         self.flowShift = recipe.flowShift
+        // The trained noise levels are one for each step, so they go with the model's own number of steps only.
+        if steps == recipe.steps { sigmas = recipe.sigmas }
         self.addOns = addOns
         switch recipe.guidanceKind {
         case .prompt:
@@ -525,8 +556,22 @@ extension HuggingFaceRepository {
         if bases.contains(where: { $0.contains("flux.1-kontext") }) { return ListedFamily(.flux1Kontext) }
         if bases.contains(where: { $0.contains("flux.1-schnell") || $0.contains("flux.1-dev") }) { return ListedFamily(.flux1, label: "FLUX.1") }
         if bases.contains(where: { $0.contains("qwen-image-edit-2511") }) { return ListedFamily(.qwenImageEdit) }
+        // FastWan, the one model that makes clips here. The model it was made from is filed under its own name, and is not offered.
+        if bases.contains(where: { $0.contains("fastwan2.2-ti2v-5b") }) { return ListedFamily(.wan22, label: Self.filmingLabel) }
         return nil
     }
+
+    /// Names the family of a repository of video models that does not say what it was made from, by its own name.
+    /// FastWan is mostly published that way.
+    static func videoFamily(named id: String) -> ListedFamily? {
+        let name = id.lowercased()
+        return name.contains("fastwan") && name.contains("ti2v-5b") ? ListedFamily(.wan22, label: filmingLabel) : nil
+    }
+
+    /// How the hub lists the model that makes clips: under the model it was made from, and by its name.
+    private static let filmingFilters = ["base_model:quantized:FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers"]
+    private static let filmingName = "FastWan2.2-TI2V-5B"
+    private static let filmingLabel = "FastWan 2.2"
 
     /// How the hub lists the models for changing pictures, whatever tag their uploaders gave them: the originals by the pipeline
     /// they are for, and those made from them by the model they come from. Repacked ones are filed as made from it in either way.
@@ -589,19 +634,26 @@ extension HuggingFaceRepository {
         // The hub's general list is mostly models that come in several files, so the starting list asks by family.
         // Models made for changing a picture are filed apart from those that draw from a prompt, under two headings,
         // and one repacked model in eight has no tag at all.
-        let asked: [(filter: String?, task: String?)]
-        if !trimmed.isEmpty {
-            asked = [(nil, "text-to-image"), (nil, "image-to-image"), (nil, "image-text-to-image"), ("gguf", nil)]
+        // Models that make clips are filed under two more, and the quickest of them mostly under none, so it is asked for by name.
+        var asked: [(filter: String?, task: String?, name: String?)]
+        if !trimmed.isEmpty, purpose == .filming {
+            asked = [(nil, "text-to-video", nil), (nil, "image-to-video", nil), ("gguf", nil, nil)]
+        } else if !trimmed.isEmpty {
+            asked = [(nil, "text-to-image", nil), (nil, "image-to-image", nil), (nil, "image-text-to-image", nil), ("gguf", nil, nil),
+                     (nil, "text-to-video", nil), (nil, "image-to-video", nil)]
         } else if purpose == .changing {
-            asked = [("gguf", "image-to-image"), ("gguf", "image-text-to-image")] + Self.editingFilters.map { ($0, nil) }
+            asked = [("gguf", "image-to-image", nil), ("gguf", "image-text-to-image", nil)] + Self.editingFilters.map { ($0, nil, nil) }
+        } else if purpose == .filming {
+            asked = [("gguf", nil, Self.filmingName)] + Self.filmingFilters.map { ($0, nil, nil) }
         } else {
-            asked = [("diffusers:StableDiffusionXLPipeline", "text-to-image"), ("diffusers:StableDiffusionPipeline", "text-to-image"),
-                     ("gguf", "text-to-image"), ("gguf", "image-to-image"), ("gguf", "image-text-to-image")]
+            asked = [("diffusers:StableDiffusionXLPipeline", "text-to-image", nil), ("diffusers:StableDiffusionPipeline", "text-to-image", nil),
+                     ("gguf", "text-to-image", nil), ("gguf", "image-to-image", nil), ("gguf", "image-text-to-image", nil)]
+            if purpose == nil { asked += [("gguf", nil, Self.filmingName)] + Self.filmingFilters.map { ($0, nil, nil) } }
         }
         let answers = await withTaskGroup(of: (Int, Result<[ImageListing], Error>).self) { group in
             for (index, heading) in asked.enumerated() {
                 group.addTask {
-                    do { return (index, .success(try await imageListings(search: trimmed, filter: heading.filter, task: heading.task))) } catch { return (index, .failure(error)) }
+                    do { return (index, .success(try await imageListings(search: heading.name ?? trimmed, filter: heading.filter, task: heading.task))) } catch { return (index, .failure(error)) }
                 }
             }
             var answers: [Int: Result<[ImageListing], Error>] = [:]
@@ -624,11 +676,13 @@ extension HuggingFaceRepository {
                 if trimmed.isEmpty ? Self.isForOtherPrograms(listing.id) : Self.isPromptReader(listing.id) { return nil }
                 // Language models that write or read an image model's prompts are listed as made from it too.
                 let task = ModelTask(listing.pipeline_tag)
-                if let task, task.use != .pictures { return nil }
-                if task == nil, let network = listing.gguf?.architecture, !Self.pictureNetworks.contains(network) { return nil }
+                if let task, task.use != .pictures, task.use != .video { return nil }
+                if task == nil, let network = listing.gguf?.architecture, !Self.pictureNetworks.contains(network), network != Self.videoNetwork { return nil }
                 // A repository tagged for another family's pipeline holds a model in parts.
                 let pipelines = tags.filter { $0.hasPrefix("diffusers:") }
                 var family = pipelines.compactMap { Self.familyTags[$0] }.first ?? Self.family(fromBaseModels: tags)
+                // A video model without a word about where it comes from is known by its name, when it is one of the two that are run.
+                if family == nil, task?.use != .pictures { family = Self.videoFamily(named: listing.id) }
                 // Both sizes of FLUX.2 klein are for the same pipeline.
                 if family?.family == .flux2Klein4B, listing.id.lowercased().contains("9b") { family = ListedFamily(.flux2Klein9B) }
                 if let family {

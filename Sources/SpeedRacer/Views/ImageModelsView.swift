@@ -148,7 +148,7 @@ struct InstalledImageRow: View {
                 if model.isReady {
                     HStack(spacing: 8) {
                         ImageFitBadge(estimate: estimate)
-                        Text("needs \(ByteFormat.gigabytes(estimate.memoryBytes)) · \(ImageModelText.recipe(model.recipe))")
+                        Text("needs \(ByteFormat.gigabytes(estimate.memoryBytes)) · \(ImageModelText.recipe(model.recipe, makesVideo: model.spec.family.makesVideo))")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -165,7 +165,7 @@ struct InstalledImageRow: View {
                 UseInWorkflowButton { state.workflows.choose(model, for: step.id) }
                     .disabled(!estimate.fits)
             } else if model.isReady {
-                Button(isSelected ? "Make Pictures" : "Use") {
+                Button(isSelected ? (model.spec.family.makesVideo ? "Make Clips" : "Make Pictures") : "Use") {
                     state.images.select(model)
                     state.show(.images)
                 }
@@ -245,7 +245,7 @@ extension InstalledImageRow {
     fileprivate var missingNote: String {
         let missing = model.missingParts
         let size = ByteFormat.gigabytes(missing.reduce(0) { $0 + $1.bytes })
-        return "Cannot make pictures yet: \(model.spec.family.label) models need \(ImageModelText.roles(of: missing)) that \(missing.count == 1 ? "is" : "are") not on this Mac (\(size))."
+        return "Cannot make \(model.spec.family.product)s yet: \(model.spec.family.label) models need \(ImageModelText.roles(of: missing)) that \(missing.count == 1 ? "is" : "are") not on this Mac (\(size))."
     }
 }
 
@@ -324,7 +324,7 @@ enum ImageModelText {
         guard !family.isSingleFile else { return nil }
         let all = family.companions
         let missing = variant.missingParts
-        let start = "This file is the part that forms the picture. \(family.label) models share \(all.count == 1 ? "one other file" : "\(count(all.count)) other files") "
+        let start = "This file is the part that forms the \(family.product). \(family.label) models share \(all.count == 1 ? "one other file" : "\(count(all.count)) other files") "
             + "(\(ByteFormat.gigabytes(family.companionBytes))): \(roles(of: all))."
         if missing.isEmpty { return start + " Those are already on this Mac, so only this file is downloaded." }
         let total = ByteFormat.gigabytes(variant.bytes + missing.reduce(0) { $0 + $1.bytes })
@@ -338,8 +338,8 @@ enum ImageModelText {
         (fileName as NSString).pathExtension.lowercased() == "gguf" ? "GGUF" : "safetensors"
     }
 
-    static func recipe(_ recipe: ImageRecipe) -> String {
-        "\(recipe.steps) steps a picture"
+    static func recipe(_ recipe: ImageRecipe, makesVideo: Bool = false) -> String {
+        "\(recipe.steps) steps a \(makesVideo ? "clip" : "picture")"
     }
 }
 
@@ -433,6 +433,7 @@ struct ImageHubPane: View {
         switch state.imageBrowserPurpose {
         case .drawing: kind = " for making pictures"
         case .changing: kind = " for changing pictures"
+        case .filming: kind = " for making clips"
         case nil: kind = ""
         }
         return text.isEmpty
@@ -626,7 +627,7 @@ struct ImageModelDetailView: View {
 
     private func explanation(_ variant: ImageVariant, in detail: ImageModelDetail) -> some View {
         let estimate = state.images.estimator.estimate(variant.spec)
-        let size = ImageShape.square.size(for: variant.spec)
+        let size = (variant.spec.family.makesVideo ? ImageShape.wide : .square).size(for: variant.spec)
         return VStack(alignment: .leading, spacing: 8) {
             if recommendedID == nil {
                 Label("No file of this model fits this Mac's memory. Look for a smaller model.", systemImage: "exclamationmark.triangle.fill")
@@ -649,7 +650,9 @@ struct ImageModelDetailView: View {
             if let parts = ImageModelText.partsNote(for: variant) {
                 Text(parts).fixedSize(horizontal: false, vertical: true)
             }
-            Text("\(variant.spec.family.label) makes pictures of about \(size.width) × \(size.height). \(recipeNote(variant))")
+            Text(variant.spec.family.makesVideo
+                ? "\(variant.spec.family.label) makes clips of \(ClipLength.choices.first ?? 2) to \(ClipLength.choices.last ?? 5) seconds, about \(size.width) × \(size.height) in size. \(recipeNote(variant))"
+                : "\(variant.spec.family.label) makes pictures of about \(size.width) × \(size.height). \(recipeNote(variant))")
                 .fixedSize(horizontal: false, vertical: true)
             if variant.id == recommendedID, detail.variants.count > 1 {
                 Text("Recommended because it keeps the most of the model's detail while sitting comfortably in memory.")
@@ -657,7 +660,7 @@ struct ImageModelDetailView: View {
                     .font(.callout)
             }
             HStack(alignment: .center) {
-                Text("How long a picture takes is shown once one has been made on this Mac.")
+                Text("How long a \(variant.spec.family.product) takes is shown once one has been made on this Mac.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -683,6 +686,11 @@ struct ImageModelDetailView: View {
 
     private func recipeNote(_ variant: ImageVariant) -> String {
         let recipe = variant.recipe
+        if variant.spec.family.makesVideo {
+            return variant.spec.isFewStep
+                ? "This is a few-step model: it draws a clip in \(recipe.steps) steps instead of the usual 20 or more, which is the difference between a minute or two and a quarter of an hour."
+                : "It draws a clip in about \(recipe.steps) steps, each of them twice, so a clip takes many minutes. A few-step version such as FastWan is far quicker."
+        }
         return variant.spec.isFewStep
             ? "This is a few-step model: it draws in \(recipe.steps) steps instead of the usual 20 or more, so pictures come several times sooner."
             : "It draws in about \(recipe.steps) steps."
@@ -800,7 +808,7 @@ private struct ImageVariantAction: View {
         if let installed = state.installedImageModel(for: variant, of: model), let step = state.workflows.searchingStep(wanting: installed) {
             UseInWorkflowButton { state.workflows.choose(installed, for: step.id) }
         } else if let installed = state.installedImageModel(for: variant, of: model) {
-            Button(state.settings.images.selectedModelPath == installed.id ? "Make Pictures" : "Use") {
+            Button(state.settings.images.selectedModelPath == installed.id ? (installed.spec.family.makesVideo ? "Make Clips" : "Make Pictures") : "Use") {
                 state.images.select(installed)
                 state.show(.images)
             }

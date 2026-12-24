@@ -26,17 +26,20 @@ usage: srcheck <command>
       --keep-in-memory             ask macOS not to compress or swap the model
   image-release                    which image engine build would be installed
   image-search [query]             image models on Hugging Face that the app can run
-      --for <drawing|changing>     only models that can draw from a prompt, or change a picture
+      --for <drawing|changing|filming>
+                                   only models that can draw from a prompt, change a picture, or make clips
   image-detail <model id>          the files of a repository that are whole image models, rated for this Mac
   image-inspect <file>             what a model file on this Mac holds
   image <sd-server> <model> <prompt> [options]
-                                   make one picture and save it
-      --out <file.png>             where to save it (default: picture.png in the current folder)
+                                   make one picture, or one clip with a model that makes clips, and save it
+      --out <file>                 where to save it (default: picture.png or clip.mp4 in the current folder)
+      --seconds <n>                how long a clip is (default: 3)
       --shape <square|portrait|landscape|tall|wide>
       --steps <n>  --guidance <n>  --seed <n>  --negative <text>
       --no-previews                do not ask for a look at the picture while it is drawn
       --addon <path>[=strength]    apply an add-on from the add-ons folder (repeatable); see addon-list
-      --from <picture.png>         start from a picture: keep its person and scene (a model made for editing), or draw over it
+      --from <picture.png>         start from a picture: keep its person and scene (a model made for editing), draw over it,
+                                   or begin a clip with it
       --redraw <0.2-0.9>           with --from, draw over the picture, changing it this much (the only way for most models)
   addon-search <family> [query]    add-ons on Hugging Face for a family: sd1, sd2, sdxl, zImage, flux1, flux2Klein4B,
                                    flux2Klein9B, flux3Klein, flux1Kontext or qwenImageEdit
@@ -317,6 +320,7 @@ func run() async -> Int32 {
                 return ImageAddOnUse(path: addOn.path, name: addOn.name, strength: parts.count > 1 ? Double(parts[1]) ?? 1 : 1)
             }
             var request = ImageRequest(prompt: arguments[3], settings: settings, recipe: recipe, size: size, addOns: uses)
+            request.setClip(seconds: value("--seconds").flatMap(Int.init) ?? ClipLength.usual, family: spec.family)
             var basisPNG: Data?
             if let from = value("--from") {
                 let data = try Data(contentsOf: URL(fileURLWithPath: from))
@@ -324,13 +328,13 @@ func run() async -> Int32 {
                 let asked = ImageBasis(pictureID: UUID(), use: value("--redraw") == nil ? .keep : .redraw,
                                        change: value("--redraw").flatMap(Double.init) ?? ImageBasis.usualChange)
                 let basis = asked.resolved(for: spec.family)
-                if basis.use != asked.use {
+                if basis.use != asked.use, basis.use != .begin {
                     print(basis.use == .redraw
                         ? "note: \(spec.family.label) models cannot keep a picture's person and scene, so this one is drawn over."
                         : "note: \(spec.family.label) models only keep a picture's person and scene; they do not draw over one.")
                 }
-                if basis.use == .redraw {
-                    // A picture drawn over another keeps its proportions, unless a shape was asked for.
+                if basis.use != .keep {
+                    // A picture drawn over another keeps its proportions, unless a shape was asked for. So does a clip that begins with one.
                     let kept = value("--shape") == nil ? ImageShape.nearest(toWidth: fromSize.width, height: fromSize.height).size(for: spec) : size
                     request.width = kept.width
                     request.height = kept.height
@@ -346,10 +350,11 @@ func run() async -> Int32 {
             guard missing.isEmpty else {
                 throw EngineError("\(spec.family.label) models need parts that are not here:\n" + missing.map { "  \($0.localURL.path)  (\($0.id))" }.joined(separator: "\n"))
             }
-            let estimate = ImageEstimator(hardware: HardwareProfile.detect()).estimate(spec, megapixels: request.megapixels)
+            let estimate = ImageEstimator(hardware: HardwareProfile.detect()).estimate(spec, megapixels: request.workload)
             print("\(spec.family.label)\(spec.isFewStep ? " (few-step)" : ""), \(spec.precision ?? "unknown precision"), \(ByteFormat.gigabytes(spec.bytes))"
                 + (spec.family.isSingleFile ? "" : " + \(ByteFormat.gigabytes(spec.family.companionBytes)) of shared parts") + ". \(estimate.explanation)")
             print("\(request.width)x\(request.height), \(request.steps) steps, guidance \(request.shownGuidance), seed \(request.seed)"
+                + (request.frames.map { ", \($0) frames at \(request.fps ?? 0) a second" } ?? "")
                 + (uses.isEmpty ? "" : ", with \(uses.map(\.label).joined(separator: ", "))")
                 + (request.basis.map { ", \($0.summary)" } ?? ""))
 
@@ -365,14 +370,19 @@ func run() async -> Int32 {
                 for try await event in ImageClient.generate(endpoint: endpoint, request: request, basisPNG: basisPNG, previews: !arguments.contains("--no-previews")) {
                     switch event {
                     case .progress(let progress):
-                        if progress.label != last { print(progress.label) }
-                        last = progress.label
+                        let label = progress.label(isClip: request.isClip)
+                        if label != last { print(label) }
+                        last = label
                     case .preview: previews += 1
                     case .finished(let result):
-                        let out = URL(fileURLWithPath: value("--out") ?? "picture.png")
-                        try result.png.write(to: out)
+                        let out = URL(fileURLWithPath: value("--out") ?? (result.clip == nil ? "picture.png" : "clip.mp4"))
+                        let data = result.clip?.mp4 ?? result.png
+                        try data.write(to: out)
+                        if let clip = result.clip {
+                            print(String(format: "a clip of %d frames at %g a second, %dx%d, %.2fs long", clip.frameCount, clip.fps, clip.width, clip.height, clip.seconds))
+                        }
                         print(String(format: "done in %.1fs (%.1fs drawing), %d previews, %@ saved to %@", result.seconds, result.drawingSeconds,
-                                     previews, ByteFormat.fileSize(Int64(result.png.count)), out.path))
+                                     previews, ByteFormat.fileSize(Int64(data.count)), out.path))
                     }
                 }
             } catch {

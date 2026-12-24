@@ -31,9 +31,11 @@ extension WorkflowCenterTests {
         }
 
         /// Asks as a browser would, with the request written out and read back in.
-        private func ask(_ method: String, _ target: String, _ body: [String: Any]? = nil, cookie: String?, fromPage: Bool = true) async throws -> Answer {
+        private func ask(_ method: String, _ target: String, _ body: [String: Any]? = nil, cookie: String?, fromPage: Bool = true,
+                         headers: [String: String] = [:]) async throws -> Answer {
             let data = try body.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data()
             var head = "\(method) \(target) HTTP/1.1\r\nHost: mac.local\r\n"
+            for (name, value) in headers { head += "\(name): \(value)\r\n" }
             if let cookie { head += "Cookie: \(PhoneAccess.cookie)=\(cookie)\r\n" }
             if method != "GET", fromPage { head += "X-SpeedRacer: 1\r\n" }
             head += "Content-Length: \(data.count)\r\n\r\n"
@@ -238,6 +240,117 @@ extension WorkflowCenterTests {
             app.settings.images.saveFolder = ""
             try await make("A calm")
             #expect(app.images.lastError == nil)
+        }
+
+        @Test func aPhoneMakesAClipAndIsGivenItInParts() async throws {
+            let filmmaker = try place.addFilmmaker("filmmaker"), painter = try place.addPainter("painter")
+            defer { place.removeParts(of: .wan22) }
+            let still = try place.addPicture("A harbor")
+            #expect(try await post("/api/pictures/model", ["id": filmmaker.id]).status == 200)
+            var state = try await get("/api/pictures").fields
+            #expect(state["makesClips"] as? Bool == true && state["length"] as? Int == ClipLength.usual && state["problem"] is NSNull)
+            #expect((state["lengths"] as? [[String: Any]])?.compactMap { $0["id"] as? Int } == ClipLength.choices)
+            #expect(try await post("/api/pictures/length", ["seconds": 4]).status == 400)
+            #expect(try await post("/api/pictures/length", ["seconds": "2"]).status == 400)
+            #expect(try await post("/api/pictures/length", ["seconds": 2]).status == 200 && app.settings.images.clipSeconds == 2)
+            #expect(try await get("/api/pictures").fields["length"] as? Int == 2)
+
+            #expect(try await post("/api/pictures/make", ["prompt": "A fox runs"]).status == 200)
+            try await place.until { !app.images.isWorking }
+            #expect(app.images.lastError == nil && engines.lastAskedFor == "vid_gen")
+            state = try await get("/api/pictures").fields
+            let listed = try #require(state["pictures"] as? [[String: Any]])
+            #expect(listed.count == 2 && listed[1]["clip"] is NSNull && listed[1]["name"] as? String == "A harbor.png")
+            let id = try #require(listed[0]["id"] as? String)
+            #expect(abs((listed[0]["clip"] as? Double ?? 0) - 49.0 / 24) < 0.01 && listed[0]["name"] as? String == "A fox runs.mp4")
+
+            // The video, whole and in the parts a phone's player asks for.
+            let file = try Data(contentsOf: try #require(app.images.pictures.first?.clipURL))
+            let whole = try await get("/clip?id=\(id)")
+            #expect(whole.status == 200 && whole.response.body == file && whole.response.headers["Content-Type"] == "video/mp4")
+            #expect(whole.response.headers["Accept-Ranges"] == "bytes" && whole.response.headers["Cache-Control"]?.contains("immutable") == true)
+            let start = try await ask("GET", "/clip?id=\(id)", cookie: key, headers: ["Range": "bytes=0-1"])
+            #expect(start.status == 206 && start.response.body == file.prefix(2) && start.response.headers["Content-Range"] == "bytes 0-1/\(file.count)")
+            let end = try await ask("GET", "/clip?id=\(id)", cookie: key, headers: ["Range": "bytes=\(file.count - 10)-"])
+            #expect(end.status == 206 && end.response.body == file.suffix(10))
+            #expect(try await ask("GET", "/clip?id=\(id)", cookie: key, headers: ["Range": "bytes=\(file.count)-"]).status == 416)
+            // Its first frame stands for it wherever a picture is asked for.
+            let poster = try await get("/picture?id=\(id)")
+            #expect(poster.response.headers["Content-Type"] == "image/png" && poster.response.body.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+            #expect(try await get("/picture?id=\(id)&size=small").response.body.prefix(2) == Data([0xFF, 0xD8]))
+            // Only clips of the gallery are given out, and only to a phone that was let in.
+            for other in [still.id.uuidString, UUID().uuidString, "..%2F..%2Fsettings.json", ""] { #expect(try await get("/clip?id=\(other)").status == 404, "\(other)") }
+            #expect(try await ask("GET", "/clip?id=\(id)", cookie: nil).status == 401)
+
+            // The next clip can carry on from it, and a model that makes pictures draws over where it ends.
+            #expect(try await post("/api/pictures/start", ["id": id]).status == 200)
+            state = try await get("/api/pictures").fields
+            #expect(((state["start"] as? [String: Any])?["use"] as? String)?.contains("carries on") == true && state["shapeLocked"] as? Bool == true)
+            #expect(try await post("/api/pictures/model", ["id": painter.id]).status == 200)
+            state = try await get("/api/pictures").fields
+            #expect(((state["start"] as? [String: Any])?["use"] as? String)?.contains("last frame") == true && state["makesClips"] as? Bool == false)
+            app.images.clearStartingPoint()
+        }
+
+        @Test func aClipPlaysInABrowser() async throws {
+            _ = NSApplication.shared
+            let filmmaker = try place.addFilmmaker("filmmaker")
+            defer { place.removeParts(of: .wan22) }
+            app.settings.images.selectedModelPath = filmmaker.id
+            app.settings.images.clipSeconds = 2
+            try await place.addClip("A fox runs through snow")
+
+            let finder = WebServer { _ in .problem(404, "") }
+            let port = Int(try await finder.start(port: 0))
+            finder.stop()
+            try await Task.sleep(for: .milliseconds(200))
+            var phone = PhoneSettings()
+            (phone.isOn, phone.port, phone.key) = (true, port, key)
+            app.settings.phone = phone
+            defer { app.settings.phone.isOn = false }
+            try await place.until { app.phone.status == .on(port: port) }
+
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = .nonPersistent()
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: "Object.defineProperty(document, 'hidden', { get: () => false }); localStorage.setItem('tab', 'pictures');",
+                injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
+            let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 390, height: 844), styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = view
+            window.orderFrontRegardless()
+            defer { window.orderOut(nil) }
+            view.load(URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)/?key=\(key)"))))
+            try await untilScript(view, "location.search === '' && !!document.getElementById('make')", is: "true")
+            _ = try await script(view, "(document.getElementById('tab-pictures').click(), 1)")
+
+            // The page speaks of clips while a model that makes them is chosen, and marks the clip in the gallery.
+            try await untilScript(view, "document.getElementById('make').textContent + ' ' + document.getElementById('length').hidden + ' ' + document.getElementById('length').value",
+                                  is: "Make Clip false 2")
+            try await untilScript(view, "[...document.querySelectorAll('#gallery .clip')].map(item => item.textContent).join()", is: "▶ 2 s")
+            try await shoot(view, "18-phone-clips")
+
+            // Opened, it is a video that the browser can play: it has read how large and how long it is from the Mac.
+            _ = try await script(view, "(document.querySelector('#gallery button').click(), 1)")
+            try await untilScript(view, "document.getElementById('viewer').open + ' ' + document.getElementById('viewer-title').textContent + ' ' + document.getElementById('viewer-clip').hidden + ' ' + document.getElementById('viewer-picture').hidden",
+                                  is: "true Clip false true")
+            try await untilScript(view, "document.getElementById('viewer-clip').videoWidth + 'x' + document.getElementById('viewer-clip').videoHeight", is: "64x48")
+            let length = Double(try await script(view, "document.getElementById('viewer-clip').duration")) ?? 0
+            #expect(abs(length - Double(StandInEngines.clipFrames) / Double(StandInEngines.clipRate)) < 0.1)
+            #expect(try await script(view, "document.getElementById('viewer-save').hidden + ' ' + document.getElementById('viewer-save').download") == "false A fox runs through snow.mp4")
+            #expect(try await script(view, "document.getElementById('viewer-facts').textContent").contains("2 s long"))
+            try await shoot(view, "18-phone-clip")
+
+            // Asked for there, a clip of the length chosen there is made here.
+            _ = try await script(view, "(document.getElementById('close-viewer').click(), 1)")
+            try await untilScript(view, "document.getElementById('viewer').open + ' ' + document.getElementById('viewer-clip').getAttribute('src')", is: "false null")
+            _ = try await script(view, "(document.getElementById('length').value = '5', document.getElementById('length').onchange(), 1)")
+            try await place.until { app.settings.images.clipSeconds == 5 }
+            _ = try await script(view, "(document.getElementById('prompt').value = 'A heron lands', document.getElementById('prompt-form').requestSubmit(), 1)")
+            try await untilScript(view, "document.getElementById('viewer').open + ' ' + document.getElementById('viewer-prompt').textContent", is: "true A heron lands")
+            #expect(app.images.pictures.first?.request.frames == 121 && engines.lastRequest(.drawing)?["video_frames"] as? Int == 121)
+            app.settings.phone.isOn = false
+            try await place.until { app.phone.status == .off }
         }
 
         @Test func theCodeInSettingsReadsAsTheLink() throws {

@@ -197,6 +197,10 @@ final class PhoneAccess {
             guard let shape = (fields["shape"] as? String).flatMap(ImageShape.init(rawValue:)) else { return .problem(400, "There is no such shape.") }
             app.settings.images.shape = shape
             return .json(["ok": true])
+        case ("POST", "/api/pictures/length"):
+            guard let seconds = fields["seconds"] as? Int, ClipLength.choices.contains(seconds) else { return .problem(400, "There is no such length.") }
+            app.settings.images.clipSeconds = seconds
+            return .json(["ok": true])
         case ("POST", "/api/pictures/start"):
             guard let text = fields["id"] as? String else {
                 app.images.clearStartingPoint()
@@ -206,6 +210,9 @@ final class PhoneAccess {
             app.images.startFrom(picture)
             return .json(["ok": true])
         case ("GET", "/picture"): return pictureFile(request)
+        case ("GET", "/clip"):
+            guard let clip = picture(request.query["id"])?.clipURL else { return .problem(404, "That clip is no longer in the gallery.") }
+            return WebResponse.keptFile(clip, type: "video/mp4", range: request.headers["range"]) ?? .problem(404, "That clip could not be read.")
         case ("GET", "/picture/preview"):
             guard let preview = (app.images.nextJob ?? app.images.job)?.preview else { return .problem(404, "There is no picture on its way.") }
             return WebResponse(type: "image/png", body: preview)
@@ -333,7 +340,7 @@ final class PhoneAccess {
         if images.installed.isEmpty { return "There is no image model on the Mac yet. Download one in SpeedRacer under Models." }
         guard let model = app.selectedImageModel else { return "Choose a model above." }
         if !model.isReady { return "\(model.name) needs shared parts that are not on the Mac. Get them in SpeedRacer under Models." }
-        if images.lacksStartingPicture(model) { return "\(model.name) changes a picture. Open one below and choose Start From This Picture." }
+        if images.lacksStartingPicture(model) { return "\(model.name) changes a picture. Open one below and choose Start From This." }
         return nil
     }
 
@@ -354,16 +361,30 @@ final class PhoneAccess {
         }
         var start: Any = NSNull()
         if let model, let basis = images.basis(for: model) {
-            start = ["id": basis.pictureID.uuidString, "use": basis.use == .keep ? "Keeps the person and scene of this picture" : "Draws over this picture"]
+            let isClip = picture(basis.pictureID.uuidString)?.isClip == true
+            let use: String
+            switch (basis.use, isClip) {
+            case (.begin, true): use = "The clip carries on from the end of this one"
+            case (.begin, false): use = "The clip begins with this picture"
+            case (.keep, true): use = "Keeps the person and scene of this clip's last frame"
+            case (.keep, false): use = "Keeps the person and scene of this picture"
+            case (.redraw, true): use = "Draws over this clip's last frame"
+            case (.redraw, false): use = "Draws over this picture"
+            }
+            start = ["id": basis.pictureID.uuidString, "use": use]
         } else if let point = images.startingPicture {
-            start = ["id": point.id.uuidString, "use": "Starts from this picture"]
+            start = ["id": point.id.uuidString, "use": point.isClip ? "Starts from this clip's last frame" : "Starts from this picture"]
         }
+        let makesClips = model?.spec.family.makesVideo == true
         return [
             "models": images.installed.map { ["id": $0.id, "name": $0.name] },
             "model": model?.id ?? NSNull(),
             "shapes": ImageShape.allCases.map { ["id": $0.rawValue, "label": $0.label] },
             "shape": (model.flatMap { images.lockedShape(for: $0) } ?? app.settings.images.shape).rawValue,
             "shapeLocked": model.flatMap { images.lockedShape(for: $0) } != nil,
+            "makesClips": makesClips,
+            "lengths": ClipLength.choices.map { ["id": $0, "label": ClipLength.label(seconds: $0)] as [String: Any] },
+            "length": app.settings.images.clipSeconds,
             "problem": pictureProblem() ?? NSNull(),
             "canMake": images.canGenerate,
             "error": images.lastError ?? NSNull(),
@@ -372,7 +393,9 @@ final class PhoneAccess {
             "total": images.pictures.count,
             "pictures": images.pictures.prefix(Self.galleryLimit).map { picture -> [String: Any] in
                 ["id": picture.id.uuidString, "prompt": picture.request.prompt, "model": picture.modelName,
-                 "seconds": picture.seconds ?? NSNull(), "width": picture.request.width, "height": picture.request.height]
+                 "seconds": picture.seconds ?? NSNull(), "width": picture.request.width, "height": picture.request.height,
+                 // How long a clip plays. A picture has none.
+                 "clip": picture.request.clipSeconds ?? NSNull(), "name": picture.suggestedFileName]
             },
         ]
     }
@@ -380,9 +403,9 @@ final class PhoneAccess {
     private func make(_ fields: [String: Any]) -> WebResponse {
         let images = AppState.shared.images
         let prompt = (fields["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else { return .problem(400, "Describe the picture first.") }
+        guard !prompt.isEmpty else { return .problem(400, "Describe what to make first.") }
         if let problem = pictureProblem() { return .problem(409, problem) }
-        guard images.canGenerate else { return .problem(409, "A picture is already being made. Ask for this one when it is finished.") }
+        guard images.canGenerate else { return .problem(409, "Something is already being made. Ask for this when it is finished.") }
         images.generate(prompt)
         return .json(["ok": true])
     }

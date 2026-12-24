@@ -13,7 +13,8 @@ public struct GGUFMetadata: Sendable, Equatable {
     public var isComplete = false
     /// The names of the file's tensors, when they were asked for.
     public var tensorNames: [String] = []
-    /// How many tensors are stored in each of the format's numeric types, when the names were asked for.
+    /// How many numbers are stored in each of the format's numeric types, when the names were asked for. Numbers and not
+    /// tensors are counted: a quantized file keeps its many small tensors whole, and they would outvote the few large ones.
     public var tensorTypes: [UInt32: Int] = [:]
     /// The dimensions of the tensors `keepsShape` picks out, when the names were asked for.
     public var tensorShapes: [String: [Int]] = [:]
@@ -23,7 +24,9 @@ public struct GGUFMetadata: Sendable, Equatable {
     /// Tensors whose dimensions are kept: the table of word vectors, whose width tells model families apart.
     static let shapeSuffix = "token_embedding.weight"
     /// The layers where a picture network takes in the prompt and the picture. Their widths tell the newer families apart.
-    static let inputLayers = ["txt_in.weight", "img_in.weight", "cap_embedder.1.weight"]
+    static let inputLayers = ["txt_in.weight", "img_in.weight", "cap_embedder.1.weight",
+                              // The same for a video network, with the layer the result leaves by.
+                              "text_embedding.0.weight", "patch_embedding.weight", "head.head.weight"]
 
     /// True for the few tensors whose dimensions say which family a model belongs to.
     static func keepsShape(of name: String) -> Bool {
@@ -84,7 +87,8 @@ public struct GGUFMetadata: Sendable, Equatable {
             guard let type = reader.u32(), reader.skip(8) else { return meta }
             if keepsShape(of: name) { meta.tensorShapes[name] = shape }
             meta.tensorNames.append(name)
-            meta.tensorTypes[type, default: 0] += 1
+            let numbers = shape.reduce(1.0) { $0 * Double($1) }
+            meta.tensorTypes[type, default: 0] += Int(min(max(numbers, 1), 1e15))
             listed += 1
         }
         meta.hasAllTensorNames = true

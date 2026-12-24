@@ -1,6 +1,6 @@
 import Foundation
 
-/// A picture the app made, with what it takes to make it again.
+/// A picture or a clip the app made, with what it takes to make it again.
 public struct GeneratedImage: Codable, Identifiable, Hashable, Sendable {
     public var id = UUID()
     public var date = Date()
@@ -18,7 +18,22 @@ public struct GeneratedImage: Codable, Identifiable, Hashable, Sendable {
         self.seconds = seconds
     }
 
+    /// The picture. For a clip, its first frame, which stands for it wherever a picture is shown.
     public var fileURL: URL { ImageStore.pictureFile(id) }
+
+    public var isClip: Bool { request.isClip }
+
+    /// The clip's video file. `nil` for a picture.
+    public var clipURL: URL? { isClip ? ImageStore.clipFile(id) : nil }
+
+    /// The clip's last frame, which is where a clip that carries on from this one begins. `nil` for a picture.
+    public var lastFrameURL: URL? { isClip ? ImageStore.lastFrameFile(id) : nil }
+
+    /// The file someone means by "this one": the video of a clip, or the picture.
+    public var mainFileURL: URL { clipURL ?? fileURL }
+
+    /// The picture that something made from this one starts with: the picture itself, or a clip's last frame.
+    public var startingFileURL: URL { lastFrameURL ?? fileURL }
 
     /// A name for the picture when it is saved somewhere else: the start of its prompt.
     public var suggestedFileName: String {
@@ -26,13 +41,16 @@ public struct GeneratedImage: Codable, Identifiable, Hashable, Sendable {
         let words = String(request.prompt.unicodeScalars.filter { allowed.contains($0) })
             .split(separator: " ").prefix(8).joined(separator: " ")
         let name = String(words.prefix(60)).trimmingCharacters(in: .whitespaces)
-        return (name.isEmpty ? "Picture" : name) + ".png"
+        return (name.isEmpty ? (isClip ? "Clip" : "Picture") : name) + (isClip ? ".mp4" : ".png")
     }
 }
 
 /// Keeps the app's pictures: one PNG per picture, with a JSON file of the same name describing it.
+/// A clip is kept the same way, with its video and its last frame beside its first.
 public enum ImageStore {
     static func pictureFile(_ id: UUID) -> URL { AppPaths.images.appendingPathComponent("\(id.uuidString).png") }
+    static func clipFile(_ id: UUID) -> URL { AppPaths.images.appendingPathComponent("\(id.uuidString).mp4") }
+    static func lastFrameFile(_ id: UUID) -> URL { AppPaths.images.appendingPathComponent("\(id.uuidString)-end.png") }
     private static func detailFile(_ id: UUID) -> URL { AppPaths.images.appendingPathComponent("\(id.uuidString).json") }
 
     /// Every saved picture whose file is still there, newest first.
@@ -41,7 +59,7 @@ public enum ImageStore {
         let files = (try? FileManager.default.contentsOfDirectory(at: AppPaths.images, includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "json" }
             .compactMap { JSONFile.load(GeneratedImage.self, from: $0) }
-            .filter { FileManager.default.fileExists(atPath: $0.fileURL.path) }
+            .filter { FileManager.default.fileExists(atPath: $0.mainFileURL.path) && FileManager.default.fileExists(atPath: $0.fileURL.path) }
             .sorted { $0.date > $1.date }
     }
 
@@ -52,17 +70,28 @@ public enum ImageStore {
         JSONFile.save(image, to: detailFile(image.id))
     }
 
+    /// Writes a clip: its video, its first and last frames, then its details. Throws when one of the files could not be written.
+    public static func save(_ image: GeneratedImage, clip: Clip) throws {
+        AppPaths.ensure(AppPaths.images)
+        try clip.mp4.write(to: clipFile(image.id), options: .atomic)
+        try clip.lastFrame.write(to: lastFrameFile(image.id), options: .atomic)
+        try clip.poster.write(to: pictureFile(image.id), options: .atomic)
+        JSONFile.save(image, to: detailFile(image.id))
+    }
+
     /// Saves a copy of a picture in a folder of the user's, under a name they can read: the start of its prompt.
     /// The folder is made when it is not there. A file that is already there is never replaced: the copy gets a number.
+    /// `data` is the picture as a PNG file, or a clip's video as an MP4 file.
     @discardableResult
-    public static func export(_ image: GeneratedImage, png: Data, to folder: URL) throws -> URL {
+    public static func export(_ image: GeneratedImage, data: Data, to folder: URL) throws -> URL {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let name = (image.suggestedFileName as NSString).deletingPathExtension
+        let suggested = image.suggestedFileName as NSString
+        let name = suggested.deletingPathExtension, ending = suggested.pathExtension
         var number = 1
         while true {
-            let file = folder.appendingPathComponent(number == 1 ? "\(name).png" : "\(name) \(number).png")
+            let file = folder.appendingPathComponent(number == 1 ? "\(name).\(ending)" : "\(name) \(number).\(ending)")
             do {
-                try png.write(to: file, options: .withoutOverwriting)
+                try data.write(to: file, options: .withoutOverwriting)
                 return file
             } catch let error as CocoaError where error.code == .fileWriteFileExists {
                 number += 1
@@ -71,7 +100,6 @@ public enum ImageStore {
     }
 
     public static func delete(_ id: UUID) {
-        try? FileManager.default.removeItem(at: pictureFile(id))
-        try? FileManager.default.removeItem(at: detailFile(id))
+        for file in [pictureFile(id), clipFile(id), lastFrameFile(id), detailFile(id)] { try? FileManager.default.removeItem(at: file) }
     }
 }

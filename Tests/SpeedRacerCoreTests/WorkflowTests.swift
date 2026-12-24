@@ -281,8 +281,10 @@ private struct Dice: RandomNumberGenerator {
         change.picture.use = .redraw
         #expect(change.suits(.zImage) && change.suits(.sdxl) && !change.suits(.qwenImageEdit))
         #expect(!WorkflowStep(kind: .writeText).suits(.zImage) && WorkflowStep(kind: .createPDF).purpose == nil)
-        // Every way of changing a picture has a family that can do it, and every family can do something.
-        for family in ImageFamily.allCases { #expect(make.suits(family) || WorkflowStep(kind: .changePicture).suits(family), "\(family)") }
+        // Every way of changing a picture has a family that can do it, and every family that makes pictures can do something.
+        for family in ImageFamily.allCases {
+            #expect((make.suits(family) || WorkflowStep(kind: .changePicture).suits(family)) == !family.makesVideo, "\(family)")
+        }
     }
 
     @Test func aPictureStepUsesItsOwnSettings() {

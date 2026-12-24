@@ -1,3 +1,4 @@
+import AVKit
 import SpeedRacerCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -31,7 +32,7 @@ private struct PictureGallery: View {
         let center = state.images
         if center.pictures.isEmpty {
             ContentUnavailableView("No Pictures Yet", systemImage: "photo.on.rectangle.angled",
-                                   description: Text("Pictures you make are kept here."))
+                                   description: Text("Pictures and clips you make are kept here."))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
@@ -65,10 +66,22 @@ private struct PictureThumbnail: View {
                     Rectangle().fill(.quaternary)
                 }
             }
+            .overlay(alignment: .bottomLeading) {
+                if let seconds = picture.request.clipSeconds {
+                    // Says that this one moves, and for how long.
+                    Label("\(Int(seconds.rounded())) s", systemImage: "play.fill")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .foregroundStyle(.white)
+                        .background(.black.opacity(0.6), in: Capsule())
+                        .padding(5)
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 3))
             .contentShape(Rectangle())
-            .accessibilityLabel(picture.request.prompt)
+            .accessibilityLabel(picture.isClip ? "Clip: \(picture.request.prompt)" : picture.request.prompt)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             .help(picture.request.prompt)
     }
@@ -86,7 +99,7 @@ private struct PictureActions: View {
         Divider()
         Button("Copy") { PictureExport.copy(picture) }
         Button("Save As…") { PictureExport.save(picture) }
-        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([picture.fileURL]) }
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([picture.mainFileURL]) }
         Divider()
         Button("Delete", role: .destructive) { state.images.delete(picture) }
     }
@@ -94,14 +107,18 @@ private struct PictureActions: View {
 
 enum PictureExport {
     @MainActor static func copy(_ picture: GeneratedImage) {
-        guard let image = NSImage(contentsOf: picture.fileURL) else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([image])
+        // A clip is copied as its file, which is what Finder, Mail and Messages take for a video.
+        if let clip = picture.clipURL {
+            NSPasteboard.general.writeObjects([clip as NSURL])
+        } else if let image = NSImage(contentsOf: picture.fileURL) {
+            NSPasteboard.general.writeObjects([image])
+        }
     }
 
     @MainActor static func save(_ picture: GeneratedImage) {
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png]
+        panel.allowedContentTypes = [picture.isClip ? .mpeg4Movie : .png]
         panel.nameFieldStringValue = picture.suggestedFileName
         // Opens on the folder that new pictures are saved to, when one is chosen.
         let folder = AppState.shared.settings.images.saveFolder
@@ -109,9 +126,9 @@ enum PictureExport {
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         do {
             if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
-            try FileManager.default.copyItem(at: picture.fileURL, to: destination)
+            try FileManager.default.copyItem(at: picture.mainFileURL, to: destination)
         } catch {
-            AppState.shared.presentError("Could not save the picture", error.localizedDescription)
+            AppState.shared.presentError("Could not save the \(picture.isClip ? "clip" : "picture")", error.localizedDescription)
         }
     }
 }
@@ -176,7 +193,7 @@ private struct JobView: View {
                 } else {
                     ProgressView().progressViewStyle(.linear).frame(maxWidth: 320)
                 }
-                Text(state.waiting[.picture]?.waiting ?? job.progress.label)
+                Text(state.waiting[.picture]?.waiting ?? job.progress.label(isClip: job.request.isClip))
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
                 if let workflow = job.workflowName {
@@ -206,7 +223,15 @@ private struct FinishedPictureView: View {
     var body: some View {
         VStack(spacing: 12) {
             Group {
-                if let image {
+                if let clip = picture.clipURL {
+                    ClipPlayer(file: clip)
+                        .aspectRatio(CGFloat(picture.request.width) / CGFloat(picture.request.height), contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        // A clip's frames are small, so it is shown at up to twice their size.
+                        .frame(maxWidth: CGFloat(picture.request.width) * 2, maxHeight: CGFloat(picture.request.height) * 2)
+                        .contextMenu { PictureActions(picture: picture) }
+                        .accessibilityLabel("Clip: \(picture.request.prompt)")
+                } else if let image {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFit()
@@ -232,7 +257,7 @@ private struct FinishedPictureView: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let origin {
-                    Button("Show the picture it started from") { state.images.selectedPictureID = origin.id }
+                    Button(origin.isClip ? "Show the clip it carries on from" : "Show the picture it started from") { state.images.selectedPictureID = origin.id }
                         .buttonStyle(.link)
                         .font(.caption)
                 }
@@ -243,14 +268,15 @@ private struct FinishedPictureView: View {
                         } label: {
                             Label("Starting Point", systemImage: "checkmark")
                         }
-                        .help("The next picture starts from this one. Click to make the next from a description alone.")
+                        .help("The next one starts from this\(picture.isClip ? " clip's last frame" : " picture"). Click to make the next from a description alone.")
                     } else {
                         Button {
                             state.images.startFrom(picture)
                         } label: {
                             Label("Use as Starting Point", systemImage: "arrow.turn.down.right")
                         }
-                        .help("Make the next picture from this one: keep its person and scene and change what you describe, or draw over it")
+                        .help(picture.isClip ? "Make the next one from this clip's last frame: a clip that carries on from it, or a picture"
+                                             : "Make the next picture from this one: keep its person and scene and change what you describe, or draw over it")
                     }
                     Button("Use Its Prompt and Settings") { state.images.reuseSettings(of: picture) }
                         .help("Put this picture's prompt, seed and settings back, to make it again or change it a little")
@@ -262,7 +288,7 @@ private struct FinishedPictureView: View {
                     } label: {
                         Label("Delete", systemImage: "trash")
                     }
-                    .help("Delete this picture")
+                    .help(picture.isClip ? "Delete this clip" : "Delete this picture")
                 }
                 .controlSize(.small)
             }
@@ -270,7 +296,7 @@ private struct FinishedPictureView: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
-        .task(id: picture.id) { image = NSImage(contentsOf: picture.fileURL) }
+        .task(id: picture.id) { if !picture.isClip { image = NSImage(contentsOf: picture.fileURL) } }
     }
 
     /// The earlier picture this one was made from, while it is still in the gallery.
@@ -281,7 +307,9 @@ private struct FinishedPictureView: View {
 
     private var facts: String {
         let request = picture.request
-        var parts = [picture.modelName, "\(request.width) × \(request.height)", "\(request.steps) steps",
+        var parts = [picture.modelName, "\(request.width) × \(request.height)"]
+        if let seconds = request.clipSeconds, let fps = request.fps { parts.append("\(String(format: "%g", (seconds * 10).rounded() / 10)) s at \(fps) frames a second") }
+        parts += ["\(request.steps) steps",
                      "guidance \(String(format: "%g", request.shownGuidance))", "seed \(request.seed)"]
         if let seconds = picture.seconds { parts.append(seconds < 90 ? "\(Int(seconds.rounded())) s" : String(format: "%.1f min", seconds / 60)) }
         if !request.addOns.isEmpty { parts.append("with \(ImageAddOnText.list(request.addOns))") }
@@ -300,9 +328,11 @@ struct ImageWelcomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Make pictures on this Mac")
+                    let clips = state.selectedImageModel?.spec.family.makesVideo == true
+                    Text(clips ? "Make clips on this Mac" : "Make pictures on this Mac")
                         .font(.title.weight(.semibold))
-                    Text("Describe a picture and an image model draws it. Nothing you type leaves your computer.")
+                    Text(clips ? "Describe a few seconds and the model films them. Nothing you type leaves your computer."
+                               : "Describe a picture and an image model draws it. Nothing you type leaves your computer.")
                         .foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 14) {
@@ -310,7 +340,7 @@ struct ImageWelcomeView: View {
                     step(done: state.selectedImageModel != nil, title: "Image model") { modelStep }
                 }
                 if center.canGenerate {
-                    Text("Ready. Describe a picture below.")
+                    Text("Ready. Describe a \(state.selectedImageModel?.spec.family.product ?? "picture") below.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -399,7 +429,7 @@ private struct ImageComposer: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                    .help("Stop making this picture")
+                    .help("Stop making this \(center.shownJob?.request.isClip == true ? "clip" : "picture")")
                     .keyboardShortcut(".", modifiers: .command)
                 }
                 if center.shownJob == nil || center.takesPrompt {
@@ -409,7 +439,7 @@ private struct ImageComposer: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(canGenerate ? Color.accentColor : Color.secondary.opacity(0.5))
                     .disabled(!canGenerate)
-                    .help("Make the picture (Return). Option-Return adds a line.")
+                    .help("Make the \(product) (Return). Option-Return adds a line.")
                 }
             }
             HStack(spacing: 10) {
@@ -423,7 +453,18 @@ private struct ImageComposer: View {
                 .labelsHidden()
                 .fixedSize()
                 .disabled(lockedShape != nil)
-                .help(lockedShape == nil ? "The picture's proportions" : "A picture drawn over another keeps that picture's proportions")
+                .help(lockedShape == nil ? "The \(product)'s proportions" : "A \(product) that starts from a picture keeps that picture's proportions")
+
+                if makesClips {
+                    Picker("Length", selection: $state.settings.images.clipSeconds) {
+                        ForEach(ClipLength.choices, id: \.self) { seconds in
+                            Text(ClipLength.label(seconds: seconds)).tag(seconds)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("How long the clip is. Each second takes about as long to make as the last, and a little more.")
+                }
 
                 Button {
                     showsOptions.toggle()
@@ -441,8 +482,8 @@ private struct ImageComposer: View {
                 .popover(isPresented: $showsAddOns, arrowEdge: .top) {
                     if let model = state.selectedImageModel { ImageAddOnsPopover(model: model) }
                 }
-                .disabled(state.selectedImageModel == nil)
-                .help("Styles and looks to draw with, from the add-ons that fit this model")
+                .disabled(state.selectedImageModel?.spec.family.hasAddOns != true)
+                .help(makesClips ? "There are no add-ons for the models that make clips" : "Styles and looks to draw with, from the add-ons that fit this model")
 
                 Text(footer)
                     .font(.caption)
@@ -469,9 +510,17 @@ private struct ImageComposer: View {
         switch state.images.basis(for: model)?.use {
         case .keep: return "Describe what should be different: “now standing by the window, evening light”"
         case .redraw: return "Describe the picture as it should be now"
-        case nil: return state.images.lacksStartingPicture(model) ? "Choose a picture to change, then Use as Starting Point" : "Describe a picture"
+        case .begin: return "Describe what happens next: “she turns and walks toward the door”"
+        case nil:
+            if makesClips { return "Describe a few seconds: who or what, what moves, and how the camera sees it" }
+            return state.images.lacksStartingPicture(model) ? "Choose a picture to change, then Use as Starting Point" : "Describe a picture"
         }
     }
+
+    /// Whether the chosen model makes clips, which have a length and no add-ons.
+    private var makesClips: Bool { state.selectedImageModel?.spec.family.makesVideo == true }
+
+    private var product: String { state.selectedImageModel?.spec.family.product ?? "picture" }
 
     private var lockedShape: ImageShape? {
         state.selectedImageModel.flatMap { state.images.lockedShape(for: $0) }
@@ -525,10 +574,11 @@ private struct ImageComposer: View {
             return "A workflow is making a picture. Yours \(state.images.nextJob == nil ? "comes after it" : "is next")."
         }
         let request = state.images.request(prompt: "", for: model)
-        var parts = [model.name, "\(request.basis?.stepsDrawn(of: request.steps) ?? request.steps) steps"]
-        if let seconds = state.images.expectedSeconds(request, with: model) { parts.append(ImageTimings.describe(seconds: seconds)) }
-        parts.append("runs entirely on this Mac")
-        return parts.joined(separator: " · ")
+        let steps = "\(request.basis?.stepsDrawn(of: request.steps) ?? request.steps) steps"
+        let expected = state.images.expectedSeconds(request, with: model).map { ImageTimings.describe(seconds: $0) }
+        // A clip has one more thing to choose beside this line, which leaves it less room. The model's name is in its menu.
+        if let frames = request.frames { return ([steps, "\(frames) frames"] + (expected.map { [$0] } ?? [])).joined(separator: " · ") }
+        return ([model.name, steps] + (expected.map { [$0] } ?? []) + ["runs entirely on this Mac"]).joined(separator: " · ")
     }
 }
 
@@ -564,13 +614,15 @@ struct StartingPointStrip: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Text("The next picture starts from this one")
+                    Text(title)
                         .font(.callout.weight(.medium))
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Toggle("Continue from each new picture", isOn: $center.continuesFromNewest)
+                    Toggle(basis.use == .begin ? "Carry on from each new clip" : "Continue from each new picture", isOn: $center.continuesFromNewest)
                         .toggleStyle(.checkbox)
-                        .help("When a picture is finished, start the next from it instead, to make a run of pictures that follow one another")
+                        .help(basis.use == .begin
+                            ? "When a clip is finished, begin the next with its last frame, to make a run of clips that follow one another"
+                            : "When a picture is finished, start the next from it instead, to make a run of pictures that follow one another")
                     Button {
                         center.clearStartingPoint()
                     } label: {
@@ -599,7 +651,7 @@ struct StartingPointStrip: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if !canKeep, let other = center.modelsThatKeep.first {
+                if !canKeep, basis.use != .begin, let other = center.modelsThatKeep.first {
                     if center.modelsThatKeep.count == 1 {
                         Button("Use \(other.name) to Keep the Person and Scene") { center.keep(with: other) }
                             .help("\(other.name) can be shown a picture and asked for a new one with the same person and place")
@@ -612,6 +664,16 @@ struct StartingPointStrip: View {
         .controlSize(.small)
         .padding(8)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    /// Says what the picture is the start of. A clip is used from where it ends.
+    private var title: String {
+        switch (basis.use == .begin, picture.isClip) {
+        case (true, true): return "The next clip carries on from the end of this one"
+        case (true, false): return "The next clip begins with this picture"
+        case (false, true): return "The next picture starts from this clip's last frame"
+        case (false, false): return "The next picture starts from this one"
+        }
     }
 
     /// Whether another model here could keep this picture's person and scene in place of the chosen one.
@@ -645,13 +707,15 @@ struct StartingPointStrip: View {
     }
 
     @ViewBuilder private func usePicker(canKeep: Bool) -> some View {
-        if model.spec.family.needsStartingPicture {
+        if basis.use == .begin {
+            EmptyView()
+        } else if model.spec.family.needsStartingPicture {
             Text("Keeps the person and scene")
                 .font(.callout.weight(.medium))
                 .fixedSize()
         } else if canKeep {
             Picker("How it is used", selection: use) {
-                ForEach(ImageBasis.Use.allCases) { Text($0.label).tag($0) }
+                ForEach(ImageBasis.Use.forPictures) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -688,6 +752,10 @@ struct StartingPointStrip: View {
 
     private func explanation(canKeep: Bool) -> String {
         switch basis.use {
+        case .begin:
+            return picture.isClip
+                ? "\(model.name) begins the new clip with this clip's last frame, so the two can be played one after the other. Say what happens next."
+                : "\(model.name) makes this picture the first frame of a clip, cut to the clip's shape. Say what moves and how."
         case .keep where model.spec.family.needsStartingPicture:
             // Qwen Image Edit as released draws each of its 20 steps twice: half an hour a picture on an M3 Pro.
             let slow = state.images.request(prompt: "", for: model).steps > 8
@@ -713,6 +781,7 @@ struct ImageOptions: View {
         @Bindable var state = state
         let recipe = state.selectedImageModel?.recipe ?? ImageRecipe(steps: 20, guidance: 7)
         let settings = state.settings.images
+        let product = state.selectedImageModel?.spec.family.product ?? "picture"
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 LabeledContent("Steps") {
@@ -749,7 +818,7 @@ struct ImageOptions: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 6) {
-                Toggle("Make the same picture again", isOn: hasSeed)
+                Toggle("Make the same \(product) again", isOn: hasSeed)
                 if settings.seed != nil {
                     LabeledContent("Seed") {
                         TextField("Seed", value: seed, format: .number.grouping(.never))
@@ -758,7 +827,7 @@ struct ImageOptions: View {
                             .frame(width: 140)
                     }
                 }
-                Text("Each picture starts from random noise, chosen by a number called the seed. The same seed, prompt and settings give the same picture, so you can change one thing and see what it does.")
+                Text("Each \(product) starts from random noise, chosen by a number called the seed. The same seed, prompt and settings give the same \(product), so you can change one thing and see what it does.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -929,7 +998,8 @@ struct ImageEngineStatusView: View {
         case .loading(let path), .ready(let path): return name(path)
         case .failed(let message): return message
         case .stopped:
-            return state.images.engineBinary == nil ? "Install it to make pictures" : "The model loads when you ask for a picture"
+            return state.images.engineBinary == nil ? "Install it to make pictures"
+                : "The model loads when you ask for a \(state.selectedImageModel?.spec.family.product ?? "picture")"
         }
     }
 }
@@ -966,5 +1036,50 @@ struct ImageFitBadge: View {
         .background(color.opacity(0.14), in: Capsule())
         .fixedSize()
         .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - Clips
+
+/// Plays a clip over and over, as soon as it is shown. The clips have no sound.
+struct ClipPlayer: NSViewRepresentable {
+    let file: URL
+
+    final class Coordinator {
+        var player: AVQueuePlayer?
+        var looper: AVPlayerLooper?
+        var file: URL?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.videoGravity = .resizeAspect
+        view.showsFullScreenToggleButton = true
+        load(into: view, context.coordinator)
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if context.coordinator.file != file { load(into: view, context.coordinator) }
+    }
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: Coordinator) {
+        coordinator.player?.pause()
+        coordinator.looper = nil
+        view.player = nil
+    }
+
+    private func load(into view: AVPlayerView, _ coordinator: Coordinator) {
+        coordinator.player?.pause()
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        coordinator.looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: file))
+        coordinator.player = player
+        coordinator.file = file
+        view.player = player
+        player.play()
     }
 }

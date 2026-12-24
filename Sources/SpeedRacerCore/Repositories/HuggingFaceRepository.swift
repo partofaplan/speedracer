@@ -33,6 +33,8 @@ public struct HuggingFaceRepository: ModelRepository {
         "flux", "qwen_image", "qwen_image21", "lumina2", "sd1", "sd2", "sd3", "sdxl", "auraflow", "aura", "hidream", "chroma", "krea2",
         "moss_image", "pig", "kandinsky-imagesr", "cosmos", "ideogram",
     ]
+    /// The network of the video models the image engine is given, by the name in their files.
+    static let videoNetwork = "wan"
     /// Networks that film, listen, speak or translate, which cannot chat either.
     private static let otherNetworks: Set<String> = [
         "wan", "ltxv", "ltx2", "hyvid", "mochi", "minimax_h3", "minimax_h3_causal", "t5", "t5encoder", "marian", "m2m100", "canary",

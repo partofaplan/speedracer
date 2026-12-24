@@ -10,15 +10,22 @@ public struct ImageBasis: Codable, Hashable, Sendable {
         /// the prompt says. Only models made for editing can do this.
         case keep
         /// The new picture is drawn over the old one: its layout and colors carry over, more or less.
-        /// Any model can do this.
+        /// Any model that makes pictures can do this.
         case redraw
+        /// The picture is the first frame of a clip, which moves on from it as the prompt says.
+        /// This is the one use a model that makes clips has for a picture, and it is never chosen: see `resolved(for:)`.
+        case begin
 
         public var id: String { rawValue }
+
+        /// The uses there are to choose between, for a model that makes pictures.
+        public static let forPictures: [Use] = [.keep, .redraw]
 
         public var label: String {
             switch self {
             case .keep: return "Keep the Person and Scene"
             case .redraw: return "Draw Over It"
+            case .begin: return "Begin the Clip With It"
             }
         }
     }
@@ -42,10 +49,14 @@ public struct ImageBasis: Codable, Hashable, Sendable {
     /// The use a model of this family can make of the picture: keeping its person and scene where
     /// that was asked for and the family can, drawing over it otherwise. A model made only for
     /// changing pictures always keeps them.
+    ///
+    /// A model that makes clips begins the clip with the picture, whatever was asked for.
     public func resolved(for family: ImageFamily) -> ImageBasis {
         var basis = self
-        if !family.keepsPersonAndScene { basis.use = .redraw }
-        else if family.needsStartingPicture { basis.use = .keep }
+        if family.makesVideo { basis.use = .begin }
+        else if !family.keepsPersonAndScene { basis.use = .redraw }
+        // A clip's settings put back for a model that makes pictures: the nearest thing it can do.
+        else if family.needsStartingPicture || use == .begin { basis.use = .keep }
         return basis
     }
 
@@ -54,6 +65,7 @@ public struct ImageBasis: Codable, Hashable, Sendable {
         switch use {
         case .keep: return "kept the person and scene of an earlier picture"
         case .redraw: return "drawn over an earlier picture, change \(String(format: "%g", (change * 100).rounded() / 100))"
+        case .begin: return "begins with an earlier picture"
         }
     }
 
@@ -70,29 +82,50 @@ public struct ImageBasis: Codable, Hashable, Sendable {
 /// A search goes by what a model's family can do. The hub's tag names one job only, and the most downloaded
 /// models for changing a picture carry the tag of models that draw one.
 public enum ImageModelPurpose: String, CaseIterable, Identifiable, Sendable {
-    case drawing, changing
+    case drawing, changing, filming
 
     public var id: String { rawValue }
 
     /// The hub's tag for it.
-    public var task: ModelTask { self == .drawing ? .textToImage : .imageToImage }
+    public var task: ModelTask {
+        switch self {
+        case .drawing: return .textToImage
+        case .changing: return .imageToImage
+        case .filming: return .textToVideo
+        }
+    }
 
     /// Whether a model with this tag is meant for it, which is all there is to go by when its family is not known.
     public func suits(_ task: ModelTask) -> Bool {
-        self == .drawing ? task == .textToImage : task == .imageToImage || task == .imageTextToImage
+        switch self {
+        case .drawing: return task == .textToImage
+        case .changing: return task == .imageToImage || task == .imageTextToImage
+        case .filming: return task.use == .video
+        }
     }
 
-    public var label: String { self == .drawing ? "Makes Pictures" : "Changes Pictures" }
+    public var label: String {
+        switch self {
+        case .drawing: return "Makes Pictures"
+        case .changing: return "Changes Pictures"
+        case .filming: return "Makes Clips"
+        }
+    }
 
     public var explanation: String {
         switch self {
         case .drawing: return "Models that draw a picture from a prompt."
         case .changing: return "Models that change a picture and keep the person and scene in it. Many are tagged \(ModelTask.textToImage.label), so this goes by what each model can do."
+        case .filming: return "Models that make a clip of a few seconds from a prompt, or from a picture to begin with. SpeedRacer runs FastWan 2.2 (5B); the larger video models are too much for a laptop."
         }
     }
 
     public func suits(_ family: ImageFamily) -> Bool {
-        self == .drawing ? !family.needsStartingPicture : family.keepsPersonAndScene
+        switch self {
+        case .drawing: return !family.needsStartingPicture && !family.makesVideo
+        case .changing: return family.keepsPersonAndScene
+        case .filming: return family.makesVideo
+        }
     }
 }
 
@@ -102,7 +135,7 @@ extension ImageFamily {
     public var keepsPersonAndScene: Bool {
         switch self {
         case .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit: return true
-        case .sd1, .sd2, .sdxl, .zImage, .flux1: return false
+        case .sd1, .sd2, .sdxl, .zImage, .flux1, .wan22: return false
         }
     }
 
@@ -111,13 +144,14 @@ extension ImageFamily {
     public var needsStartingPicture: Bool {
         switch self {
         case .qwenImageEdit: return true
-        case .sd1, .sd2, .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext: return false
+        case .sd1, .sd2, .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .wan22: return false
         }
     }
 
     /// What models of this family can be asked for, in a sentence. The hub's tag names one job only, and
     /// several of these do more than the one they are tagged with.
     public var abilities: String {
+        if makesVideo { return "Makes a clip of a few seconds from a prompt, or from a picture that the clip begins with." }
         if needsStartingPicture { return "Changes a picture and keeps the person and scene in it. It does not draw from a prompt alone." }
         return keepsPersonAndScene
             ? "Draws from a prompt, and can change a picture while keeping the person and scene in it."

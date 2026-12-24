@@ -58,6 +58,9 @@ final class StandInEngines {
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
+    /// Which of the image engine's two requests the last one was: "img_gen" for a picture, "vid_gen" for a clip.
+    var lastAskedFor: String? { try? String(contentsOf: folder.appendingPathComponent("asked-for"), encoding: .utf8) }
+
     /// The process id of the program that has a model loaded.
     func processID(of model: String) -> pid_t? {
         (try? String(contentsOf: folder.appendingPathComponent("pid-\(model)"), encoding: .utf8)).flatMap { pid_t($0) }
@@ -70,6 +73,38 @@ final class StandInEngines {
         for x in 0..<64 { for y in 0..<64 { picture.setColor(NSColor(deviceRed: 0.2, green: 0.4, blue: CGFloat(x) / 64, alpha: 1), atX: x, y: y) } }
         return picture.representation(using: .png, properties: [:])!
     }()
+
+    /// A clip with little in it, as the image engine hands one over: a few JPEG frames in an AVI file, going from blue to red.
+    static let clipFrames = 9, clipRate = 16
+    static let avi: Data = {
+        let width = 64, height = 48
+        let frames = (0..<clipFrames).map { index -> Data in
+            let picture = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false,
+                                           isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            let position = CGFloat(index) / CGFloat(clipFrames - 1)
+            for x in 0..<width { for y in 0..<height { picture.setColor(NSColor(deviceRed: position, green: 0.2, blue: 1 - position, alpha: 1), atX: x, y: y) } }
+            return picture.representation(using: .jpeg, properties: [:])!
+        }
+        return avi(frames: frames, rate: clipRate, width: width, height: height)
+    }()
+
+    /// JPEG frames in an AVI file, laid out as the image engine writes one.
+    static func avi(frames: [Data], rate: Int, width: Int, height: Int) -> Data {
+        func number(_ value: Int) -> Data { withUnsafeBytes(of: UInt32(value).littleEndian) { Data($0) } }
+        func chunk(_ id: String, _ body: Data) -> Data { Data(id.utf8) + number(body.count) + body + (body.count % 2 == 1 ? Data([0]) : Data()) }
+        func list(_ kind: String, _ body: Data) -> Data { chunk("LIST", Data(kind.utf8) + body) }
+        var main = number(1_000_000 / rate) + Data(count: 12) + number(frames.count) + Data(count: 12) + number(width) + number(height)
+        main += Data(count: 56 - main.count)
+        var stream = Data("vids".utf8) + Data("MJPG".utf8) + Data(count: 12) + number(1) + number(rate) + Data(count: 4) + number(frames.count)
+        stream += Data(count: 56 - stream.count)
+        var format = number(40) + number(width) + number(height)
+        format += Data(count: 40 - format.count)
+        let header = list("hdrl", chunk("avih", main) + list("strl", chunk("strh", stream) + chunk("strf", format)))
+        // The engine writes the prompt and where the model is on this Mac into its file.
+        let facts = list("INFO", chunk("ICMT", Data("prompt and /Users/someone/Models/painter.gguf".utf8)))
+        let body = Data("AVI ".utf8) + header + facts + list("movi", frames.reduce(Data()) { $0 + chunk("00dc", $1) })
+        return Data("RIFF".utf8) + number(body.count) + body
+    }
 
     private static let program = """
         #!/usr/bin/python3 -I
@@ -105,11 +140,11 @@ final class StandInEngines {
         # Like the real one, it answers one request at a time.
         turn = threading.Lock()
 
-        def draw(job):
+        def draw(job, result):
             wait("drawing")
             if jobs[job]["status"] == "cancelled": return
             note("drew")
-            jobs[job] = {"id": job, "status": "completed", "progress": {"stage": "encoding", "elapsed_ms": 1500}, "result": {"images": [{"b64_json": PICTURE}]}}
+            jobs[job] = {"id": job, "status": "completed", "progress": {"stage": "encoding", "elapsed_ms": 1500}, "result": result}
 
         class Engine(http.server.BaseHTTPRequestHandler):
             def log_message(self, *words): pass
@@ -128,12 +163,15 @@ final class StandInEngines {
                     note("called-off")
                     jobs[self.path.split("/")[-2]]["status"] = "cancelled"
                     return self.answer(200, {})
-                if self.path.endswith("/img_gen"):
+                if self.path.endswith("/img_gen") or self.path.endswith("/vid_gen"):
+                    # A clip comes back as one file of frames, where pictures come as a list.
+                    result = {"images": [{"b64_json": PICTURE}]} if self.path.endswith("/img_gen") else {"b64_json": @CLIP@, "fps": @CLIP_RATE@, "frame_count": @CLIP_FRAMES@}
                     keep("request-drawing", body.decode())
+                    keep("asked-for", self.path.split("/")[-1])
                     note("drawing")
                     job = str(len(jobs) + 1)
                     jobs[job] = {"id": job, "status": "running", "progress": {"stage": "sampling", "completed": 1, "total": 4, "elapsed_ms": 100}}
-                    threading.Thread(target=draw, args=(job,), daemon=True).start()
+                    threading.Thread(target=draw, args=(job, result), daemon=True).start()
                     return self.answer(202, {"id": job, "status": "queued"})
                 keep("request-writing", body.decode())
                 note("asked")
@@ -168,4 +206,6 @@ final class StandInEngines {
             def handle_error(self, *_): pass
         Server(("127.0.0.1", int(option("--port", "--listen-port"))), Engine).serve_forever()
         """.replacingOccurrences(of: "PICTURE", with: "\"" + png.base64EncodedString() + "\"")
+        .replacingOccurrences(of: "@CLIP_RATE@", with: String(clipRate)).replacingOccurrences(of: "@CLIP_FRAMES@", with: String(clipFrames))
+        .replacingOccurrences(of: "@CLIP@", with: "\"" + avi.base64EncodedString() + "\"")
 }

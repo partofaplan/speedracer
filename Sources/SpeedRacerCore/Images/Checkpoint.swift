@@ -6,11 +6,13 @@ import Foundation
 /// network that forms the picture alone, and share their other parts with each other: the app
 /// fetches those once and keeps them beside the models. See `ImageCompanion`.
 ///
-/// The last row are models made for changing a picture they are shown. See `keepsPersonAndScene`.
+/// The third row are models made for changing a picture they are shown. See `keepsPersonAndScene`.
+/// The last row make short clips instead of pictures. See `makesVideo`.
 public enum ImageFamily: String, Codable, CaseIterable, Sendable {
     case sd1, sd2, sdxl
     case zImage, flux1, flux2Klein4B
     case flux2Klein9B, flux3Klein, flux1Kontext, qwenImageEdit
+    case wan22
 
     public var label: String {
         switch self {
@@ -24,6 +26,7 @@ public enum ImageFamily: String, Codable, CaseIterable, Sendable {
         case .flux3Klein: return "FLUX.3 Klein"
         case .flux1Kontext: return "FLUX.1 Kontext"
         case .qwenImageEdit: return "Qwen Image Edit"
+        case .wan22: return "Wan 2.2 (5B)"
         }
     }
 
@@ -32,6 +35,8 @@ public enum ImageFamily: String, Codable, CaseIterable, Sendable {
         switch self {
         case .sd1, .sd2: return 512
         case .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit: return 1024
+        // A clip's frames are far smaller than a picture. See `ImageShape.size(for:)`.
+        case .wan22: return 640
         }
     }
 
@@ -48,6 +53,7 @@ public enum ImageFamily: String, Codable, CaseIterable, Sendable {
         case .flux2Klein9B: return [.qwen3Large, .flux2Decoder]
         case .flux3Klein: return [.qwen3Sighted, .flux2Decoder]
         case .qwenImageEdit: return [.qwenSighted, .qwenSightedEyes, .qwenDecoder]
+        case .wan22: return [.umt5, .wan22Decoder]
         }
     }
 
@@ -64,6 +70,9 @@ public enum ImagePartRole: String, Codable, CaseIterable, Sendable {
     case llmVision
     /// Turns the finished result into pixels.
     case vae
+    /// A small stand-in for that part, which does the same job many times sooner and a little less finely.
+    /// The models that make clips use one: see `ImageCompanion.wan22Decoder`.
+    case quickDecoder
 
     /// The image engine's option for a file with this job.
     var flag: String {
@@ -73,12 +82,13 @@ public enum ImagePartRole: String, Codable, CaseIterable, Sendable {
         case .t5xxl: return "--t5xxl"
         case .llmVision: return "--llm_vision"
         case .vae: return "--vae"
+        case .quickDecoder: return "--tae"
         }
     }
 
     public var label: String {
         switch self {
-        case .vae: return "pixel decoder"
+        case .vae, .quickDecoder: return "pixel decoder"
         case .llmVision: return "picture reader"
         case .llm, .clipL, .t5xxl: return "prompt reader"
         }
@@ -150,6 +160,19 @@ public struct ImageCompanion: Identifiable, Hashable, Sendable {
     static let qwenDecoder = ImageCompanion(
         role: .vae, repository: "Comfy-Org/Qwen-Image", revision: "1f12b17be14c89b026c51a91d67c32f84bb047bc",
         path: "split_files/vae/qwen_image_vae.safetensors", bytes: 253_806_246)
+    /// UMT5-XXL, which the Wan models read prompts with.
+    static let umt5 = ImageCompanion(
+        role: .t5xxl, repository: "city96/umt5-xxl-encoder-gguf", revision: "b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7",
+        path: "umt5-xxl-encoder-Q5_K_M.gguf", bytes: 4_145_878_880)
+    /// The small decoder for clips of the 5B model of Wan 2.2 (TAEHV).
+    ///
+    /// The decoder the model was released with is too slow on a Mac to be of use. Measured on an M3 Pro, for a clip
+    /// of 832 × 480: on the graphics chip, 33 frames were not done after six minutes, and in tiles not one tile of
+    /// ten after three; on the processor the engine asked for 21.7 GB to decode 17 frames. The small one decodes
+    /// 49 frames in two seconds, a little softer.
+    static let wan22Decoder = ImageCompanion(
+        role: .quickDecoder, repository: "lightx2v/Autoencoders", revision: "043793f3b3a2ea8db7d0ed8b5a0e8134436d529b",
+        path: "taew2_2.safetensors", bytes: 22_848_048)
 }
 
 /// The files the image engine is started with for one model.
@@ -295,6 +318,9 @@ public struct CheckpointContents: Equatable, Sendable {
         var captions = false, refiner = false, hasOtherParts = false
         var plainBlocks = false, promptNorm = false, modeBlocks = false, editsFromClean = false
         var promptWidths: [Int] = [], pictureWidths: [Int] = [], captionWidths: [Int] = []
+        /// A Wan video network: its blocks, and the layers that take in the prompt and the frames and hand the result back.
+        var videoBlocks = false, videoExtras = false
+        var videoPromptWidths: [Int] = [], videoOutWidths: [Int] = [], videoInSizes: [Int] = []
 
         /// Takes a tensor's name, less any prefix. Returns whether it belongs to one of these networks.
         @discardableResult
@@ -310,6 +336,15 @@ public struct CheckpointContents: Equatable, Sendable {
             else if name.hasPrefix("content_mode_blocks.") || name.hasPrefix("txt_mode_blocks.") { modeBlocks = true }
             else if name == "txt_in.weight" { promptWidths = shape ?? [] }
             else if name == "img_in.weight" { pictureWidths = shape ?? [] }
+            else if name.hasPrefix("blocks.") { if name.contains(".self_attn.") { videoBlocks = true } }
+            else if name.hasPrefix("time_embedding.") || name.hasPrefix("time_projection.") {}
+            else if name == "text_embedding.0.weight" { videoPromptWidths = shape ?? [] }
+            else if name == "head.head.weight" { videoOutWidths = shape ?? [] }
+            else if name == "patch_embedding.weight" { videoInSizes = shape ?? [] }
+            else if name.hasPrefix("text_embedding.") || name.hasPrefix("head.") || name.hasPrefix("patch_embedding.") {}
+            // Layers for a picture to copy, a pose to follow or a voice to match: other models than the two that are run.
+            else if name.hasPrefix("vace_") || name.hasPrefix("img_emb.") || name.hasPrefix("control_adapter.") || name.hasPrefix("ref_conv.")
+                || name.hasPrefix("casual_audio_encoder.") || name.hasPrefix("audio_injector.") { videoExtras = true }
             else if name.hasPrefix("cap_embedder.") {
                 captions = true
                 if name == "cap_embedder.1.weight" { captionWidths = shape ?? [] }
@@ -341,6 +376,14 @@ public struct CheckpointContents: Equatable, Sendable {
             if plainBlocks, promptNorm, editsFromClean, promptWidths.contains(3584), pictureWidths.contains(64) { return (.qwenImageEdit, nil) }
             // Z-Image, which also reads prompts with Qwen3 4B. Lumina 2 has the same layers at another width.
             if captions, refiner, captionWidths.contains(2560) { return (.zImage, nil) }
+            // Wan, which reads prompts with UMT5 (4096 wide). Its models differ in how wide their own layers are, and the
+            // releases in how many numbers stand for a patch of a frame: 16 in, and 64 out for a patch of four, for
+            // Wan 2.1, and 48 in and 192 out for the 5B model of Wan 2.2, whose decoder packs a clip more tightly.
+            // GGUF files store the first layer flattened, so what it takes in is worked out from its size.
+            if videoBlocks, !videoExtras, videoPromptWidths.contains(4096) {
+                let size = videoInSizes.reduce(1, *)
+                if videoPromptWidths.contains(3072), videoOutWidths.contains(192), size == 3072 * 48 * 4 { return (.wan22, nil) }
+            }
             return nil
         }
     }

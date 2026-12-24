@@ -84,8 +84,8 @@ private func pixel(_ data: Data, x: Int, y: Int) throws -> [UInt8] {
         #expect(ImageFamily.allCases.filter(\.keepsPersonAndScene) == editors)
         let asked = ImageBasis(pictureID: UUID(), use: .keep, change: 0.5)
         for family in editors { #expect(asked.resolved(for: family) == asked) }
-        // Any other model draws over the picture instead, by the amount that was set.
-        for family in ImageFamily.allCases where !editors.contains(family) {
+        // Any other model that makes pictures draws over the picture instead, by the amount that was set.
+        for family in ImageFamily.allCases where !editors.contains(family) && !family.makesVideo {
             let resolved = asked.resolved(for: family)
             #expect(resolved.use == .redraw)
             #expect(resolved.change == 0.5)

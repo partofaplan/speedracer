@@ -849,13 +849,15 @@ private enum Bare {
         for family in ImageFamily.allCases {
             for part in family.companions {
                 #expect(part.revision.count == 40)
-                #expect(part.bytes > 100_000_000)
+                // The small decoders for clips are a fraction of the size of any other part.
+                #expect(part.bytes > (part.role == .quickDecoder ? 20_000_000 : 100_000_000))
                 ids.insert(part.id)
             }
         }
         // Z-Image and FLUX.2 klein read prompts with the same file; Z-Image and FLUX.1 share a decoder. The
-        // editing families add three prompt readers, a picture reader and a decoder between them.
-        #expect(ids.count == 10)
+        // editing families add three prompt readers, a picture reader and a decoder between them, and the family
+        // that makes clips a prompt reader and a small decoder.
+        #expect(ids.count == 12)
         #expect(Set(ImageFamily.zImage.companions).intersection(ImageFamily.flux2Klein4B.companions) == [.qwen3])
         #expect(Set(ImageFamily.zImage.companions).intersection(ImageFamily.flux1.companions) == [.fluxDecoder])
     }

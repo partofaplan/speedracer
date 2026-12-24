@@ -1,6 +1,6 @@
 import Foundation
 
-/// One picture to make.
+/// One picture to make, or one clip.
 public struct ImageRequest: Codable, Hashable, Sendable {
     public var prompt: String
     /// Things to keep out of the picture.
@@ -21,6 +21,11 @@ public struct ImageRequest: Codable, Hashable, Sendable {
     public var addOns: [ImageAddOnUse] = []
     /// The earlier picture this one starts from, when it starts from one.
     public var basis: ImageBasis?
+    /// For a clip: how many frames it has and how many are shown a second. `nil` for a picture.
+    public var frames: Int?
+    public var fps: Int?
+    /// The noise level each step starts from, for a few-step model that was trained on particular ones. `nil` leaves the schedule to the engine.
+    public var sigmas: [Double]?
 
     public init(prompt: String, negativePrompt: String = "", width: Int, height: Int, steps: Int, guidance: Double, seed: Int,
                 sampler: String? = nil, scheduler: String? = nil) {
@@ -51,9 +56,25 @@ public struct ImageRequest: Codable, Hashable, Sendable {
         // Pictures made before there were add-ons have no list of them.
         addOns = try container.decodeIfPresent([ImageAddOnUse].self, forKey: .addOns) ?? []
         basis = try container.decodeIfPresent(ImageBasis.self, forKey: .basis)
+        frames = try container.decodeIfPresent(Int.self, forKey: .frames)
+        fps = try container.decodeIfPresent(Int.self, forKey: .fps)
+        sigmas = try container.decodeIfPresent([Double].self, forKey: .sigmas)
     }
 
+    /// The size of one picture, or of one frame of a clip.
     public var megapixels: Double { Double(width * height) / 1_000_000 }
+
+    public var isClip: Bool { frames != nil }
+
+    /// How long the clip plays for. `nil` for a picture.
+    public var clipSeconds: Double? {
+        guard let frames, let fps, fps > 0 else { return nil }
+        return Double(frames) / Double(fps)
+    }
+
+    /// How much there is to draw, for comparing one request with another of the same model: the pixels of a picture,
+    /// or of a clip as the model holds it while drawing, which is one frame in four.
+    public var workload: Double { megapixels * Double(frames.map { ClipLength.heldFrames(of: $0) } ?? 1) }
 
     /// A seed for a picture that should not repeat an earlier one.
     public static func randomSeed() -> Int { Int.random(in: ImageSettings.seedRange) }
@@ -76,13 +97,16 @@ public struct ImageProgress: Equatable, Sendable {
 
     public init(stage: Stage) { self.stage = stage }
 
-    public var label: String {
+    public var label: String { label(isClip: false) }
+
+    public func label(isClip: Bool) -> String {
         switch stage {
         case .loading: return "Loading the model…"
         case .readingPrompt: return "Reading the prompt…"
         case .studyingPicture: return "Looking at the starting picture…"
         case .drawing(let step, let total): return "Step \(step) of \(total)"
-        case .finishing: return "Finishing the picture…"
+        // A clip's frames are turned into pixels a few at a time, which takes far longer than one picture does.
+        case .finishing: return isClip ? "Turning the clip into frames…" : "Finishing the picture…"
         }
     }
 
@@ -94,14 +118,23 @@ public struct ImageProgress: Equatable, Sendable {
     }
 }
 
-/// A finished picture and how long it took.
+/// A finished picture or clip and how long it took.
 public struct ImageResult: Equatable, Sendable {
-    /// The picture as a PNG file.
+    /// The picture as a PNG file. For a clip, its first frame.
     public var png: Data
     /// The whole job, from being accepted to the picture being ready, loading included.
     public var seconds: Double
     /// The drawing steps alone.
     public var drawingSeconds: Double
+    /// The clip, when one was asked for.
+    public var clip: Clip?
+
+    public init(png: Data, seconds: Double, drawingSeconds: Double, clip: Clip? = nil) {
+        self.png = png
+        self.seconds = seconds
+        self.drawingSeconds = drawingSeconds
+        self.clip = clip
+    }
 }
 
 public enum ImageEvent: Equatable, Sendable {
@@ -113,7 +146,7 @@ public enum ImageEvent: Equatable, Sendable {
 
 /// Talks to the image engine: hands it a picture to make, follows it, and can call it off.
 public enum ImageClient {
-    /// Makes one picture. Ending the stream early calls the job off.
+    /// Makes one picture, or one clip when the request has a number of frames. Ending the stream early calls the job off.
     ///
     /// `basisPNG` is the picture `request.basis` starts from. A request with a basis and no picture is refused.
     public static func generate(endpoint: EngineEndpoint, request: ImageRequest, basisPNG: Data? = nil, previews: Bool = true) -> AsyncThrowingStream<ImageEvent, Error> {
@@ -121,7 +154,8 @@ public enum ImageClient {
             let task = Task {
                 var jobID: String?
                 do {
-                    let accepted = try await send(try submissionBody(request, basisPNG: basisPNG, previews: previews), to: "sdcpp/v1/img_gen", endpoint: endpoint)
+                    let accepted = try await send(try submissionBody(request, basisPNG: basisPNG, previews: previews),
+                                                  to: request.isClip ? "sdcpp/v1/vid_gen" : "sdcpp/v1/img_gen", endpoint: endpoint)
                     let job = try status(from: accepted)
                     jobID = job.id
 
@@ -143,8 +177,16 @@ public enum ImageClient {
                         switch current.outcome {
                         case .running:
                             try await Task.sleep(for: .milliseconds(250))
-                        case .completed(let png):
-                            continuation.yield(.finished(ImageResult(png: png, seconds: current.seconds, drawingSeconds: drawingSeconds)))
+                        case .completed(let made):
+                            if request.isClip {
+                                // The engine hands a clip over as a run of JPEG frames. The MP4 is made here.
+                                let began = Date()
+                                let clip = try await Clip.make(fromAVI: made)
+                                continuation.yield(.finished(ImageResult(png: clip.poster, seconds: current.seconds + Date().timeIntervalSince(began),
+                                                                         drawingSeconds: drawingSeconds, clip: clip)))
+                            } else {
+                                continuation.yield(.finished(ImageResult(png: made, seconds: current.seconds, drawingSeconds: drawingSeconds)))
+                            }
                             continuation.finish()
                             return
                         case .failed(let message):
@@ -175,6 +217,8 @@ public enum ImageClient {
         if let sampler = request.sampler { sampling["sample_method"] = sampler }
         if let scheduler = request.scheduler { sampling["scheduler"] = scheduler }
         if let shift = request.flowShift { sampling["flow_shift"] = shift }
+        if let sigmas = request.sigmas, !sigmas.isEmpty { sampling["custom_sigmas"] = sigmas }
+        if let frames = request.frames { return try clipBody(request, frames: frames, sampling: sampling, basisPNG: basisPNG, previews: previews) }
         var body: [String: Any] = [
             "prompt": request.prompt,
             "negative_prompt": request.negativePrompt,
@@ -206,7 +250,36 @@ public enum ImageClient {
                 // The engine starts from this picture with noise added, and skips the steps that noise replaces.
                 body["init_image"] = picture
                 body["strength"] = basis.change
+            case .begin:
+                // Only a clip begins with a picture.
+                throw EngineError("A picture cannot be made this way from another. Choose how the starting picture is used.")
             }
+        }
+        return try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+    }
+
+    /// What the engine is asked for a clip. It takes most of what it does for a picture, under a request of its own.
+    private static func clipBody(_ request: ImageRequest, frames: Int, sampling: [String: Any], basisPNG: Data?, previews: Bool) throws -> Data {
+        var body: [String: Any] = [
+            "prompt": request.prompt,
+            "negative_prompt": request.negativePrompt,
+            "width": request.width,
+            "height": request.height,
+            "seed": request.seed,
+            "video_frames": max(1, frames),
+            "fps": max(1, request.fps ?? 16),
+            "sample_params": sampling,
+            "preview": previews ? "proj" : "none",
+            "preview_interval": 1,
+            // A run of JPEG frames, at the engine's best quality. `Clip` makes the video file from them.
+            "output_format": "avi",
+            "output_compression": 100,
+        ]
+        if let basis = request.basis {
+            guard basis.use == .begin else { throw EngineError("A clip can only begin with a picture, not be drawn over one.") }
+            guard let basisPNG, !basisPNG.isEmpty else { throw EngineError("The picture to start from could not be read.") }
+            // The clip's first frame.
+            body["init_image"] = basisPNG.base64EncodedString()
         }
         return try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
     }
@@ -265,11 +338,14 @@ public enum ImageClient {
 
         switch object["status"] as? String {
         case "completed":
-            let images = (object["result"] as? [String: Any])?["images"] as? [[String: Any]]
-            guard let encoded = images?.first?["b64_json"] as? String, let png = Data(base64Encoded: encoded), !png.isEmpty else {
+            // A picture comes as the first of a list. A clip comes as one file, straight in the result.
+            let result = object["result"] as? [String: Any]
+            let images = result?["images"] as? [[String: Any]]
+            guard let encoded = images?.first?["b64_json"] as? String ?? result?["b64_json"] as? String,
+                  let made = Data(base64Encoded: encoded), !made.isEmpty else {
                 throw EngineError("The image engine finished without a picture.")
             }
-            status.outcome = .completed(png)
+            status.outcome = .completed(made)
         case "failed":
             let message = (object["error"] as? [String: Any])?["message"] as? String
             status.outcome = .failed(friendly(message ?? "The image engine could not make the picture."))

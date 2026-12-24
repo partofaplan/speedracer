@@ -127,9 +127,44 @@ public struct WebResponse: Equatable, Sendable {
         WebResponse(type: type, body: data, headers: ["Cache-Control": "private, max-age=31536000, immutable"])
     }
 
+    /// The bytes a `Range` header asks for, of a file of `count` bytes. `nil` when it asks for none that exist, or for several ranges.
+    static func range(_ header: String, of count: Int) -> Range<Int>? {
+        let text = header.trimmingCharacters(in: .whitespaces)
+        guard text.hasPrefix("bytes="), count > 0 else { return nil }
+        let parts = text.dropFirst(6).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2, parts.allSatisfy({ $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) && $0.count < 16 }) else { return nil }
+        switch (Int(parts[0]), Int(parts[1])) {
+        case (let first?, let last?): return first <= last && first < count ? first..<min(last, count - 1) + 1 : nil
+        case (let first?, nil): return first < count ? first..<count : nil
+        // The last so many bytes.
+        case (nil, let length?): return length > 0 ? max(0, count - length)..<count : nil
+        case (nil, nil): return nil
+        }
+    }
+
+    /// A file that never changes under its address, of which a browser may ask for a part. A phone plays a clip only from a server that gives parts.
+    public static func keptFile(_ url: URL, type: String, range header: String?) -> WebResponse? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let end = try? handle.seekToEnd(), let count = Int(exactly: end) else { return nil }
+        var headers = ["Cache-Control": "private, max-age=31536000, immutable", "Accept-Ranges": "bytes"]
+        guard let header else {
+            guard (try? handle.seek(toOffset: 0)) != nil, let all = try? handle.readToEnd() ?? Data(), all.count == count else { return nil }
+            return WebResponse(type: type, body: all, headers: headers)
+        }
+        guard let range = range(header, of: count) else {
+            headers["Content-Range"] = "bytes */\(count)"
+            return WebResponse(status: 416, type: type, body: Data(), headers: headers)
+        }
+        guard (try? handle.seek(toOffset: UInt64(range.lowerBound))) != nil,
+              let part = try? handle.read(upToCount: range.count) ?? Data(), part.count == range.count else { return nil }
+        headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(count)"
+        return WebResponse(status: 206, type: type, body: part, headers: headers)
+    }
+
     private static let reasons = [
-        200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict",
-        413: "Content Too Large", 431: "Request Header Fields Too Large", 500: "Internal Server Error", 501: "Not Implemented", 503: "Service Unavailable",
+        200: "OK", 206: "Partial Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict",
+        413: "Content Too Large", 416: "Range Not Satisfiable", 431: "Request Header Fields Too Large", 500: "Internal Server Error", 501: "Not Implemented", 503: "Service Unavailable",
     ]
 
     /// The response as it goes over the wire. Every answer ends its connection, and none is kept unless it says so.

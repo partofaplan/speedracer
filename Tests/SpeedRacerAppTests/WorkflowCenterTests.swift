@@ -1013,6 +1013,37 @@ final class WorkflowPlace {
         return model
     }
 
+    /// Puts a model that makes clips on the list, with files of the right size standing in for the parts it shares. They take
+    /// no room on disk. Call `removeParts` when the test is over, so that no other test finds them.
+    @discardableResult
+    func addFilmmaker(_ name: String, family: ImageFamily = .wan22, share: Double = 0.05) throws -> InstalledImageModel {
+        for part in family.companions where !part.isOnDisk {
+            try FileManager.default.createDirectory(at: part.folder, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: part.localURL.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: part.localURL)
+            try handle.truncate(atOffset: UInt64(part.bytes))
+            try handle.close()
+        }
+        return try addPainter(name, share: share, family: family)
+    }
+
+    func removeParts(of family: ImageFamily) {
+        for part in family.companions {
+            try? FileManager.default.removeItem(at: part.localURL)
+            try? FileManager.default.removeItem(at: part.folder)
+        }
+    }
+
+    /// Puts a clip in the gallery as if it had been made here.
+    @discardableResult
+    func addClip(_ prompt: String, seconds: Int = 2, family: ImageFamily = .wan22) async throws -> GeneratedImage {
+        var request = ImageRequest(prompt: prompt, width: 832, height: 480, steps: 3, guidance: 1, seed: 1)
+        request.setClip(seconds: seconds, family: family)
+        let clip = GeneratedImage(request: request, modelName: "Test", modelPath: "/test.gguf", seconds: 51)
+        try app.images.add(clip, png: Data(), clip: try await Clip.make(fromAVI: StandInEngines.avi))
+        return clip
+    }
+
     @discardableResult
     func addPicture(_ request: ImageRequest) throws -> GeneratedImage {
         let picture = GeneratedImage(request: request, modelName: "Test", modelPath: "/test.gguf", seconds: 1)

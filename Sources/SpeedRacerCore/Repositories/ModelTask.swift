@@ -27,6 +27,8 @@ public struct ModelTask: Hashable, Sendable {
     public static let textToImage = ModelTask(known: "text-to-image")
     public static let imageToImage = ModelTask(known: "image-to-image")
     public static let imageTextToImage = ModelTask(known: "image-text-to-image")
+    public static let textToVideo = ModelTask(known: "text-to-video")
+    public static let imageToVideo = ModelTask(known: "image-to-video")
 
     /// The kinds of chat model a search can be narrowed to, the most useful here first.
     public static let textFilters: [ModelTask] = [.textGeneration, .imageTextToText, .anyToAny, .translation, .summarization, .questionAnswering, .imageToText]
@@ -93,6 +95,8 @@ public struct ModelTask: Hashable, Sendable {
         case poorFit
         /// Makes or changes pictures, in the Images window and the picture steps of a workflow.
         case pictures
+        /// Makes clips. The Images window runs one model of this kind.
+        case video
         /// Nothing: SpeedRacer has no engine for it, or this version does not know the tag.
         case none
     }
@@ -103,6 +107,7 @@ public struct ModelTask: Hashable, Sendable {
         case "image-text-to-text", "any-to-any", "audio-text-to-text", "video-text-to-text": return .textOnly
         case "image-to-text", "visual-question-answering", "document-question-answering": return .poorFit
         case "text-to-image", "image-to-image", "image-text-to-image": return .pictures
+        case "text-to-video", "image-to-video", "image-text-to-video": return .video
         default: return .none
         }
     }
@@ -111,7 +116,7 @@ public struct ModelTask: Hashable, Sendable {
     public var canWrite: Bool {
         switch use {
         case .text, .textOnly: return true
-        case .poorFit, .pictures: return false
+        case .poorFit, .pictures, .video: return false
         case .none: return explanation == nil
         }
     }
@@ -123,6 +128,7 @@ public struct ModelTask: Hashable, Sendable {
         case .textOnly: return "SpeedRacer gives it text only: it chats and writes like any other model, but cannot be shown a picture or a recording."
         case .poorFit: return "SpeedRacer cannot show a model a picture, so a model like this is of little use here."
         case .pictures: return "SpeedRacer runs models like this in Images and in the picture steps of a workflow."
+        case .video: return "SpeedRacer runs one model of this kind, FastWan 2.2 (5B), in Images, where it makes clips of a few seconds. Most video models are too large for a laptop."
         case .none: return nil
         }
     }

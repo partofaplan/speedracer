@@ -70,6 +70,7 @@ enum PhonePage {
             <div class="bar">
               <select id="picture-model" aria-label="Image model"></select>
               <select id="shape" aria-label="Shape"></select>
+              <select id="length" aria-label="Length of the clip" hidden></select>
             </div>
             <div id="start" hidden>
               <img id="start-picture" alt="">
@@ -99,13 +100,15 @@ enum PhonePage {
         </dialog>
 
         <dialog id="viewer">
-          <div class="sheet-top"><h2>Picture</h2><button id="close-viewer" type="button">Done</button></div>
+          <div class="sheet-top"><h2 id="viewer-title">Picture</h2><button id="close-viewer" type="button">Done</button></div>
           <img id="viewer-picture" alt="">
+          <video id="viewer-clip" controls playsinline loop muted autoplay hidden></video>
           <p id="viewer-prompt"></p>
           <p id="viewer-facts" class="quiet"></p>
-          <p class="quiet">Touch and hold the picture to save it to this phone.</p>
+          <p id="viewer-save-note" class="quiet">Touch and hold the picture to save it to this phone.</p>
           <div class="row">
-            <button id="viewer-start" type="button">Start From This Picture</button>
+            <a id="viewer-save" class="button" hidden>Save Clip</a>
+            <button id="viewer-start" type="button">Start From This</button>
             <button id="viewer-prompt-again" type="button">Use Its Prompt</button>
           </div>
         </dialog>
@@ -135,6 +138,10 @@ enum PhonePage {
           -webkit-tap-highlight-color: transparent; touch-action: manipulation;
         }
         button:disabled { opacity: 0.45; }
+        a.button {
+          flex: 1; display: flex; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid var(--line); background: var(--card);
+          border-radius: 10px; padding: 8px 14px; min-height: 40px; color: inherit; text-decoration: none;
+        }
         button.main { background: var(--tint); border-color: var(--tint); color: #fff; font-weight: 600; }
         button.stop { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
         select {
@@ -179,7 +186,8 @@ enum PhonePage {
         progress { width: 100%; height: 8px; accent-color: var(--tint); }
         #gallery-note { padding: 0 12px; }
         #gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; padding: 4px 12px 0; }
-        #gallery button { padding: 0; border: 0; border-radius: 10px; overflow: hidden; aspect-ratio: 1; background: var(--card); min-height: 0; }
+        #gallery button { position: relative; padding: 0; border: 0; border-radius: 10px; overflow: hidden; aspect-ratio: 1; background: var(--card); min-height: 0; }
+        #gallery .clip { position: absolute; left: 6px; bottom: 6px; padding: 2px 7px; border-radius: 8px; background: rgba(0, 0, 0, 0.6); color: white; font-size: 13px; }
         #gallery img { width: 100%; height: 100%; object-fit: cover; display: block; }
         dialog {
           border: 0; padding: 0 16px calc(env(safe-area-inset-bottom) + 16px); margin: auto auto 0; width: 100%; max-width: 760px; max-height: 88dvh;
@@ -191,7 +199,7 @@ enum PhonePage {
         #chat-list { display: flex; flex-direction: column; gap: 6px; }
         #chat-list button { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         #chat-list button.on { border-color: var(--tint); }
-        #viewer img { width: 100%; border-radius: 12px; display: block; }
+        #viewer img, #viewer video { width: 100%; border-radius: 12px; display: block; }
         #viewer-prompt { margin: 10px 0 4px; overflow-wrap: anywhere; }
         .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
         .row button { flex: 1; }
@@ -518,6 +526,10 @@ enum PhonePage {
           $('picture-model').disabled = !g.models.length;
           fill($('shape'), g.shapes, g.shape, 'Shape');
           $('shape').disabled = g.shapeLocked;
+          $('length').hidden = !g.makesClips;
+          fill($('length'), g.lengths, g.length, 'Length');
+          $('prompt').placeholder = g.makesClips ? 'Describe the clip: what is in it and how it moves' : 'Describe the picture';
+          $('make').textContent = g.makesClips ? 'Make Clip' : 'Make Picture';
           $('start').hidden = !g.start;
           if (g.start) {
             $('start-picture').src = '/picture?size=small&id=' + g.start.id;
@@ -539,8 +551,8 @@ enum PhonePage {
           } else {
             previewShown = null;
           }
-          $('gallery-note').textContent = !g.total ? 'Pictures you make appear here and in SpeedRacer on the Mac.'
-            : g.total > g.pictures.length ? 'The newest ' + g.pictures.length + ' of ' + g.total + ' pictures.' : '';
+          $('gallery-note').textContent = !g.total ? 'Pictures and clips you make appear here and in SpeedRacer on the Mac.'
+            : g.total > g.pictures.length ? 'The newest ' + g.pictures.length + ' of ' + g.total + '.' : '';
           const ids = g.pictures.map(picture => picture.id).join(' ');
           if (ids === shown) return;
           shown = ids;
@@ -554,6 +566,12 @@ enum PhonePage {
             image.alt = picture.prompt;
             image.src = '/picture?size=small&id=' + picture.id;
             button.append(image);
+            if (picture.clip) {
+              const badge = document.createElement('span');
+              badge.className = 'clip';
+              badge.textContent = '▶ ' + Math.round(picture.clip) + ' s';
+              button.append(badge);
+            }
             button.onclick = () => view(picture);
             grid.append(button);
           }
@@ -576,13 +594,40 @@ enum PhonePage {
 
         function view(picture) {
           viewed = picture;
-          $('viewer-picture').src = '/picture?id=' + picture.id;
+          const isClip = !!picture.clip;
+          $('viewer-title').textContent = isClip ? 'Clip' : 'Picture';
+          $('viewer-picture').hidden = isClip;
+          $('viewer-clip').hidden = !isClip;
+          $('viewer-save').hidden = !isClip;
+          $('viewer-save-note').hidden = isClip;
+          if (isClip) {
+            $('viewer-picture').removeAttribute('src');
+            // The first frame shows while the clip loads.
+            $('viewer-clip').poster = '/picture?id=' + picture.id;
+            $('viewer-clip').src = '/clip?id=' + picture.id;
+            $('viewer-save').href = '/clip?id=' + picture.id;
+            $('viewer-save').download = picture.name;
+          } else {
+            stopClip();
+            $('viewer-picture').src = '/picture?id=' + picture.id;
+          }
           $('viewer-prompt').textContent = picture.prompt;
           const facts = [picture.model, picture.width + ' × ' + picture.height];
-          if (picture.seconds) facts.push(Math.round(picture.seconds) + ' seconds');
+          if (isClip) facts.push(Math.round(picture.clip * 10) / 10 + ' s long');
+          if (picture.seconds) facts.push('made in ' + Math.round(picture.seconds) + ' seconds');
           $('viewer-facts').textContent = facts.join(' · ');
           if (!$('viewer').open) $('viewer').showModal();
         }
+
+        // A clip left playing behind a closed sheet would go on using the phone.
+        function stopClip() {
+          const clip = $('viewer-clip');
+          clip.pause();
+          clip.removeAttribute('src');
+          clip.removeAttribute('poster');
+          clip.load();
+        }
+        $('viewer').addEventListener('close', stopClip);
 
         async function act(path, body) {
           try { await call(path, body); } catch (error) { show($('picture-problem'), error.message); return false; }
@@ -600,6 +645,7 @@ enum PhonePage {
         $('stop-picture').onclick = () => act('/api/pictures/stop', {});
         $('picture-model').onchange = () => { if ($('picture-model').value) act('/api/pictures/model', { id: $('picture-model').value }); };
         $('shape').onchange = () => act('/api/pictures/shape', { shape: $('shape').value });
+        $('length').onchange = () => act('/api/pictures/length', { seconds: Number($('length').value) });
         $('clear-start').onclick = () => act('/api/pictures/start', {});
         $('close-viewer').onclick = () => $('viewer').close();
         $('viewer-start').onclick = async () => {

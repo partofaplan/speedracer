@@ -46,7 +46,7 @@ Line Tools unaided.
 ```
 Sources/SpeedRacerCore   hardware detection, estimates, repositories, downloads, engine control,
                          automations (triggers, the tool-calling loop, file and web limits, the login vault),
-                         images (reading model files, the image engine's API, estimates, the gallery),
+                         images (reading model files, the image engine's API, estimates, the gallery, clips),
                          workflows (steps and what they work from, prompts, cleaning up answers, PDFs),
                          and the web server for the phone page (reading requests, the key, this Mac's addresses)
 Sources/SpeedRacer       the SwiftUI app
@@ -160,6 +160,13 @@ swift run srcheck image-inspect /path/to/model.safetensors
 swift run srcheck image /path/to/sd-server /path/to/model.safetensors "a lighthouse at dusk" \
     --shape landscape --seed 7 --out lighthouse.png
 # (For a model that comes in parts, `image` says where it expects the shared parts to be.)
+
+# A clip, with a model that makes them: from a prompt, or beginning with a picture. Saved as an MP4.
+swift run srcheck image-search --for filming
+swift run srcheck image /path/to/sd-server /path/to/FastWan2.2-TI2V-5B-q8_0.gguf \
+    "a red fox trots across a snowy field at sunrise, steady camera" --seconds 2 --shape wide --out fox.mp4
+swift run srcheck image /path/to/sd-server /path/to/FastWan2.2-TI2V-5B-q8_0.gguf \
+    "the fox stops and looks at the camera" --from fox.png --seconds 3 --out fox-looks.mp4
 
 # Add-ons: what a hub offers for a family (sd1, sd2, sdxl, zImage, flux1, flux2Klein4B, flux2Klein9B,
 # flux3Klein, flux1Kontext, qwenImageEdit), which files of a repository fit it, what a local file was
@@ -427,6 +434,9 @@ the app is not running is not made up later.
   fixed revisions of files that need no account, from the sources the image engine's documentation
   names.
 
+One more model, which comes in parts too, makes short video clips in place of pictures: see *Clips*
+below.
+
 A repository often holds a usable model beside add-ons, other editions and files meant for other
 programs, and their names do not say which is which. So the app reads the start of each candidate
 file, where its layers are listed, and shows only the files it can run; the family is told from
@@ -521,6 +531,53 @@ across the five families tried (all but Stable Diffusion 2). The app has the eng
 while it draws rather than fold them into the model, because folding one into an uncompressed
 model doubled the engine's memory when tried (9.7 GB to 16.4 GB for FLUX.2 klein) and kept it after
 the add-on was turned off.
+
+**Clips.** The image engine also runs video models, through a request of its own
+(`sdcpp/v1/vid_gen`) that is otherwise handled like a picture's: a job that is asked about until it
+is done, with rough previews on the way. A model that makes clips is an image model here
+(`ImageFamily.makesVideo`): it is found, downloaded, chosen, queued and given memory like the others,
+and its clips are kept in the gallery. What differs is in `VideoModels.swift`, `Clip.swift` and the
+clip branches of `ImageClient`.
+
+- **The model.** One is offered: FastWan 2.2 TI2V 5B, the 5B model of Wan 2.2 taught to finish in
+  three steps, with the noise levels it was trained on (`1, 0.757, 0.522, 0`), the `lcm` sampler and
+  no guidance, as the engine's guide gives them. It makes a clip from a prompt, or one that begins
+  with a picture (`init_image`). Its shared parts are UMT5-XXL as a GGUF file (4.1 GB) and a small
+  decoder (23 MB). A file is taken for it when its layers are the 5B model's and its name says
+  FastWan, since the model it was made from holds the same layers.
+- **What was tried, on the M3 Pro with 36 GB, at 832 × 480.** FastWan (the `q8_0` file) made 49 frames
+  in 51 to 57 seconds, 73 frames in 84 and 121 frames in 177: 13, 23 and 54 seconds a step, since
+  every frame is drawn with an eye on every other. The engine's footprint peaked at about 11 GiB for
+  the first two and 12 GiB for the last. The 5B model as released (a `Q4_K_M` file, 20 steps,
+  guidance 6, shift 3) took 17 seconds a step and seven minutes over 33 frames, and its clip came
+  out washed out, so it is not offered. The small model of Wan 2.1 (1.3B) works on four times as
+  many patches a frame; its one trial was stopped after two of twenty steps, which took about a
+  minute each while another model was at work on the same Mac, and it is not offered either. The
+  14B models were not tried.
+- **The decoder.** The decoder the 5B model was released with is too slow on a Mac to be of use:
+  on the graphics chip, 33 frames were not decoded after six minutes, and in tiles not one tile of
+  ten after three; on the processor the engine asked for 21.7 GB to decode 17 frames. So the model
+  is given a small decoder made for it instead (TAEHV, `--tae`, and no `--vae`), which decodes 49
+  frames in two seconds and is a little softer. The copy used is the one in
+  `lightx2v/Autoencoders`; the lighter one beside it gave harsh artifacts with this engine.
+- **Frames and sizes.** These models make frames four at a time after the first, so a clip has one
+  more than a multiple of four (`ClipLength.frames`): 49, 73 and 121 for 2, 3 and 5 seconds at 24
+  frames a second. The sides of a frame are multiples of 32, so each shape is a size of its own
+  (`ImageShape.clipSize`) of about 0.4 megapixels, where the trials were made. The model's own size
+  is 1280 × 704, which would take several times as long.
+- **The video file.** The published engine writes a clip as WebM, WebP or AVI, and into the AVI the
+  prompt and the paths of the model's files on this Mac. The app asks for the AVI at the best
+  quality, which is a run of JPEG frames, reads the frames out (`MotionJPEG`), and writes an H.264
+  MP4 with AVFoundation (`Clip`), which AVFoundation and WebKit play. Nothing else is
+  carried over, so a clip that is shared says nothing of its prompt. The first frame is kept as the
+  clip's picture and the last as the picture the next clip or picture starts from.
+- **Estimates.** A model holds one frame in four of a clip while it draws, so memory and time are
+  worked out from the pixels of those frames together (`ImageRequest.workload`). The estimate of
+  memory sits a little above what was measured; the expected time grows with the workload to the
+  power 1.5, which fits the three measurements. The engine counts the first step as part of
+  loading the model, so the window shows *Loading the model…* until the second step.
+- **Not done.** Sound, clips longer than five seconds, the model's full size, add-ons for clip
+  models, clips in workflows, and joining clips into one file.
 
 **Memory.** The image model is loaded when you ask for a picture and unloaded after a few idle
 minutes (Settings → Images). Chat, automations and pictures share your Mac's memory: when the
@@ -630,7 +687,10 @@ find out whether the idea holds up.
   models, the job and the newest 90 pictures; `POST /api/pictures/make` calls
   `ImageCenter.generate`, so a picture from the phone waits its turn like one from the window.
   `/picture?id=` serves a gallery picture by its id, never by a path, and `size=small` a 512-pixel
-  JPEG for the grid.
+  JPEG for the grid. `/clip?id=` serves a clip's MP4 the same way, whole or in the part a `Range`
+  header asks for (`WebResponse.keptFile`), since a phone's player asks for a video in parts and
+  Safari on an iPhone is known not to play one from a server that cannot give them. A test plays a
+  clip from the server in WebKit on the Mac; it was not tried on a phone.
 - **Addresses.** The code uses the Mac's Bonjour name (`<name>.local`), which survives a change of
   IP address. The IPv4 addresses of its interfaces can be chosen instead.
 - **The firewall.** With the macOS firewall on, connections to an ad-hoc signed app are dropped
@@ -673,7 +733,7 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 | `Image Models/Parts/` | The files image models share (prompt readers and pixel decoders), one folder per source repository |
 | `Image Models/Add-ons/` | Downloaded add-ons, one folder per source repository. An add-on file you put here yourself is listed too |
 | `Image Engine/` | The stable-diffusion.cpp build the app installed |
-| `Images/` | The pictures you made: a PNG each, and a JSON file with its prompt and settings. With a folder chosen in Settings → Images, each new picture is also written there under a name made from its prompt (`ImageStore.export`), never over a file that is already there |
+| `Images/` | The pictures you made: a PNG each, and a JSON file with its prompt and settings. A clip is an MP4 beside a PNG of its first frame and one of its last (`-end.png`). With a folder chosen in Settings → Images, each new picture or clip is also written there under a name made from its prompt (`ImageStore.export`), never over a file that is already there |
 | `image-models.json` | The names, sources and tags of downloaded image models |
 | `image-addons.json` | The names, sources and prompt words of downloaded add-ons |
 | `image-timings.json` | How long pictures took on this Mac, for saying how long the next will take |
@@ -698,6 +758,9 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
   since PDFs give the signs of some other scripts back as look-alikes.
 - A picture can start from one in the gallery, not from a file of your own, and from one picture
   at a time. There is no painting over part of a picture (inpainting) and no upscaling.
+- Clips are made by one model, FastWan 2.2 TI2V 5B, at about 832 × 480 and for at most five
+  seconds, without sound. It was tried on one Mac, an M3 Pro with 36 GB; on a Mac with less memory
+  the ratings are worked out, not measured. See [Images](#images), *Clips*, for what else was tried.
 - Keeping a picture's person and scene was tried with one file of each family that offers it: the
   few-step editions of FLUX.2 klein 4B and 9B and FLUX.3 Klein, FLUX.1 Kontext dev, and Qwen Image
   Edit 2511 both as released (with the Lightning add-on) and as a repackaging with the speed-up

@@ -257,8 +257,9 @@ private func addOnFile(_ tensors: [String: [Int]], metadata: [String: String]? =
     }
 
     @Test func everyFamilyHasModelsToSearchBy() {
-        for family in ImageFamily.allCases {
-            #expect(!family.baseModelIDs.isEmpty)
+        // The families that make clips take no add-ons here.
+        for family in ImageFamily.allCases where !family.makesVideo {
+            #expect(family.hasAddOns)
             #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:" + family.baseModelIDs[0]]) == family)
         }
         // No model is claimed by two families, or an add-on would be offered with the wrong one.

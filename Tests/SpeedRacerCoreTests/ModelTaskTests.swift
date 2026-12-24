@@ -287,11 +287,13 @@ import Testing
     @Test func whatAFamilyCanDoDecidesWhatItIsLookedForFor() {
         let changing = ImageFamily.allCases.filter(ImageModelPurpose.changing.suits), drawing = ImageFamily.allCases.filter(ImageModelPurpose.drawing.suits)
         #expect(Set(changing) == [.flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit])
-        #expect(Set(drawing) == Set(ImageFamily.allCases).subtracting([.qwenImageEdit]))
+        let filming = ImageFamily.allCases.filter(ImageModelPurpose.filming.suits)
+        #expect(filming == [.wan22])
+        #expect(Set(drawing) == Set(ImageFamily.allCases).subtracting([.qwenImageEdit]).subtracting(filming))
         #expect(ImageModelPurpose.drawing.task == .textToImage && ImageModelPurpose.changing.task == .imageToImage)
         // Every family is good for something, and says so.
-        #expect(ImageFamily.allCases.allSatisfy { changing.contains($0) || drawing.contains($0) })
-        #expect(Set(ImageFamily.allCases.map(\.abilities)).count == 3)
+        #expect(ImageFamily.allCases.allSatisfy { changing.contains($0) || drawing.contains($0) || filming.contains($0) })
+        #expect(Set(ImageFamily.allCases.map(\.abilities)).count == 4)
     }
 
     @Test func modelsPackedForOtherProgramsAreLeftOut() {
