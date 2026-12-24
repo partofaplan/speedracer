@@ -567,5 +567,6 @@ struct SnapshotTests {
         try await render(ModelSettings(), width: 560, height: 1000, name: "7-settings-model-dark", appearance: .darkAqua)
         let blank = RepositoryConfig(name: "", kind: .huggingFace, location: "https://")
         try await render(RepositoryEditor(original: blank) { _ in }, width: 480, height: 300, name: "8-add-repository")
+        try await render(GlossaryView(), width: 460, height: 1900, name: "16-glossary")
     }
 }

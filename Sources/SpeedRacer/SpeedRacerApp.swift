@@ -22,7 +22,17 @@ struct SpeedRacerApp: App {
             CommandGroup(after: .sidebar) {
                 SectionCommands()
             }
+            CommandGroup(replacing: .help) {
+                HelpCommands()
+            }
         }
+
+        // The words the app uses, explained. Reached from the Help menu and from any info button.
+        Window("Glossary", id: GlossaryView.windowID) {
+            GlossaryView()
+        }
+        .defaultSize(width: 460, height: 620)
+        .windowResizability(.contentMinSize)
 
         // Automations keep running with the window closed; this is how to reach them then.
         MenuBarExtra("SpeedRacer", systemImage: state.automations.working == nil ? "bolt.horizontal" : "bolt.horizontal.fill",
@@ -65,6 +75,20 @@ private struct SectionCommands: View {
             .keyboardShortcut(section.key, modifiers: .command)
             .help(section.purpose)
         }
+    }
+}
+
+private struct HelpCommands: View {
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Button("SpeedRacer Guide") {
+            if let guide = URL(string: "https://github.com/partofaplan/speedracer#readme") { openURL(guide) }
+        }
+        .help("Opens the guide in your browser")
+        Button("Glossary") { openWindow(id: GlossaryView.windowID) }
+            .help("What the words in SpeedRacer mean")
     }
 }
 

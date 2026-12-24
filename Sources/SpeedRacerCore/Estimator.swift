@@ -243,8 +243,11 @@ public struct Estimator: Sendable {
     public var capacitySummary: String {
         let limit = comfortableParameterLimit
         let example = min(limit, 8e9)
-        return "Comfortably runs models up to about \(ParameterCount.label(limit)) parameters at 4-bit. "
-            + "For scale, \(ParameterCount.label(example)) models run at \(quickEstimate(parameters: example).speedLabel)."
+        let size = ParameterCount.label(example)
+        // "An 8B model", "a 4B model".
+        let article = ["8", "11", "18"].contains { size.hasPrefix($0) } ? "An" : "A"
+        return "Models of up to about \(ParameterCount.label(limit)) parameters run comfortably. "
+            + "\(article) \(size) model answers at about \(RunEstimate.format(quickEstimate(parameters: example).tokensPerSecond)) tokens a second."
     }
 
     /// Picks the variant to suggest: the best quality that stays comfortable in memory and quick.
@@ -281,6 +284,51 @@ public struct Estimator: Sendable {
         let usable = scored.filter { $0.depth >= 3 }
         let roomy = usable.filter { $0.estimate.verdict != .tight }
         return best(roomy.isEmpty ? usable : roomy, cap: { _ in 4.85 })
+    }
+}
+
+/// Why a version of a model is among the few offered first.
+public enum VersionRole: Sendable, Equatable {
+    case smaller, recommended, larger
+
+    public var label: String {
+        switch self {
+        case .smaller: return "Smaller and faster"
+        case .recommended: return "Recommended"
+        case .larger: return "Highest quality that runs well"
+        }
+    }
+}
+
+extension Estimator {
+    /// The versions worth offering before the whole list: the recommended one, a smaller one a step down in quality,
+    /// and the best one that still runs well. A model is often published in twenty versions, and these are the three
+    /// that answer "which one?". In the order given. Empty when nothing is recommended.
+    public func shortlist<ID: Equatable>(_ candidates: [(id: ID, spec: ModelSpec)], requestedContext: Int = 8192) -> [(id: ID, role: VersionRole)] {
+        guard let pick = recommend(candidates, requestedContext: requestedContext),
+              let chosen = candidates.first(where: { $0.id == pick }) else { return [] }
+        func bits(_ spec: ModelSpec) -> Double {
+            spec.quantization?.bitsPerWeight ?? Double(spec.bytes) * 8 / spec.effectiveParameters
+        }
+        func depth(_ spec: ModelSpec) -> Int { spec.quantization?.nominalBits ?? Int(bits(spec)) }
+        let fitting = candidates.filter { $0.id != pick && estimate($0.spec, requestedContext: requestedContext).fits }
+
+        // One step down: the usual file of the next lower depth, and never below 3-bit, where a model loses too much.
+        let below = fitting.filter { depth($0.spec) == depth(chosen.spec) - 1 && depth($0.spec) >= 3 && $0.spec.bytes < chosen.spec.bytes }
+        let cap = depth(chosen.spec) - 1 == 4 ? 4.85 : 3.91
+        let smaller = below.max { a, b in
+            let (qa, qb) = (min(bits(a.spec), cap), min(bits(b.spec), cap))
+            return qa != qb ? qa < qb : a.spec.bytes > b.spec.bytes
+        }
+        // The top: the most faithful file that still runs well. Past 8-bit nothing is gained, so the originals are left out.
+        let above = fitting.filter {
+            depth($0.spec) > depth(chosen.spec) && depth($0.spec) <= 8 && $0.spec.bytes > chosen.spec.bytes
+                && estimate($0.spec, requestedContext: requestedContext).verdict <= .good
+        }
+        let larger = above.max { a, b in bits(a.spec) != bits(b.spec) ? bits(a.spec) < bits(b.spec) : a.spec.bytes > b.spec.bytes }
+
+        let roles: [(id: ID, role: VersionRole)] = [smaller.map { ($0.id, .smaller) }, (pick, .recommended), larger.map { ($0.id, .larger) }].compactMap { $0 }
+        return candidates.compactMap { candidate in roles.first { $0.id == candidate.id } }
     }
 }
 

@@ -32,6 +32,26 @@ enum AppSection: String, CaseIterable, Identifiable {
 
     /// Command and this number turns the window to the view.
     var key: KeyEquivalent { KeyEquivalent(Character(String((Self.allCases.firstIndex(of: self) ?? 0) + 1))) }
+
+    var symbol: String {
+        switch self {
+        case .chat: return "bubble.left.and.bubble.right"
+        case .images: return "photo"
+        case .workflows: return "point.3.connected.trianglepath.dotted"
+        case .automations: return "bolt.horizontal"
+        case .models, .imageModels: return "shippingbox"
+        }
+    }
+
+    /// The button at the top of the window that leads to the view. Chat models and image models are behind one button,
+    /// Models: the first four are things to do, and the fifth is where what they need is fetched.
+    var button: AppSection { self == .imageModels ? .models : self }
+
+    /// The buttons at the top of the window, in order.
+    static let buttons = allCases.filter { $0.button == $0 }
+
+    /// The two views behind the Models button.
+    static let modelKinds: [AppSection] = [.models, .imageModels]
 }
 
 private struct IsShownKey: EnvironmentKey {
@@ -53,6 +73,8 @@ struct MainView: View {
     var fixedSection: AppSection?
     /// The views looked at since the window was opened. Each stays as it was left: what was typed, searched for and scrolled to.
     @ViewState private var opened: Set<AppSection> = []
+    /// Which of the two views behind the Models button was looked at last, to come back to.
+    @ViewState private var modelKind = AppSection.models
     @ViewState private var anchor = WindowAnchor.Holder()
 
     var body: some View {
@@ -65,8 +87,8 @@ struct MainView: View {
                 case .images: ImagesSidebar()
                 case .workflows: WorkflowsSidebar()
                 case .automations: AutomationsSidebar()
-                case .models: ModelsSidebar()
-                case .imageModels: ImageModelsSidebar()
+                case .models: ModelsSidebar().safeAreaInset(edge: .top, spacing: 0) { kindSwitch }
+                case .imageModels: ImageModelsSidebar().safeAreaInset(edge: .top, spacing: 0) { kindSwitch }
                 }
             }
             .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
@@ -83,7 +105,7 @@ struct MainView: View {
             .toolbar {
                 // Alone in the toolbar, so that it is never crowded out of it: each view's own controls are in the view.
                 ToolbarItem(placement: .principal) {
-                    SectionSwitch(section: Binding(get: { section }, set: { state.section = $0 }))
+                    SectionSwitch(section: Binding(get: { section }, set: { state.section = $0 == .models ? modelKind : $0 }))
                         .fixedSize()
                 }
             }
@@ -95,8 +117,13 @@ struct MainView: View {
             // Nothing that is out of sight goes on being typed in.
             if old != new { anchor.view?.window?.makeFirstResponder(nil) }
             opened.insert(new)
+            if AppSection.modelKinds.contains(new) { modelKind = new }
             state.prepare(new)
         }
+    }
+
+    private var kindSwitch: some View {
+        ModelKindSwitch(section: Binding(get: { fixedSection ?? state.section }, set: { state.section = $0 }))
     }
 
     @ViewBuilder private func content(of section: AppSection) -> some View {
@@ -137,26 +164,46 @@ private struct SectionSwitch: NSViewRepresentable {
         init(_ section: Binding<AppSection>) { self.section = section }
 
         @objc func choose(_ sender: NSSegmentedControl) {
-            guard AppSection.allCases.indices.contains(sender.selectedSegment) else { return }
-            section.wrappedValue = AppSection.allCases[sender.selectedSegment]
+            guard AppSection.buttons.indices.contains(sender.selectedSegment) else { return }
+            section.wrappedValue = AppSection.buttons[sender.selectedSegment]
         }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator($section) }
 
     func makeNSView(context: Context) -> NSSegmentedControl {
-        let control = NSSegmentedControl(labels: AppSection.allCases.map(\.title), trackingMode: .selectOne,
+        let control = NSSegmentedControl(labels: AppSection.buttons.map(\.title), trackingMode: .selectOne,
                                          target: context.coordinator, action: #selector(Coordinator.choose(_:)))
         // SwiftUI's own makes every button as wide as the widest, which leaves the toolbar no room to spare in a small window.
         control.segmentDistribution = .fit
-        for (index, each) in AppSection.allCases.enumerated() { control.setToolTip(each.purpose, forSegment: index) }
+        for (index, each) in AppSection.buttons.enumerated() {
+            control.setImage(NSImage(systemSymbolName: each.symbol, accessibilityDescription: nil), forSegment: index)
+            control.setToolTip(each == .models ? "See, remove and download chat models and image models" : each.purpose, forSegment: index)
+        }
         control.setAccessibilityLabel("View")
         return control
     }
 
     func updateNSView(_ control: NSSegmentedControl, context: Context) {
         context.coordinator.section = $section
-        control.selectedSegment = AppSection.allCases.firstIndex(of: section) ?? 0
+        control.selectedSegment = AppSection.buttons.firstIndex(of: section.button) ?? 0
+    }
+}
+
+/// At the top of the sidebar under Models: which kind of model is listed.
+private struct ModelKindSwitch: View {
+    @Binding var section: AppSection
+
+    var body: some View {
+        Picker("Kind of model", selection: $section) {
+            Text("For Chat").tag(AppSection.models)
+            Text("For Pictures").tag(AppSection.imageModels)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .help("Chat models write text. Image models draw and change pictures. They are fetched from different places.")
     }
 }
 

@@ -190,7 +190,7 @@ swift run srcheck pdf flyer.html flyer.pdf --picture bird.png --page printed.htm
    the disk image attached:
 
    ```sh
-   gh release create v1.2.0 build/SpeedRacer-1.2.0.dmg --title "SpeedRacer 1.2.0" --notes-file notes.md
+   gh release create v1.3.0 build/SpeedRacer-1.3.0.dmg --title "SpeedRacer 1.3.0" --notes-file notes.md
    ```
 
 The app in the disk image is ad-hoc signed and not notarized, so the first time someone opens it,
@@ -204,8 +204,10 @@ image with `xcrun notarytool submit … --wait` and staple the ticket with `xcru
 
 ### The window
 
-The app has one window (`MainView.swift`). A row of buttons in its toolbar chooses among six views
-(`AppSection`): Chat, Images, Workflows, Automations, Models and Image Models. Each view supplies a
+The app has one window (`MainView.swift`). It has six views (`AppSection`): Chat, Images, Workflows,
+Automations, Models and Image Models. A row of five buttons in its toolbar chooses among them: the
+last, Models, leads to both kinds of model, with a switch at the top of the sidebar (*For Chat*,
+*For Pictures*) between the two, and comes back to whichever was looked at last. Each view supplies a
 sidebar and a content part to the same split view. The sidebar of the chosen view is the only one
 that exists. The content of every view that has been looked at is kept, with the others moved out
 of sight and switched off, so that what was typed, searched for and scrolled to is there on coming
@@ -213,6 +215,15 @@ back. `AppState.show(_:)` turns the window to a view from anywhere in the app, a
 `AppState.prepare(_:)` brings a view up to date each time it comes into sight, which is what
 opening its window used to do. Nothing else is in the toolbar beside the buttons, so that they are
 never crowded into its overflow menu: the model menus are under the message box and the prompt.
+
+**Explaining itself.** The words the app cannot avoid (parameters, version, context size and so on)
+are listed with a few plain sentences each in `Glossary.swift` (`Term`). `InfoButton` puts a small
+"i" beside a word that shows its explanation, `.explained(_:)` adds one after any label, and Help →
+Glossary lists them all. A new word a user has to understand gets a `Term`, not a paragraph in the
+view. A model's page lists three versions out of the many published (`Estimator.shortlist`): the
+recommended one, the usual file one step down in quality, and the most faithful that still runs
+well; the rest are behind *Show All Versions*. Settings keeps the sliders behind a style and the
+loading switches folded away until asked for.
 
 ### The engines
 

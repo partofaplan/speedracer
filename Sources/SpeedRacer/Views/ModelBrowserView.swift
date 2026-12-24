@@ -238,7 +238,8 @@ struct RepositoryPane: View {
     @ViewState private var isSearching = false
     @ViewState private var error: String?
     @ViewState private var hasSearched = false
-    @ViewState private var fitsOnly = false
+    /// On to begin with: a model that cannot load here is of no use to someone looking for one to run.
+    @ViewState private var fitsOnly = true
     @ViewState private var searchTask: Task<Void, Never>?
 
     private var repository: any ModelRepository { config.makeRepository() }
@@ -265,8 +266,7 @@ struct RepositoryPane: View {
                     ModelDetailView(model: model, config: config)
                         .id(model.id)
                 } else {
-                    ContentUnavailableView("Select a model", systemImage: "cursorarrow.click",
-                                           description: Text("See how each version will run on this Mac before downloading."))
+                    ChoosingGuide()
                 }
             }
             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
@@ -335,6 +335,24 @@ struct RepositoryPane: View {
                 if visible.isEmpty {
                     ContentUnavailableView("Nothing here fits this Mac", systemImage: "memorychip",
                                            description: Text("Turn off the filter to see every result."))
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // What the filter leaves out is said, so that a model someone is looking for is not simply missing.
+                let hidden = models.count - visible.count
+                if hidden > 0, !visible.isEmpty {
+                    HStack(spacing: 6) {
+                        Text("\(hidden) too large for this Mac \(hidden == 1 ? "is" : "are") not shown.")
+                            .foregroundStyle(.secondary)
+                        Button("Show") { fitsOnly = false }
+                            .buttonStyle(.link)
+                        Spacer(minLength: 0)
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+                    .overlay(alignment: .top) { Divider() }
                 }
             }
         }
@@ -420,9 +438,63 @@ private struct RepoModelRow: View {
     private var facts: String {
         var parts: [String] = []
         if let author = model.author { parts.append(author) }
-        if let parameters = model.parameterCount { parts.append(ParameterCount.label(parameters)) }
+        if let parameters = model.parameterCount { parts.append(ParameterCount.label(parameters) + " parameters") }
         if let downloads = model.downloads { parts.append("\(Format.count(downloads)) downloads") }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Beside a list of models while none is chosen: how to choose one, for someone who has not done it before.
+private struct ChoosingGuide: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Choosing a model")
+                        .font(.title3.weight(.semibold))
+                    Text("Select one in the list to see how it would run on this Mac before you download anything.")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                point("checkmark.seal", "Go by the colored label",
+                      "Runs great and Runs well mean quick answers on this Mac. Tight fit and Fits, but slow work with patience. Too large will not load.", .speed)
+                point("ruler", "Size is the number before the B",
+                      "8B is 8 billion parameters. Bigger models answer better and slower. \(sizeAdvice)", .parameters)
+                point("star", "Then take the starred version",
+                      "Each model comes in several versions. SpeedRacer stars the one that suits this Mac, and you can download it with one click.", .version)
+            }
+            .padding(24)
+            .frame(maxWidth: 460, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// What size to start with here: a model in the middle of what this Mac runs comfortably, and no more than 8B.
+    private var sizeAdvice: String {
+        let limit = state.estimator.comfortableParameterLimit
+        let first = min(limit, 8e9)
+        return limit > first * 1.5
+            ? "A model of about \(ParameterCount.label(first)) is a good first one here, and this Mac is comfortable up to about \(ParameterCount.label(limit))."
+            : "This Mac is comfortable up to about \(ParameterCount.label(limit))."
+    }
+
+    private func point(_ symbol: String, _ title: String, _ text: String, _ term: Term) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(width: 26)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.headline)
+                    .explained(term)
+                Text(text)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
@@ -436,10 +508,18 @@ struct ModelDetailView: View {
     @ViewState private var detail: ModelDetail?
     @ViewState private var error: String?
     @ViewState private var selectedVariant: ModelVariant.ID?
+    /// Whether every version is listed, and not only the few worth choosing between.
+    @ViewState private var showsAllVersions = false
 
     private var recommendedID: String? {
         guard let detail else { return nil }
         return state.estimator.recommend(detail.variants.map { (id: $0.id, spec: $0.spec) }, requestedContext: state.settings.contextSize)
+    }
+
+    /// The versions offered first. Empty when the list is short enough to show whole, or when there is nothing to recommend.
+    private func shortlist(_ detail: ModelDetail) -> [(id: String, role: VersionRole)] {
+        guard detail.variants.count > 4 else { return [] }
+        return state.estimator.shortlist(detail.variants.map { (id: $0.id, spec: $0.spec) }, requestedContext: state.settings.contextSize)
     }
 
     var body: some View {
@@ -507,8 +587,14 @@ struct ModelDetailView: View {
                         .font(.callout)
                 }
             }
-            Text(facts(shown))
-                .foregroundStyle(.secondary)
+            if shown.parameterCount != nil {
+                Text(facts(shown))
+                    .foregroundStyle(.secondary)
+                    .explained(.parameters)
+            } else {
+                Text(facts(shown))
+                    .foregroundStyle(.secondary)
+            }
             if config.kind == .huggingFace { TaskLine(task: shown.task, canRun: detail?.variants.isEmpty != true) }
         }
     }
@@ -526,26 +612,41 @@ struct ModelDetailView: View {
     }
 
     private func variantList(_ detail: ModelDetail) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("All versions, rated for this Mac")
+        let offered = shortlist(detail)
+        let isShort = !offered.isEmpty && !showsAllVersions
+        // A version chosen from the whole list stays in sight when the list is shortened again.
+        let shown = isShort ? detail.variants.filter { variant in variant.id == selectedVariant || offered.contains { $0.id == variant.id } } : detail.variants
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(isShort ? "Good choices for this Mac" : "All versions, rated for this Mac")
                 .font(.headline)
-            Text("Smaller versions are faster and use less memory, at some cost in answer quality. Select one to see how it will run.")
+                .explained(.version)
+            Text(isShort
+                 ? "The same model at different levels of compression. Smaller versions are faster and use less memory, at some cost in answer quality."
+                 : "Smaller versions are faster and use less memory, at some cost in answer quality. Select one to see how it will run.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 0) {
-                ForEach(detail.variants) { variant in
+                ForEach(shown) { variant in
                     VariantRow(
                         variant: variant, model: detail.model, title: title(variant, in: detail),
-                        isRecommended: variant.id == recommendedID,
+                        role: offered.first { $0.id == variant.id }?.role ?? (variant.id == recommendedID ? .recommended : nil),
                         isSelected: variant.id == selectedVariant
                     )
                     .contentShape(Rectangle())
                     .onTapGesture { selectedVariant = variant.id }
-                    if variant.id != detail.variants.last?.id { Divider() }
+                    if variant.id != shown.last?.id { Divider() }
                 }
             }
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+            if !offered.isEmpty {
+                Button(showsAllVersions ? "Show Only the Good Choices" : "Show All \(detail.variants.count) Versions") {
+                    showsAllVersions.toggle()
+                }
+                .buttonStyle(.link)
+                .padding(.top, 2)
+            }
         }
     }
 
@@ -645,7 +746,8 @@ private struct VariantRow: View {
     let variant: ModelVariant
     let model: RepoModel
     let title: String
-    let isRecommended: Bool
+    /// Why it is among the versions offered first, when it is.
+    let role: VersionRole?
     let isSelected: Bool
 
     var body: some View {
@@ -657,11 +759,16 @@ private struct VariantRow: View {
                         .font(.body.weight(.medium))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    if isRecommended {
+                    if role == .recommended {
                         Label("Recommended", systemImage: "star.fill")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.yellow)
                             .labelStyle(.titleAndIcon)
+                    } else if let role {
+                        Text(role.label)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
                 Text(subtitle)

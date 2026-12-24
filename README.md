@@ -125,13 +125,20 @@ little longer while the model loads into memory.
 
 ## Getting around
 
-SpeedRacer has one window. The buttons at its top turn it to one of six views: **Chat**,
-**Images**, **Workflows**, **Automations**, **Models** and **Image Models**. Each view has a list in
-the sidebar on the left and its content on the right. The View menu has the same six, with ⌘1 to ⌘6.
+SpeedRacer has one window. The buttons at its top turn it to **Chat**, **Images**, **Workflows**,
+**Automations** or **Models**. Each view has a list in the sidebar on the left and its content on
+the right.
+
+**Models** holds both kinds of model. At the top of its sidebar, **For Chat** lists the models that
+write and **For Pictures** lists the ones that draw (this guide calls that second view **Image
+Models**). The View menu has all six views, with ⌘1 to ⌘6.
 
 A view you leave stays as it was: a message you had started, a search and its results, and how far
 you had scrolled are all there when you come back. What is under way carries on meanwhile, whether
 that is an answer, a picture, a download or a workflow.
+
+**Words you don't know.** A small ⓘ beside a word such as *parameters*, *context size* or *version*
+shows what it means in a few sentences. Help → **Glossary** lists them all.
 
 ## Chat
 
@@ -175,8 +182,9 @@ Click **Models** at the top of the window, or choose View → **Models** (⌘5).
 ### Find a model
 
 - **Hugging Face** lists its 50 most-downloaded models in GGUF, the format the engine runs. Type in
-  the search box and the list updates as you type. Tick **Only models that fit this Mac** to hide the
-  rest.
+  the search box and the list updates as you type. **Only models that fit this Mac** is ticked to
+  begin with, and a line under the list says how many it hides: click **Show** there to see them.
+  While no model is selected, the right side explains how to choose one.
 - **See what a model is for.** Publishers tag their models on Hugging Face: *Text Generation*,
   *Image-Text-to-Text*, *Image-to-Image* and so on. SpeedRacer shows the tag beside the model's
   name. Point at it to see what it means; the model's page adds what SpeedRacer can do with that
@@ -187,12 +195,15 @@ Click **Models** at the top of the window, or choose View → **Models** (⌘5).
   one.
 - **Ollama Library** has no search: type a model's exact name the way Ollama writes it, such as
   `llama3.2:3b`, and press Return.
-- **Select a model** to see every version of it rated for your Mac, with the memory it needs, the
-  speed to expect and what each version gives up in quality. Smaller versions are faster and use
-  less memory, at some cost in answer quality. One is usually marked **Recommended for this Mac**:
-  the best quality that stays quick and comfortable in memory. If no version is quick, the one
-  marked can be slow or a tight fit, so check its rating. If nothing worth running fits, none is
-  marked and an orange note says why.
+- **Select a model** to see how it would run on your Mac. A model is published in many versions,
+  often twenty or more, that differ in how far they are compressed. SpeedRacer shows up to three
+  under **Good choices for this Mac**: the one it recommends, a smaller and faster one, and the
+  highest quality that still runs well. Each has the memory it needs, the speed to expect and what
+  it gives up in quality. **Show All Versions** lists the rest.
+- One version is usually marked **Recommended for this Mac**: the best quality that stays quick and
+  comfortable in memory. If no version is quick, the one marked can be slow or a tight fit, so check
+  its rating. If nothing worth running fits, none is marked, every version is listed, and an orange
+  note says why.
 - **Click Download** in the box at the top, or on the row of the version you want. Downloads carry
   on if you close the window. If one fails, **Retry** continues where it stopped. A download cut
   short by quitting SpeedRacer starts over.
@@ -263,21 +274,22 @@ Open SpeedRacer → **Settings…** (⌘,).
   <img src="docs/images/settings-model.png" width="480" alt="The Model tab in Settings: a Style menu set to Balanced, sliders for temperature, top-p, top-k, min-p and repeat penalty, a switch to give the same answer every time, and the loading options.">
 </p>
 
-- **Style**: **Precise**, **Balanced** (the default) or **Creative**. It sets Temperature, Top-p,
-  Top-k and Min-p together; move one of those yourself and the style shows **Custom**. **Repeat
-  penalty** is set on its own. Point at a slider to see what it does.
+- **Style**: **Precise**, **Balanced** (the default) or **Creative**, with a line saying what each
+  suits. A style is all most people need. **Adjust by Hand** opens the sliders behind it: a style
+  sets Temperature, Top-p, Top-k and Min-p together; move one of those yourself and the style shows
+  **Custom**. **Repeat penalty** is set on its own. Point at a slider to see what it does.
 - **Give the same answer every time** fixes a **Seed**, so the same chat with the same settings gets
   the same answer.
 - **Context size** (2K to 64K tokens, 8K by default) is how much of the conversation the model can
   keep in mind. More takes more memory.
-- **Run on the GPU** is on by default. The ratings assume it: without it a model runs several times
-  slower.
-- **CPU threads**, and **Keep the model in memory**, which asks macOS not to compress the model or
-  swap it out.
+- **How the Model Is Loaded** opens three settings few people need. **Run on the GPU** is on by
+  default, and the ratings assume it: without it a model runs several times slower. **CPU threads**
+  matters only then. **Keep the model in memory** asks macOS not to compress the model or swap it
+  out.
 - **Restore Defaults** puts this tab back the way a new install has it.
 
-Word choice, thinking and reply length apply from your next message. A change under Loading reloads
-the model before your next message. Automations and workflows use the loading settings too, except
+Word choice, thinking and reply length apply from your next message. A change to context size or to
+how the model is loaded reloads the model before your next message. Automations and workflows use the loading settings too, except
 context size. An automation's word choice is set by SpeedRacer for dependable tool use. A workflow
 follows your word choice, and each step that writes has its own switch for thinking, under **More
 options**.
@@ -302,8 +314,9 @@ They need macOS 26 or later.
 
 1. Click **Install Image Engine**. SpeedRacer downloads stable-diffusion.cpp, about 50 MB from the
    project's releases on GitHub, checked against its published checksum.
-2. Click **Browse Image Models…**. Search, select a model and click **Download**. Each file is rated
-   **Fits**, **Tight fit** or **Too large** for your Mac's memory, and one is recommended. The **Every
+2. Click **Browse Image Models…**. Search, select a model and click **Download**. The file that suits
+   your Mac is shown at the top of the model's page, rated **Fits**, **Tight fit** or **Too large**
+   for its memory; **Show All Files** lists the others. The **Every
    Kind** menu under the search box lists only models that make pictures, or only those that change
    one and keep its person and scene.
    A good first model is **FLUX.2 klein 4B**: search for `flux.2 klein`, choose a 4B one, and
@@ -664,7 +677,7 @@ with several parts. Larger models, or thinking turned on, do better.
 | Keys | What they do |
 | --- | --- |
 | ⌘N | New chat |
-| ⌘1 to ⌘6 | Turn the window to Chat, Images, Workflows, Automations, Models or Image Models |
+| ⌘1 to ⌘6 | Turn the window to Chat, Images, Workflows, Automations, Models (for chat) or Models (for pictures) |
 | ⌘, | Open Settings |
 | Return | Start a new line in a message and in a workflow's boxes. In Images, make the picture |
 | Option-Return | Start a new line in a picture's prompt |

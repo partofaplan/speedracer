@@ -281,11 +281,27 @@ extension WorkflowCenterTests {
             // The buttons at the top, pressed as a click presses them.
             func find(in view: NSView) -> NSSegmentedControl? { (view as? NSSegmentedControl) ?? view.subviews.lazy.compactMap(find).first }
             let buttons = try #require(window.toolbar?.items.lazy.compactMap { $0.view.flatMap(find) }.first)
-            #expect(buttons.segmentCount == AppSection.allCases.count && buttons.selectedSegment == AppSection.allCases.count - 1)
+            // Chat models and image models are behind one button, which is the one lit for either.
+            #expect(buttons.segmentCount == 5 && (0..<5).map { buttons.label(forSegment: $0) } == ["Chat", "Images", "Workflows", "Automations", "Models"])
+            #expect(app.section == .imageModels && buttons.selectedSegment == 4)
             buttons.selectedSegment = 2
             #expect(buttons.sendAction(buttons.action, to: buttons.target))
             try await settle()
             #expect(app.section == .workflows && window.title == "Workflows")
+            // It leads back to whichever kind of model was looked at last.
+            buttons.selectedSegment = 4
+            #expect(buttons.sendAction(buttons.action, to: buttons.target))
+            try await settle()
+            #expect(app.section == .imageModels && window.title == "Image Models")
+            app.show(.models)
+            try await settle()
+            #expect(buttons.selectedSegment == 4)
+            buttons.selectedSegment = 0
+            #expect(buttons.sendAction(buttons.action, to: buttons.target))
+            buttons.selectedSegment = 4
+            #expect(buttons.sendAction(buttons.action, to: buttons.target))
+            try await settle()
+            #expect(app.section == .models && window.title == "Models")
             app.show(.chat)
             try await settle()
             #expect(buttons.selectedSegment == 0)

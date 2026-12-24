@@ -239,6 +239,41 @@ private func llamaHeader() -> GGUFBuilder {
         #expect(estimator.recommend(variants) == "Q5_K_M")
     }
 
+    @Test func everyWordInTheGlossaryIsExplainedBriefly() {
+        for term in Term.allCases {
+            // Short enough to read in the little window beside an info button, and a sentence or more.
+            #expect(!term.title.isEmpty && term.explanation.hasSuffix("."), "\(term)")
+            #expect((80...330).contains(term.explanation.count), "\(term): \(term.explanation.count) characters")
+        }
+        #expect(Set(Term.allCases.map(\.title)).count == Term.allCases.count)
+    }
+
+    @Test func offersThreeVersionsOutOfMany() {
+        let variants: [(id: String, spec: ModelSpec)] = [
+            ("Q2_K", llama8B("Q2_K", gigabytes: 3.18)),
+            ("Q3_K_M", llama8B("Q3_K_M", gigabytes: 4.02)),
+            ("Q4_K_S", llama8B("Q4_K_S", gigabytes: 4.69)),
+            ("Q4_K_M", llama8B("Q4_K_M", gigabytes: 4.92)),
+            ("Q4_K_L", llama8B("Q4_K_L", gigabytes: 5.31)),
+            ("Q5_K_M", llama8B("Q5_K_M", gigabytes: 5.73)),
+            ("Q6_K", llama8B("Q6_K", gigabytes: 6.6)),
+            ("Q8_0", llama8B("Q8_0", gigabytes: 8.54)),
+            ("F32", llama8B("F32", gigabytes: 32.1)),
+        ]
+        // The usual 4-bit file a step down, the recommended one, and the most faithful that runs well: not the original, which gains nothing.
+        let offered = estimator.shortlist(variants)
+        #expect(offered.map(\.id) == ["Q4_K_M", "Q5_K_M", "Q8_0"])
+        #expect(offered.map(\.role) == [.smaller, .recommended, .larger])
+
+        // A model too big to be quick: the 4-bit file, one a step down, and nothing above it.
+        func big(_ quant: String, _ gigabytes: Double) -> (id: String, spec: ModelSpec) {
+            (quant, ModelSpec(bytes: Int64(gigabytes * 1e9), parameterCount: 32e9, quantization: Quantization.named(quant)))
+        }
+        #expect(estimator.shortlist([big("Q3_K_M", 15.9), big("Q4_K_M", 19.9), big("Q8_0", 34.8)]).map(\.id) == ["Q3_K_M", "Q4_K_M"])
+        // Nothing to recommend, nothing to offer first.
+        #expect(estimator.shortlist([big("Q2_K", 60)]).isEmpty)
+    }
+
     @Test func recommendsFourBitWhenNothingIsFast() {
         func model(_ quant: String, _ gigabytes: Double) -> ModelSpec {
             ModelSpec(bytes: Int64(gigabytes * 1e9), parameterCount: 32e9, quantization: Quantization.named(quant))

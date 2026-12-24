@@ -78,9 +78,10 @@ private struct ImageHardwareSummary: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(state.hardware.summary)
                     .font(.headline)
-                Text("About \(ByteFormat.gigabytes(state.hardware.modelBudgetBytes, decimals: 0)) is available to a model. SpeedRacer runs Stable Diffusion 1.5, 2 and SDXL models, which come as one file, and Z-Image Turbo, FLUX.1, FLUX.2 klein and FLUX.3 Klein, whose shared parts it fetches for you. To change a picture and keep the person in it, look for FLUX.2 klein, FLUX.3 Klein, FLUX.1 Kontext or Qwen Image Edit.")
+                    .explained(.memory)
+                Text("An image model can use about \(ByteFormat.gigabytes(state.hardware.modelBudgetBytes, decimals: 0)) of this Mac's memory. SpeedRacer lists the kinds it can run and fetches the shared parts some of them need.")
                     .foregroundStyle(.secondary)
-                    .lineLimit(4)
+                    .lineLimit(3)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -370,8 +371,7 @@ struct ImageHubPane: View {
                     ImageModelDetailView(model: model, config: config)
                         .id(model.id)
                 } else {
-                    ContentUnavailableView("Select a model", systemImage: "cursorarrow.click",
-                                           description: Text("See which of its files this Mac can run before downloading."))
+                    ImageChoosingGuide()
                 }
             }
             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
@@ -496,6 +496,47 @@ private struct ImageRepoModelRow: View {
 
 // MARK: - Detail
 
+/// Beside a list of image models while none is chosen: how to choose one, for someone who has not done it before.
+private struct ImageChoosingGuide: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Choosing an image model")
+                        .font(.title3.weight(.semibold))
+                    Text("Select one in the list to see whether this Mac can run it before you download anything.")
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                point("paintbrush", "Makes pictures, or changes them",
+                      "Most models draw from a prompt. To change a picture and keep the person and scene in it, choose Changes Pictures under the search box.")
+                point("bolt", "Quick or detailed",
+                      "A model named Turbo, Lightning or Schnell draws in a few steps and is several times quicker. The others take 20 steps or more.")
+                point("star", "Then take the starred file",
+                      "SpeedRacer stars the file that suits this Mac. If the model needs shared parts, it fetches those too.")
+            }
+            .padding(24)
+            .frame(maxWidth: 460, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func point(_ symbol: String, _ title: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .frame(width: 26)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(text)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 struct ImageModelDetailView: View {
     @Environment(AppState.self) private var state
     let model: RepoModel
@@ -504,6 +545,8 @@ struct ImageModelDetailView: View {
     @ViewState private var detail: ImageModelDetail?
     @ViewState private var error: String?
     @ViewState private var selectedVariant: ImageVariant.ID?
+    /// Whether every file is listed, and not only the one to get.
+    @ViewState private var showsAllFiles = false
 
     private var recommendedID: String? {
         guard let detail else { return nil }
@@ -645,25 +688,43 @@ struct ImageModelDetailView: View {
             : "It draws in about \(recipe.steps) steps."
     }
 
-    private func variantList(_ detail: ImageModelDetail) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Files SpeedRacer can run")
-                .font(.headline)
-            Text("Different files are different precisions or editions of the model. Select one to see how it fits.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            VStack(spacing: 0) {
-                ForEach(detail.variants) { variant in
-                    ImageVariantRow(variant: variant, model: detail.model,
-                                    isRecommended: variant.id == recommendedID, isSelected: variant.id == selectedVariant)
-                        .contentShape(Rectangle())
-                        .onTapGesture { selectedVariant = variant.id }
-                    if variant.id != detail.variants.last?.id { Divider() }
+    @ViewBuilder private func variantList(_ detail: ImageModelDetail) -> some View {
+        // A model often comes as eight files or more. The one to get is already shown above, so the rest wait to be asked for.
+        let canShorten = detail.variants.count > 4 && recommendedID != nil
+        if canShorten, !showsAllFiles, selectedVariant == recommendedID {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("This model is published as \(detail.variants.count) files, more or less compressed. The one above suits this Mac.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Show All \(detail.variants.count) Files") { showsAllFiles = true }
+                    .buttonStyle(.link)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Files SpeedRacer can run")
+                    .font(.headline)
+                Text("Different files are different precisions or editions of the model. Select one to see how it fits.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                VStack(spacing: 0) {
+                    ForEach(detail.variants) { variant in
+                        ImageVariantRow(variant: variant, model: detail.model,
+                                        isRecommended: variant.id == recommendedID, isSelected: variant.id == selectedVariant)
+                            .contentShape(Rectangle())
+                            .onTapGesture { selectedVariant = variant.id }
+                        if variant.id != detail.variants.last?.id { Divider() }
+                    }
+                }
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+                if canShorten, selectedVariant == recommendedID {
+                    Button("Show Only the Recommended File") { showsAllFiles = false }
+                        .buttonStyle(.link)
+                        .padding(.top, 2)
                 }
             }
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
         }
     }
 

@@ -330,8 +330,8 @@ struct WelcomeView: View {
                     .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
 
                 VStack(alignment: .leading, spacing: 14) {
-                    step(done: state.engineBinary != nil, title: "Engine") { engineStep }
-                    step(done: state.selectedModel != nil, title: "Model") { modelStep }
+                    step(done: state.engineBinary != nil, title: "1. Engine", term: .engine) { engineStep }
+                    step(done: state.selectedModel != nil, title: "2. Model", term: .model) { modelStep }
                 }
                 if state.canSend {
                     Text("Ready. Type a message below.")
@@ -344,14 +344,14 @@ struct WelcomeView: View {
         }
     }
 
-    private func step(done: Bool, title: String, @ViewBuilder content: () -> some View) -> some View {
+    private func step(done: Bool, title: String, term: Term, @ViewBuilder content: () -> some View) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: done ? "checkmark.circle.fill" : "circle")
                 .font(.title3)
                 .foregroundStyle(done ? Color.green : Color.secondary)
                 .frame(width: 30)
             VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.headline)
+                Text(title).font(.headline).explained(term)
                 content()
             }
             Spacer(minLength: 0)
@@ -377,7 +377,7 @@ struct WelcomeView: View {
                 VerdictBadge(estimate: state.estimate(model.spec), showsSpeed: true)
             }
         } else if state.chatModels.isEmpty {
-            Text("Pick a model from Hugging Face, the Ollama library, or any repository you add. Each one is rated for this Mac before you download it.")
+            Text("A model is the file that writes the answers. Pick one from Hugging Face or the Ollama library: each is rated for this Mac before you download it, and the version that suits it is starred.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Browse Models…") { state.show(.models) }

@@ -60,20 +60,28 @@ private struct ChatSettings: View {
 /// How the model chooses its words, and how the engine loads it.
 struct ModelSettings: View {
     @Environment(AppState.self) private var state
+    /// The sliders behind a style and the loading switches are for those who know what they want from them.
+    @ViewState private var showsSliders = false
+    @ViewState private var showsLoading = false
 
     var body: some View {
         @Bindable var state = state
+        let chosen = AnswerStyle.matching(state.settings.generation)
         Form {
             Section {
                 Picker("Style", selection: style) {
                     ForEach(AnswerStyle.allCases) { style in
                         Text(style.label).tag(AnswerStyle?.some(style))
                     }
-                    if AnswerStyle.matching(state.settings.generation) == nil {
+                    if chosen == nil {
                         Divider()
                         Text("Custom").tag(AnswerStyle?.none)
                     }
                 }
+                Text(chosen?.summary ?? "Set by hand with the sliders below.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                DisclosureGroup("Adjust by Hand", isExpanded: slidersShown) {
                 TuningSlider(title: "Temperature", value: $state.settings.generation.temperature, range: 0...2, step: 0.05,
                              help: "How adventurous the wording is. Low gives steady, predictable answers; high gives varied ones, and past about 1.3 they start to ramble.")
                 TuningSlider(title: "Top-p", value: $state.settings.generation.topP, range: 0.05...1, step: 0.05, offValue: 1,
@@ -84,10 +92,11 @@ struct ModelSettings: View {
                              help: "Drops any word less than this fraction as likely as the likeliest one. 0 switches it off.")
                 TuningSlider(title: "Repeat penalty", value: $state.settings.generation.repeatPenalty, range: 1...1.5, step: 0.01, offValue: 1,
                              help: "Discourages words the model has just used. Raise it a little if answers loop or repeat themselves; too much makes the wording strained. 1 switches it off.")
+                }
             } header: {
-                Text("Word choice")
+                Text("Word choice").explained(.wordChoice)
             } footer: {
-                Text("The model picks each next word from a list of likely ones. Temperature sets how readily it takes a less likely word; top-p, top-k and min-p shorten the list it picks from. A style sets all four. These apply from your next message.")
+                Text("How predictable or varied the model's wording is. A style is all most people need, and it applies from your next message.")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -100,22 +109,29 @@ struct ModelSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                Picker("Context size", selection: $state.settings.contextSize) {
+                Picker(selection: $state.settings.contextSize) {
                     ForEach(AppSettings.contextChoices, id: \.self) { size in
                         Text("\(Format.context(size)) tokens").tag(size)
                     }
+                } label: {
+                    Text("Context size").explained(.context)
                 }
-                Toggle("Run on the GPU", isOn: $state.settings.loading.usesGPU)
-                Picker("CPU threads", selection: $state.settings.loading.threads) {
-                    ForEach(threadChoices, id: \.self) { count in
-                        Text(threadLabel(count)).tag(count)
+                DisclosureGroup("How the Model Is Loaded", isExpanded: $showsLoading) {
+                    Toggle("Run on the GPU", isOn: $state.settings.loading.usesGPU)
+                    Picker("CPU threads", selection: $state.settings.loading.threads) {
+                        ForEach(threadChoices, id: \.self) { count in
+                            Text(threadLabel(count)).tag(count)
+                        }
                     }
+                    Toggle("Keep the model in memory", isOn: $state.settings.loading.keepsInMemory)
+                    Text("The ratings in Models assume the GPU. Without it a model runs several times slower, and that is when the thread count matters. Keeping the model in memory stops macOS from compressing or swapping it out while other apps are busy.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                Toggle("Keep the model in memory", isOn: $state.settings.loading.keepsInMemory)
             } header: {
-                Text("Loading")
+                Text("Memory")
             } footer: {
-                Text("Context size is how much conversation the model keeps in mind: larger sizes use more memory, which the ratings in the model browser take into account. Those ratings assume the GPU; without it a model runs several times slower, and that is when the thread count matters. Keeping the model in memory stops macOS from compressing or swapping it out while other apps are busy. A change here reloads the model before your next message.")
+                Text("Context size is how much conversation the model keeps in mind. Larger sizes use more memory, which the ratings in Models take into account. A change here reloads the model before your next message.")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -124,6 +140,12 @@ struct ModelSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// The sliders are in sight whenever they say something a style does not: after they were opened, or set by hand.
+    private var slidersShown: Binding<Bool> {
+        Binding(get: { showsSliders || AnswerStyle.matching(state.settings.generation) == nil || state.settings.generation.repeatPenalty != AppSettings().generation.repeatPenalty },
+                set: { showsSliders = $0 })
     }
 
     private var style: Binding<AnswerStyle?> {

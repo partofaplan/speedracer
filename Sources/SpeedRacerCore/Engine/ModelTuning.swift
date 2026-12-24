@@ -76,6 +76,15 @@ public enum AnswerStyle: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// What answers in this style are like, and what it suits.
+    public var summary: String {
+        switch self {
+        case .precise: return "Steady and predictable. For facts, code and instructions."
+        case .balanced: return "A little variety without wandering. For everyday questions."
+        case .creative: return "Varied and less expected. For stories, names and ideas."
+        }
+    }
+
     private var values: (temperature: Double, topP: Double, topK: Int, minP: Double) {
         switch self {
         case .precise: return (0.2, 0.9, 40, 0.05)

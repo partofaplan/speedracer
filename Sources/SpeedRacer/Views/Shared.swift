@@ -235,9 +235,10 @@ struct HardwareSummary: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(state.hardware.summary)
                     .font(.headline)
+                    .explained(.memory)
                 // No fixedSize here: inside a split view it makes the whole window demand the text's
                 // height at its narrowest width, which pushes the content out of view.
-                Text("About \(ByteFormat.gigabytes(state.hardware.modelBudgetBytes, decimals: 0)) is available to a model. \(state.estimator.capacitySummary)")
+                Text("A model can use about \(ByteFormat.gigabytes(state.hardware.modelBudgetBytes, decimals: 0)) of this Mac's memory. \(state.estimator.capacitySummary)")
                     .foregroundStyle(.secondary)
                     .lineLimit(3)
                 if showsBasis {

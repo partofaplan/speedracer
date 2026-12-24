@@ -6,7 +6,7 @@ public struct HuggingFaceRepository: ModelRepository {
 
     public init(config: RepositoryConfig) { self.config = config }
 
-    public var searchPrompt: String { "Search GGUF models, e.g. “llama 8b” or “qwen coder”" }
+    public var searchPrompt: String { "Search models, e.g. “llama 8b” or “qwen coder”" }
 
     var base: String {
         var text = config.location.trimmingCharacters(in: .whitespacesAndNewlines)
