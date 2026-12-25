@@ -44,7 +44,7 @@ public enum WebRequestParser {
     }
 
     public static let headerLimit = 16 * 1024
-    /// A message or a prompt is all a body ever holds.
+    /// A body holds a message, a prompt, or a photo that the page has made small enough before sending it.
     public static let bodyLimit = 1 << 20
 
     public static func parse(_ received: Data) -> Outcome {

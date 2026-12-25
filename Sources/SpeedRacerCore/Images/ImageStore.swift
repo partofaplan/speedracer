@@ -1,6 +1,7 @@
 import Foundation
 
-/// A picture or a clip the app made, with what it takes to make it again.
+/// A picture or a clip the app made, with what it takes to make it again. Or a picture of the user's own that was
+/// added to the gallery to make others from: see `addedName`.
 public struct GeneratedImage: Codable, Identifiable, Hashable, Sendable {
     public var id = UUID()
     public var date = Date()
@@ -10,6 +11,9 @@ public struct GeneratedImage: Codable, Identifiable, Hashable, Sendable {
     public var modelPath: String
     /// How long it took to make.
     public var seconds: Double?
+    /// For a picture of the user's own that was added to the gallery: the name its file had, without the ending.
+    /// `nil` for one that was made here. An added picture has no prompt, settings or model.
+    public var addedName: String?
 
     public init(request: ImageRequest, modelName: String, modelPath: String, seconds: Double? = nil) {
         self.request = request
@@ -17,6 +21,21 @@ public struct GeneratedImage: Codable, Identifiable, Hashable, Sendable {
         self.modelPath = modelPath
         self.seconds = seconds
     }
+
+    /// A picture of the user's own, of this size, to keep in the gallery.
+    public init(added name: String, width: Int, height: Int) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.init(request: ImageRequest(prompt: "", width: width, height: height, steps: 0, guidance: 0, seed: 0), modelName: "", modelPath: "")
+        addedName = name.isEmpty ? Self.plainName : String(name.prefix(120))
+    }
+
+    /// What an added picture is called when its file had no name to go by.
+    public static let plainName = "Photo"
+
+    public var isAdded: Bool { addedName != nil }
+
+    /// What stands for it in words: the prompt it was made from, or the name of a picture that was added.
+    public var title: String { addedName ?? request.prompt }
 
     /// The picture. For a clip, its first frame, which stands for it wherever a picture is shown.
     public var fileURL: URL { ImageStore.pictureFile(id) }
@@ -35,10 +54,10 @@ public struct GeneratedImage: Codable, Identifiable, Hashable, Sendable {
     /// The picture that something made from this one starts with: the picture itself, or a clip's last frame.
     public var startingFileURL: URL { lastFrameURL ?? fileURL }
 
-    /// A name for the picture when it is saved somewhere else: the start of its prompt.
+    /// A name for the picture when it is saved somewhere else: the start of its prompt, or of the name it was added under.
     public var suggestedFileName: String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " -_"))
-        let words = String(request.prompt.unicodeScalars.filter { allowed.contains($0) })
+        let words = String(title.unicodeScalars.filter { allowed.contains($0) })
             .split(separator: " ").prefix(8).joined(separator: " ")
         let name = String(words.prefix(60)).trimmingCharacters(in: .whitespaces)
         return (name.isEmpty ? (isClip ? "Clip" : "Picture") : name) + (isClip ? ".mp4" : ".png")

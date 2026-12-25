@@ -244,4 +244,121 @@ private func pixel(_ data: Data, x: Int, y: Int) throws -> [UInt8] {
         // Nine steps at three seconds each, and the ten seconds around them.
         #expect(abs(expected - 37) < 0.5)
     }
+
+    // MARK: A picture of the user's own
+
+    /// The quartered picture as a camera writes one: a JPEG file that says which way up it was taken, and where.
+    private func photo(width: Int, height: Int, turn: Int = 1) throws -> Data {
+        let source = try #require(CGImageSourceCreateWithData(try quartered(width: width, height: height) as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let output = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil))
+        let facts: [CFString: Any] = [
+            kCGImagePropertyOrientation: turn,
+            kCGImageDestinationLossyCompressionQuality: 0.95,
+            kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 41.25, kCGImagePropertyGPSLatitudeRef: "N",
+                                            kCGImagePropertyGPSLongitude: 95.93, kCGImagePropertyGPSLongitudeRef: "W"] as [CFString: Any],
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "Camera Maker", kCGImagePropertyTIFFModel: "Camera 9"] as [CFString: Any],
+        ]
+        CGImageDestinationAddImage(destination, image, facts as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+        return output as Data
+    }
+
+    private func facts(of data: Data) throws -> [CFString: Any] {
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        return try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+    }
+
+    /// Whether a pixel is nearer to a colour than to any other of the four, which a JPEG's own smudging leaves it.
+    private func isNear(_ pixel: [UInt8], _ colour: [UInt8]) -> Bool {
+        zip(pixel, colour).allSatisfy { abs(Int($0) - Int($1)) < 60 }
+    }
+
+    @Test func aLargePhotoIsKeptAtTheSizeTheModelsDraw() throws {
+        // Twelve million pixels, as a phone takes them.
+        let ready = try ImageBasisPicture.prepared(try photo(width: 4032, height: 3024))
+        #expect(ready.width * ready.height <= ImageBasisPicture.pixelLimit && ready.width * ready.height > 900_000)
+        #expect(ready.width % 16 == 0 && ready.height % 16 == 0)
+        #expect(abs(Double(ready.width) / Double(ready.height) - 4.0 / 3) < 0.03)
+        let size = try #require(ImageBasisPicture.size(of: ready.png))
+        #expect(size == (ready.width, ready.height))
+        // Nothing is turned or mirrored on the way.
+        #expect(isNear(try pixel(ready.png, x: 20, y: 20), [255, 0, 0]))
+        #expect(isNear(try pixel(ready.png, x: ready.width - 20, y: 20), [0, 255, 0]))
+        #expect(isNear(try pixel(ready.png, x: 20, y: ready.height - 20), [0, 0, 255]))
+        #expect(isNear(try pixel(ready.png, x: ready.width - 20, y: ready.height - 20), [255, 255, 255]))
+    }
+
+    @Test func aSmallPictureIsNotMadeLarger() throws {
+        let ready = try ImageBasisPicture.prepared(try quartered(width: 640, height: 480))
+        #expect((ready.width, ready.height) == (640, 480))
+        // A few pixels go from two edges where a side is not a multiple of sixteen.
+        let odd = try ImageBasisPicture.prepared(try quartered(width: 700, height: 500))
+        #expect((odd.width, odd.height) == (688, 496))
+        #expect(try pixel(odd.png, x: 5, y: 5) == [255, 0, 0])
+        #expect(try pixel(odd.png, x: 682, y: 490) == [255, 255, 255])
+    }
+
+    @Test func aPhotoTakenSidewaysIsTurnedUpright() throws {
+        // Held with the camera's top to the right: the file's rows are the picture's columns, which the file says with a 6.
+        let ready = try ImageBasisPicture.prepared(try photo(width: 800, height: 600, turn: 6))
+        #expect((ready.width, ready.height) == (592, 800))
+        // Turned a quarter clockwise: what was at the file's bottom left is at the top left.
+        #expect(isNear(try pixel(ready.png, x: 20, y: 20), [0, 0, 255]))
+        #expect(isNear(try pixel(ready.png, x: 570, y: 20), [255, 0, 0]))
+        #expect(isNear(try pixel(ready.png, x: 20, y: 780), [255, 255, 255]))
+        #expect(isNear(try pixel(ready.png, x: 570, y: 780), [0, 255, 0]))
+        // The copy is upright as it stands, and does not say otherwise.
+        #expect(((try facts(of: ready.png)[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1) == 1)
+    }
+
+    @Test func whereAndWithWhatAPhotoWasTakenIsNotKept() throws {
+        let taken = try photo(width: 800, height: 600)
+        #expect(try facts(of: taken)[kCGImagePropertyGPSDictionary] != nil)
+        #expect(taken.range(of: Data("Camera Maker".utf8)) != nil)
+        let ready = try ImageBasisPicture.prepared(taken)
+        let kept = try facts(of: ready.png)
+        #expect(kept[kCGImagePropertyGPSDictionary] == nil && kept[kCGImagePropertyTIFFDictionary] == nil)
+        // The system reads a PNG's size and colours back under this heading. Nothing a camera wrote is there.
+        let read = (kept[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]).keys
+        #expect(Set(read).isSubset(of: [kCGImagePropertyExifColorSpace, kCGImagePropertyExifPixelXDimension, kCGImagePropertyExifPixelYDimension]))
+        #expect(ready.png.range(of: Data("Camera Maker".utf8)) == nil && ready.png.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    @Test func whatIsNotAPictureOrTooSmallIsTurnedDown() throws {
+        #expect(throws: EngineError.self) { try ImageBasisPicture.prepared(Data("just words".utf8)) }
+        #expect(throws: EngineError.self) { try ImageBasisPicture.prepared(Data()) }
+        #expect(throws: EngineError.self) { try ImageBasisPicture.prepared(try quartered(width: 200, height: 40)) }
+        #expect(try ImageBasisPicture.prepared(try quartered(width: 64, height: 64)).width == 64)
+    }
+
+    @Test func aLongStripIsCutToAShapeAModelCanUse() throws {
+        #expect(ImageBasisPicture.keptSize(width: 12000, height: 300) == (1200, 288))
+        #expect(ImageBasisPicture.keptSize(width: 300, height: 12000) == (288, 1200))
+        #expect(ImageBasisPicture.keptSize(width: 1024, height: 1024) == (1024, 1024))
+        #expect(ImageBasisPicture.keptSize(width: 8192, height: 8192) == (1024, 1024))
+        // The middle of the strip is what is left.
+        let ready = try ImageBasisPicture.prepared(try quartered(width: 2000, height: 100))
+        #expect((ready.width, ready.height) == (400, 96))
+        #expect(try pixel(ready.png, x: 5, y: 5) == [255, 0, 0])
+        #expect(try pixel(ready.png, x: 395, y: 5) == [0, 255, 0])
+    }
+
+    @Test func anAddedPictureIsKeptWithItsNameAndNoPrompt() throws {
+        let added = GeneratedImage(added: "IMG_0042", width: 1184, height: 880)
+        #expect(added.isAdded && added.title == "IMG_0042" && added.request.prompt.isEmpty && !added.isClip)
+        #expect((added.request.width, added.request.height) == (1184, 880))
+        #expect(added.suggestedFileName == "IMG_0042.png")
+        #expect(GeneratedImage(added: "  ", width: 64, height: 64).title == GeneratedImage.plainName)
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        #expect(try decoder.decode(GeneratedImage.self, from: encoder.encode(added)) == added)
+
+        // One that was made here is not taken for one, and neither is one kept before pictures could be added.
+        let made = GeneratedImage(request: ImageRequest(prompt: "now by the window", width: 64, height: 64, steps: 4, guidance: 1, seed: 1), modelName: "m", modelPath: "/m")
+        #expect(!made.isAdded && made.title == "now by the window")
+        var fields = try #require(try JSONSerialization.jsonObject(with: encoder.encode(added)) as? [String: Any])
+        fields["addedName"] = nil
+        #expect(try decoder.decode(GeneratedImage.self, from: JSONSerialization.data(withJSONObject: fields)).isAdded == false)
+    }
 }

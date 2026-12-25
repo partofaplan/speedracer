@@ -79,7 +79,11 @@ enum PhonePage {
             </div>
             <form id="prompt-form">
               <textarea id="prompt" rows="3" placeholder="Describe the picture"></textarea>
-              <button id="make" type="submit" class="main">Make Picture</button>
+              <div class="row">
+                <button id="add-photo" type="button">Start From a Photo</button>
+                <button id="make" type="submit" class="main">Make Picture</button>
+              </div>
+              <input id="photo" type="file" accept="image/*" hidden>
             </form>
             <p id="picture-problem" class="problem" hidden></p>
             <section id="job" hidden>
@@ -177,6 +181,7 @@ enum PhonePage {
         #composer textarea { max-height: 160px; }
         #pictures .scroll { padding-bottom: calc(env(safe-area-inset-bottom) + 16px); }
         #prompt-form { display: flex; flex-direction: column; gap: 8px; padding: 0 12px 10px; }
+        #prompt-form .row { margin-top: 0; }
         #start { display: flex; align-items: center; gap: 10px; margin: 0 12px 8px; padding: 8px; border-radius: 12px; background: var(--card); font-size: 15px; }
         #start img { width: 48px; height: 48px; object-fit: cover; border-radius: 8px; }
         #start span { flex: 1; }
@@ -612,7 +617,8 @@ enum PhonePage {
             $('viewer-picture').src = '/picture?id=' + picture.id;
           }
           $('viewer-prompt').textContent = picture.prompt;
-          const facts = [picture.model, picture.width + ' × ' + picture.height];
+          const facts = [picture.added ? 'A picture of your own' : picture.model, picture.width + ' × ' + picture.height];
+          $('viewer-prompt-again').hidden = !!picture.added;
           if (isClip) facts.push(Math.round(picture.clip * 10) / 10 + ' s long');
           if (picture.seconds) facts.push('made in ' + Math.round(picture.seconds) + ' seconds');
           $('viewer-facts').textContent = facts.join(' · ');
@@ -643,6 +649,76 @@ enum PhonePage {
           asked = await act('/api/pictures/make', { prompt });
         };
         $('stop-picture').onclick = () => act('/api/pictures/stop', {});
+
+        // A photo of the phone's own to start from
+
+        const photoPixels = 1024 * 1024;   // As many as the Mac keeps of a picture.
+        const photoBytes = 900 * 1024;     // The Mac takes no more than a megabyte at a time.
+
+        // The photo as a JPEG file small enough to send: turned upright and made no larger than the Mac keeps.
+        async function shrunk(file) {
+          const address = URL.createObjectURL(file);
+          try {
+            const image = new Image();
+            image.src = address;
+            await image.decode();
+            const scale = Math.min(1, Math.sqrt(photoPixels / (image.naturalWidth * image.naturalHeight)));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+            const paper = canvas.getContext('2d');
+            paper.fillStyle = '#fff';
+            paper.fillRect(0, 0, canvas.width, canvas.height);
+            paper.imageSmoothingQuality = 'high';
+            paper.drawImage(image, 0, 0, canvas.width, canvas.height);
+            for (const quality of [0.92, 0.8, 0.65, 0.5]) {
+              const made = await new Promise(done => canvas.toBlob(done, 'image/jpeg', quality));
+              if (made && made.size <= photoBytes) return made;
+            }
+            return null;
+          } finally {
+            URL.revokeObjectURL(address);
+          }
+        }
+
+        async function addPhoto(file) {
+          const button = $('add-photo');
+          const label = button.textContent;
+          button.disabled = true;
+          button.textContent = 'Adding…';
+          try {
+            // A browser that cannot read the picture sends it as it is, when it is small enough, for the Mac to read.
+            const ready = await shrunk(file).catch(() => null) || (file.size <= photoBytes ? file : null);
+            if (!ready) throw new Error('This phone could not make that picture small enough to send. Try another, or add it on the Mac.');
+            let response;
+            try {
+              response = await fetch('/api/pictures/add?name=' + encodeURIComponent(file.name || ''), {
+                method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-SpeedRacer': '1' }, body: ready,
+              });
+            } catch (error) {
+              setOffline(true);
+              throw new Error('The Mac did not answer.');
+            }
+            setOffline(false);
+            if (response.status === 401) { location.reload(); return; }
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error || 'That did not work.');
+            await refreshPictures();
+            $('pictures').querySelector('.scroll').scrollTop = 0;
+          } catch (error) {
+            show($('picture-problem'), error.message);
+          } finally {
+            button.disabled = false;
+            button.textContent = label;
+          }
+        }
+        $('add-photo').onclick = () => $('photo').click();
+        $('photo').onchange = () => {
+          const file = $('photo').files[0];
+          // So that choosing the same photo again is still a change.
+          $('photo').value = '';
+          if (file) addPhoto(file);
+        };
         $('picture-model').onchange = () => { if ($('picture-model').value) act('/api/pictures/model', { id: $('picture-model').value }); };
         $('shape').onchange = () => act('/api/pictures/shape', { shape: $('shape').value });
         $('length').onchange = () => act('/api/pictures/length', { seconds: Number($('length').value) });

@@ -18,6 +18,7 @@ struct SpeedRacerApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 NewChatCommand()
+                AddPhotoCommand()
             }
             CommandGroup(after: .sidebar) {
                 SectionCommands()
@@ -58,6 +59,21 @@ private struct NewChatCommand: View {
             openWindow(id: "main")
         }
         .keyboardShortcut("n")
+    }
+}
+
+/// The File menu's way to start from a picture of the user's own, from any view.
+private struct AddPhotoCommand: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Add a Photo to Images…") {
+            AppState.shared.show(.images)
+            openWindow(id: "main")
+            PictureImport.choose()
+        }
+        .keyboardShortcut("o")
+        .help(PictureImport.help)
     }
 }
 

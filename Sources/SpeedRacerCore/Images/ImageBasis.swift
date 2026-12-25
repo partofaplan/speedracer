@@ -181,9 +181,18 @@ public enum ImageBasisPicture {
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         if image.width == width, image.height == height { return data }
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        return png(of: image, filling: width, by: height)
+    }
+
+    /// The picture as a PNG file of `width` by `height`, scaled to fill it with whatever hangs over the edges cut off evenly.
+    /// Whatever shows through a picture is white. Only the pixels go into the file: nothing of what a camera wrote about them.
+    private static func png(of image: CGImage, filling width: Int, by height: Int) -> Data? {
+        guard image.width > 0, image.height > 0,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         let scale = max(Double(width) / Double(image.width), Double(height) / Double(image.height))
         let scaled = CGSize(width: Double(image.width) * scale, height: Double(image.height) * scale)
         context.interpolationQuality = .high
@@ -194,6 +203,62 @@ public enum ImageBasisPicture {
         guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(destination, fitted, nil)
         return CGImageDestinationFinalize(destination) ? output as Data : nil
+    }
+
+    /// A picture of the user's own, made ready to be kept in the gallery and started from.
+    public struct Prepared: Equatable, Sendable {
+        public var png: Data
+        public var width: Int
+        public var height: Int
+    }
+
+    /// The most pixels that are kept of a picture from elsewhere: as many as the models here draw. A model that is shown
+    /// a larger one takes longer over it and needs more memory, and draws nothing better for it.
+    public static let pixelLimit = 1024 * 1024
+    /// The least a picture's sides can be, which is the least the engine draws.
+    public static let leastSide = 64
+    /// The most pixels of a file that is read at all. A small file can claim to hold a picture that would fill the Mac's memory.
+    static let readLimit = 250_000_000
+
+    /// The size a picture of `width` by `height` is kept at: no more than `pixelLimit` pixels in the same proportions, and
+    /// never larger than it was. Both sides are multiples of 16, which every model here can take, so a few pixels may go from two edges.
+    /// A strip more than four times as long as it is wide is cut to that, which is already longer than any shape a model draws.
+    public static func keptSize(width: Int, height: Int) -> (width: Int, height: Int) {
+        let (width, height) = (min(width, height * 4), min(height, width * 4))
+        let scale = min(1, (Double(pixelLimit) / (Double(width) * Double(height))).squareRoot())
+        func side(_ length: Int) -> Int { max(leastSide, Int(Double(length) * scale) / 16 * 16) }
+        return (side(width), side(height))
+    }
+
+    /// Makes a picture from a camera, a phone or anywhere else ready to start from: turned the way up it was taken, made no
+    /// larger than the models draw, and kept as pixels alone, without the place, time and camera that its file may name.
+    /// The first picture of a file that holds several is the one taken.
+    public static func prepared(_ data: Data) throws -> Prepared {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              var width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              var height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue, width > 0, height > 0 else {
+            throw EngineError("That is not a picture SpeedRacer can read. Try a JPEG, PNG or HEIC file.")
+        }
+        guard width <= readLimit / height else { throw EngineError("That picture is too large to read.") }
+        // A camera held on its side writes the picture sideways and says so. These four of the eight ways are the sideways ones.
+        if let turn = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue, (5...8).contains(turn) { swap(&width, &height) }
+        guard min(width, height) >= leastSide else {
+            throw EngineError("That picture is too small to start from. It needs to be at least \(leastSide) pixels each way.")
+        }
+        let kept = keptSize(width: width, height: height)
+        // Read at the size it is wanted, which spares decoding all of a large photo, and turned upright as it is read.
+        let cover = max(Double(kept.width) / Double(width), Double(kept.height) / Double(height))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int((Double(max(width, height)) * cover).rounded(.up)),
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let png = png(of: image, filling: kept.width, by: kept.height) else {
+            throw EngineError("That picture could not be read.")
+        }
+        return Prepared(png: png, width: kept.width, height: kept.height)
     }
 
     /// The picture's size in pixels.

@@ -38,8 +38,8 @@ usage: srcheck <command>
       --steps <n>  --guidance <n>  --seed <n>  --negative <text>
       --no-previews                do not ask for a look at the picture while it is drawn
       --addon <path>[=strength]    apply an add-on from the add-ons folder (repeatable); see addon-list
-      --from <picture.png>         start from a picture: keep its person and scene (a model made for editing), draw over it,
-                                   or begin a clip with it
+      --from <picture>             start from a picture or a photo: keep its person and scene (a model made for editing),
+                                   draw over it, or begin a clip with it. It is made ready as the app does one that is added
       --redraw <0.2-0.9>           with --from, draw over the picture, changing it this much (the only way for most models)
   addon-search <family> [query]    add-ons on Hugging Face for a family: sd1, sd2, sdxl, zImage, flux1, flux2Klein4B,
                                    flux2Klein9B, flux3Klein, flux1Kontext or qwenImageEdit
@@ -323,8 +323,9 @@ func run() async -> Int32 {
             request.setClip(seconds: value("--seconds").flatMap(Int.init) ?? ClipLength.usual, family: spec.family)
             var basisPNG: Data?
             if let from = value("--from") {
-                let data = try Data(contentsOf: URL(fileURLWithPath: from))
-                guard let fromSize = ImageBasisPicture.size(of: data) else { throw EngineError("\(from) is not a picture.") }
+                // Made ready as the app does a picture that is added to its gallery, so a photo straight from a camera can be given.
+                let ready = try ImageBasisPicture.prepared(try Data(contentsOf: URL(fileURLWithPath: from)))
+                let data = ready.png, fromSize = (width: ready.width, height: ready.height)
                 let asked = ImageBasis(pictureID: UUID(), use: value("--redraw") == nil ? .keep : .redraw,
                                        change: value("--redraw").flatMap(Double.init) ?? ImageBasis.usualChange)
                 let basis = asked.resolved(for: spec.family)

@@ -32,6 +32,8 @@ up by hand. Your chats and pictures stay on your Mac.
   *Image-to-Image*, is shown beside its name, and you can list one kind only.
 - **Make pictures** from a description, then change them: the same person with a hat on, or in a
   new pose in the same room.
+- **Change a photo of your own** the same way: add it from your Mac or your phone, and say what
+  should be different about the people or the scene in it.
 - **Make short video clips** from a description, or from a picture that the clip begins with.
 - **Put models to work one after another.** In a workflow, one model writes a prompt, a second draws
   the picture and a third changes it. Or a model writes a text and SpeedRacer turns it into a PDF.
@@ -53,7 +55,7 @@ up by hand. Your chats and pictures stay on your Mac.
 - [Chat](#chat)
 - [Find and manage models](#find-and-manage-models)
 - [Settings](#settings)
-- [Make pictures](#make-pictures): [change a picture](#change-a-picture), [make a clip](#make-a-clip), [add-ons](#add-ons)
+- [Make pictures](#make-pictures): [change a picture](#change-a-picture), [start from a photo of your own](#start-from-a-photo-of-your-own), [make a clip](#make-a-clip), [add-ons](#add-ons)
 - [Workflows](#workflows): [set one up](#set-up-a-workflow), [PDFs](#pdfs)
 - [Automations](#automations)
 - [Use it from your phone](#use-it-from-your-phone)
@@ -395,7 +397,8 @@ macOS may ask whether SpeedRacer may use a folder such as Pictures or Documents.
 </p>
 
 1. Click a picture in the gallery, then click **Use as Starting Point** under it. A strip above the
-   prompt shows the picture the next one will start from.
+   prompt shows the picture the next one will start from. To change a photo that was not made here,
+   [add it first](#start-from-a-photo-of-your-own).
 2. Choose how to use it:
    - **Keep the Person and Scene**: the model looks at the picture and draws a new one with the same
      person and place, changed the way you describe. Say what should be different: “the same woman,
@@ -418,16 +421,48 @@ macOS may ask whether SpeedRacer may use a folder such as Pictures or Documents.
 
 - With a model that can't keep the person, the strip says so, and offers to switch to one that can
   when you have one installed with all its parts.
-- **Qwen Image Edit** only changes pictures: make a picture with another model first, then use it
-  as the starting point.
+- **Qwen Image Edit** only changes pictures: add a photo of your own, or make a picture with
+  another model first, then use it as the starting point.
 - Tick **Continue from each new picture** to have each finished picture become the next starting
   point, for a series that follows on. To keep a person looking the same over many pictures, start
   each one from the first picture instead: long chains tend to drift.
 - A picture made this way says so in its details, with **Show the picture it started from** while
   that picture is still in the gallery. **Use Its Prompt and Settings** brings the starting point
   back too.
-- Only pictures in the gallery can be starting points. The starting point is cleared when you quit
-  SpeedRacer, or delete its picture.
+- A starting point is always a picture in the gallery: one made there, or a photo you added. It is
+  cleared when you quit SpeedRacer, or delete its picture.
+
+### Start from a photo of your own
+
+A photo from your camera, your phone or anywhere else can be the starting point, to change the
+people and the scene in it the way you describe.
+
+1. Add the photo, in any of these ways:
+   - Click the photo button to the left of the prompt and choose a file.
+   - Choose File → **Add a Photo to Images…** (⌘O).
+   - Drag a picture onto the Images window from Finder, Photos or a web page.
+   - On [the page for your phone](#use-it-from-your-phone), tap **Start From a Photo**.
+2. The photo appears in the gallery, marked with a small arrow, and the strip above the prompt
+   shows it as the starting point.
+3. Choose how to use it and describe the change, as in [Change a picture](#change-a-picture) above.
+   To change what someone wears or does, or where they are, use **Keep the Person and Scene** and
+   say what should be different: “the same man, now in a dark suit”, or “the same family on a beach
+   at sunset”.
+
+- **Which models can do it.** The models made for editing keep the people and the place in a photo:
+  FLUX.2 klein (4B and 9B), FLUX.3 Klein, FLUX.1 Kontext and Qwen Image Edit. Every other model can
+  only draw over the photo, which keeps its layout and colors and not the faces in it. A model that
+  makes clips begins the clip with the photo.
+- **What is kept is a copy.** Your file is left as it is. The copy in the gallery is the size the
+  models draw, about a million pixels, so a large photo is made smaller and a small one is left
+  alone. It is turned the way up it was taken, and a few pixels may go from two of its edges. It
+  holds the picture only: not the place, time and camera that a photo's file often names.
+- **What can be added.** Any picture macOS can read, such as JPEG, PNG and HEIC, that is at least
+  64 pixels each way. Of a file with several pictures, the first is taken.
+- An added photo stays in the gallery until you delete it, so you can start from it as often as you
+  like. It has no prompt or settings to use again, and it is not copied to the folder chosen under
+  **Save new pictures to**.
+- Like everything else in Images, the photo stays on your Mac.
 
 ### Make a clip
 
@@ -447,8 +482,8 @@ The clip plays in the window, over and over, and its thumbnail in the gallery sh
 **Save As…**, **Copy** and **Show in Finder** give you an ordinary MP4 file, and a folder chosen under
 **Save new pictures to** gets a copy of each clip too.
 
-- **Begin a clip with a picture.** Click a picture in the gallery and **Use as Starting Point**, with
-  the clip model chosen. The clip opens on that picture, in its shape, and your prompt says what
+- **Begin a clip with a picture.** Click a picture in the gallery and **Use as Starting Point**, or
+  [add a photo of your own](#start-from-a-photo-of-your-own), with the clip model chosen. The clip opens on that picture, in its shape, and your prompt says what
   happens: *she turns and walks toward the door*.
 - **Carry a clip on.** Use a clip as the starting point and the next clip begins with its last frame,
   so the two can be played one after the other. **Carry on from each new clip** does this for every
@@ -728,6 +763,10 @@ one more screen for the app, and the Mac does the work.
   see it take shape, and it lands in the gallery on the Mac too. Tap a picture to see it whole, to
   **Start From This** or to use its prompt again. Touch and hold a picture to save it to
   the phone.
+- **Photos.** Tap **Start From a Photo** to choose one from the phone's library, or to take one.
+  The phone makes it smaller and sends it to the Mac, where it goes in the gallery and becomes the
+  starting point for the next picture or clip. See
+  [Start from a photo of your own](#start-from-a-photo-of-your-own).
 - **Clips.** With a model that makes clips chosen, the page offers a length and the button reads
   **Make Clip**. A clip in the gallery is marked with its length; tap it to play it, and
   **Save Clip** to keep it on the phone.

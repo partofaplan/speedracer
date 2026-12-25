@@ -8,6 +8,7 @@ struct ImagesSidebar: View {
     var body: some View {
         PictureGallery()
             .safeAreaInset(edge: .bottom, spacing: 0) { ImageEngineStatusView() }
+            .takesDroppedPictures()
     }
 }
 
@@ -18,7 +19,74 @@ struct ImagesContent: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .textBackgroundColor))
             .safeAreaInset(edge: .bottom, spacing: 0) { ImageComposer() }
+            .takesDroppedPictures()
     }
+}
+
+// MARK: - Pictures of the user's own
+
+/// The ways a picture of the user's own gets into the gallery, to be started from.
+enum PictureImport {
+    static let help = "Start from a photo or picture of your own. You can also drop one on the window."
+
+    /// Asks for a picture file and adds it.
+    @MainActor static func choose() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.message = "Choose a photo or picture to start from. SpeedRacer keeps a copy of it in the gallery."
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        Task { await AppState.shared.images.addPicture(at: file) }
+    }
+
+    /// Takes a picture that was dropped on the window: a file from Finder, or a picture dragged out of Photos or a browser.
+    static func take(_ providers: [NSItemProvider]) -> Bool {
+        // A file is read from where it is, which gives its name too.
+        if let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) {
+            _ = provider.loadObject(ofClass: URL.self) { file, _ in
+                guard let file else { return }
+                Task { @MainActor in await AppState.shared.images.addPicture(at: file) }
+            }
+            return true
+        }
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }) else { return false }
+        let name = provider.suggestedName ?? ""
+        _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, problem in
+            Task { @MainActor in
+                do {
+                    guard let data else { throw problem ?? EngineError("The picture did not arrive.") }
+                    try await AppState.shared.images.addPicture(data, named: name)
+                } catch {
+                    AppState.shared.presentError("Could not add the picture", error.localizedDescription)
+                }
+            }
+        }
+        return true
+    }
+}
+
+/// Lets a picture be dropped on a part of Images, and shows that it can be while one is held over it.
+private struct PictureDrop: ViewModifier {
+    @ViewState private var isOver = false
+
+    func body(content: Content) -> some View {
+        content
+            .onDrop(of: [.fileURL, .image], isTargeted: $isOver, perform: PictureImport.take)
+            .overlay {
+                if isOver {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.accentColor, lineWidth: 3)
+                        .padding(3)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+private extension View {
+    func takesDroppedPictures() -> some View { modifier(PictureDrop()) }
 }
 
 // MARK: - Gallery
@@ -32,7 +100,7 @@ private struct PictureGallery: View {
         let center = state.images
         if center.pictures.isEmpty {
             ContentUnavailableView("No Pictures Yet", systemImage: "photo.on.rectangle.angled",
-                                   description: Text("Pictures and clips you make are kept here."))
+                                   description: Text("Pictures and clips you make are kept here, and photos of your own that you add to change."))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
@@ -67,7 +135,17 @@ private struct PictureThumbnail: View {
                 }
             }
             .overlay(alignment: .bottomLeading) {
-                if let seconds = picture.request.clipSeconds {
+                if picture.isAdded {
+                    // Says that this one was not made here.
+                    Image(systemName: "square.and.arrow.down.fill")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 3)
+                        .foregroundStyle(.white)
+                        .background(.black.opacity(0.6), in: Capsule())
+                        .padding(5)
+                        .accessibilityHidden(true)
+                } else if let seconds = picture.request.clipSeconds {
                     // Says that this one moves, and for how long.
                     Label("\(Int(seconds.rounded())) s", systemImage: "play.fill")
                         .font(.caption2.weight(.semibold))
@@ -81,9 +159,9 @@ private struct PictureThumbnail: View {
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isSelected ? Color.accentColor : Color.clear, lineWidth: 3))
             .contentShape(Rectangle())
-            .accessibilityLabel(picture.isClip ? "Clip: \(picture.request.prompt)" : picture.request.prompt)
+            .accessibilityLabel(picture.isClip ? "Clip: \(picture.title)" : picture.isAdded ? "A picture of your own: \(picture.title)" : picture.title)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-            .help(picture.request.prompt)
+            .help(picture.isAdded ? "A picture of your own: \(picture.title)" : picture.title)
     }
 }
 
@@ -95,7 +173,7 @@ private struct PictureActions: View {
     var body: some View {
         Button("Use as Starting Point") { state.images.startFrom(picture) }
             .disabled(state.images.startingPoint?.pictureID == picture.id)
-        Button("Use Its Prompt and Settings") { state.images.reuseSettings(of: picture) }
+        if !picture.isAdded { Button("Use Its Prompt and Settings") { state.images.reuseSettings(of: picture) } }
         Divider()
         Button("Copy") { PictureExport.copy(picture) }
         Button("Save As…") { PictureExport.save(picture) }
@@ -238,7 +316,7 @@ private struct FinishedPictureView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .frame(maxWidth: CGFloat(picture.request.width), maxHeight: CGFloat(picture.request.height))
                         .contextMenu { PictureActions(picture: picture) }
-                        .accessibilityLabel(picture.request.prompt)
+                        .accessibilityLabel(picture.title)
                 } else {
                     RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6))
                         .aspectRatio(CGFloat(picture.request.width) / CGFloat(picture.request.height), contentMode: .fit)
@@ -247,7 +325,7 @@ private struct FinishedPictureView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(picture.request.prompt)
+                Text(picture.title)
                     .textSelection(.enabled)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -278,8 +356,10 @@ private struct FinishedPictureView: View {
                         .help(picture.isClip ? "Make the next one from this clip's last frame: a clip that carries on from it, or a picture"
                                              : "Make the next picture from this one: keep its person and scene and change what you describe, or draw over it")
                     }
-                    Button("Use Its Prompt and Settings") { state.images.reuseSettings(of: picture) }
-                        .help("Put this picture's prompt, seed and settings back, to make it again or change it a little")
+                    if !picture.isAdded {
+                        Button("Use Its Prompt and Settings") { state.images.reuseSettings(of: picture) }
+                            .help("Put this picture's prompt, seed and settings back, to make it again or change it a little")
+                    }
                     Button("Copy") { PictureExport.copy(picture) }
                     Button("Save As…") { PictureExport.save(picture) }
                     Spacer()
@@ -307,6 +387,9 @@ private struct FinishedPictureView: View {
 
     private var facts: String {
         let request = picture.request
+        if picture.isAdded {
+            return "A picture of your own · \(request.width) × \(request.height) · added \(picture.date.formatted(date: .abbreviated, time: .omitted))"
+        }
         var parts = [picture.modelName, "\(request.width) × \(request.height)"]
         if let seconds = request.clipSeconds, let fps = request.fps { parts.append("\(String(format: "%g", (seconds * 10).rounded() / 10)) s at \(fps) frames a second") }
         parts += ["\(request.steps) steps",
@@ -411,6 +494,15 @@ private struct ImageComposer: View {
                 StartingPointStrip(picture: picture, basis: basis, model: model)
             }
             HStack(alignment: .bottom, spacing: 8) {
+                Button(action: PictureImport.choose) {
+                    Image(systemName: "photo.badge.plus").font(.system(size: 19))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 6)
+                .help(PictureImport.help)
+                .accessibilityLabel("Add a Photo")
+
                 TextField(placeholder, text: $center.draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...6)
@@ -513,7 +605,7 @@ private struct ImageComposer: View {
         case .begin: return "Describe what happens next: “she turns and walks toward the door”"
         case nil:
             if makesClips { return "Describe a few seconds: who or what, what moves, and how the camera sees it" }
-            return state.images.lacksStartingPicture(model) ? "Choose a picture to change, then Use as Starting Point" : "Describe a picture"
+            return state.images.lacksStartingPicture(model) ? "Add a photo to change, or choose a picture and Use as Starting Point" : "Describe a picture"
         }
     }
 
@@ -567,8 +659,8 @@ private struct ImageComposer: View {
         }
         if state.images.lacksStartingPicture(model) {
             return state.images.pictures.isEmpty
-                ? "Needs a picture from another model first"
-                : "Needs a picture: Use as Starting Point"
+                ? "Needs a picture: add a photo with the button by the prompt"
+                : "Needs a picture: add a photo, or Use as Starting Point"
         }
         if state.images.job?.workflowName != nil {
             return "A workflow is making a picture. Yours \(state.images.nextJob == nil ? "comes after it" : "is next")."

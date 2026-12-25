@@ -551,6 +551,49 @@ struct SnapshotTests {
         (state.settings, center.engineBinary, center.startingPoint, center.selectedPictureID) = (before.settings, before.engine, before.start, before.selected)
     }
 
+    /// The Images window with a photo of the user's own: in the gallery, shown, and what the next picture starts from.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderAddedPhoto() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared, center = state.images
+        let before = (settings: state.settings, engine: center.engineBinary, start: center.startingPoint, selected: center.selectedPictureID)
+        // A file of the model's size, and of each part it shares, that takes no room on disk. The library finds them as it would the real ones.
+        func placeholder(at url: URL, bytes: Int64) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(bytes))
+            try handle.close()
+        }
+        let spec = ImageModelSpec(bytes: 4_300_000_000, family: .flux2Klein4B, precision: "Q8_0", isFewStep: true)
+        let relative = "A Photo Test - FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q8_0.gguf"
+        let file = AppPaths.imageModels.appendingPathComponent(relative)
+        try placeholder(at: file, bytes: spec.bytes)
+        let stoodIn = ImageFamily.flux2Klein4B.companions.filter { !$0.isOnDisk }
+        for part in stoodIn { try placeholder(at: part.localURL, bytes: part.bytes) }
+        ImageLibrary.record(ImageDownloadRecord(name: "flux-2-klein-4b-Q8_0", source: "Hugging Face", spec: spec), forRelativePath: relative)
+        state.refreshLibrary()
+        defer {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            for part in stoodIn { try? FileManager.default.removeItem(at: part.localURL) }
+            state.refreshLibrary()
+        }
+        let model = try #require(center.installed.first { $0.id == file.path })
+        if center.engineBinary == nil { center.engineBinary = EngineBinary(url: URL(fileURLWithPath: "/usr/bin/true"), origin: .custom, version: nil) }
+        try seedPictures()
+        center.select(model)
+        center.clearStartingPoint()
+
+        let photo = try await center.addPicture(try samplePicture(width: 1600, height: 1200, hue: 0.08), named: "IMG_4032.HEIC")
+        center.draft = "the same scene on a winter evening, snow on the ground"
+        try await render(window(.images), width: 1120, height: 760, name: "61-added-photo")
+        try await render(window(.images), width: 1120, height: 760, name: "61-added-photo-dark", appearance: .darkAqua)
+        try await render(window(.images), width: 900, height: 600, name: "61-added-photo-small-window")
+        center.draft = ""
+
+        center.delete(photo)
+        (state.settings, center.engineBinary, center.startingPoint, center.selectedPictureID) = (before.settings, before.engine, before.start, before.selected)
+    }
+
     /// A message and a picture that have to wait before there is an engine for them.
     @Test func renderWaiting() async throws {
         _ = NSApplication.shared

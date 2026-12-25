@@ -120,7 +120,7 @@ private struct PictureChooser: View {
                 if let chosen { GalleryThumbnail(picture: chosen, edge: 64) }
                 VStack(alignment: .leading, spacing: 4) {
                     if pictures.isEmpty {
-                        Text("The gallery is empty. Make a picture in Images first, or start the workflow with a step that makes one.")
+                        Text("The gallery is empty. Make a picture in Images first or add a photo there, or start the workflow with a step that makes one.")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
@@ -144,7 +144,7 @@ private struct PictureChooser: View {
                                 .frame(width: 420, height: 360)
                             }
                         if let chosen {
-                            Text(chosen.request.prompt)
+                            Text(chosen.title)
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
@@ -173,8 +173,8 @@ private struct GalleryThumbnail: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
-            .help(picture.request.prompt)
-            .accessibilityLabel(picture.request.prompt)
+            .help(picture.title)
+            .accessibilityLabel(picture.title)
     }
 }
 
@@ -508,7 +508,7 @@ private struct MadePicture: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .frame(maxWidth: 380, maxHeight: 380, alignment: .leading)
-                .accessibilityLabel(picture.request.prompt)
+                .accessibilityLabel(picture.title)
                 .task(id: id) { image = NSImage(contentsOf: picture.fileURL) }
                 HStack(spacing: 8) {
                     Button("Show in Images") {

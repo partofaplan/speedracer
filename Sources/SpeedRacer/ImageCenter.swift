@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import Observation
 import SpeedRacerCore
+import UniformTypeIdentifiers
 
 /// Everything about making pictures: the image engine, the image models on this Mac, the
 /// picture being made, and the ones already made.
@@ -260,6 +261,42 @@ final class ImageCenter {
         startingPoint?.use = .keep
     }
 
+    // MARK: Pictures of the user's own
+
+    /// Adds a picture of the user's own to the gallery and makes it the one the next starts from: a photo to change, or to
+    /// begin a clip with. What is kept is a copy made ready for the models. See `ImageBasisPicture.prepared`.
+    /// Throws when it is not a picture that can be read.
+    @discardableResult
+    func addPicture(_ data: Data, named name: String) async throws -> GeneratedImage {
+        // A large photo takes a moment to read, which the window is not kept waiting for.
+        let ready = try await Task.detached(priority: .userInitiated) { try ImageBasisPicture.prepared(data) }.value
+        let picture = GeneratedImage(added: Self.title(ofFileNamed: name), width: ready.width, height: ready.height)
+        try ImageStore.save(picture, png: ready.png)
+        pictures.insert(picture, at: 0)
+        selectedPictureID = picture.id
+        lastError = nil
+        startFrom(picture)
+        return picture
+    }
+
+    /// A file's name without its ending, when the ending is a picture's. A name that has a point in it and no ending,
+    /// as a screenshot's has when it is dragged in, is left whole.
+    static func title(ofFileNamed name: String) -> String {
+        let ending = (name as NSString).pathExtension
+        guard !ending.isEmpty, UTType(filenameExtension: ending)?.conforms(to: .image) == true else { return name }
+        return (name as NSString).deletingPathExtension
+    }
+
+    /// Adds a picture from a file, and says so when that could not be done.
+    func addPicture(at file: URL) async {
+        do {
+            let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: file, options: .mappedIfSafe) }.value
+            try await addPicture(data, named: file.lastPathComponent)
+        } catch {
+            AppState.shared.presentError("Could not add “\(file.lastPathComponent)”", error.localizedDescription)
+        }
+    }
+
     // MARK: Making a picture
 
     var isWorking: Bool { job != nil || nextJob != nil }
@@ -302,11 +339,13 @@ final class ImageCenter {
         lastError = nil
         let shownBefore = selectedPictureID
         selectedPictureID = nil
+        let startedFrom = startingPoint?.pictureID
         func whenDone(_ result: Result<GeneratedImage, Error>) {
             switch result {
             case .success(let picture):
                 selectedPictureID = picture.id
-                if continuesFromNewest, startingPoint != nil { startingPoint?.pictureID = picture.id }
+                // Not when another starting point was chosen while this one was being made.
+                if continuesFromNewest, startingPoint != nil, startingPoint?.pictureID == startedFrom { startingPoint?.pictureID = picture.id }
             case .failure(let error):
                 lastError = Self.isStop(error) ? nil : reason(for: error)
                 // Go back to the picture that was showing.
@@ -571,6 +610,8 @@ final class ImageCenter {
 
     /// Puts a picture's prompt and settings back, to make it again or change it a little.
     func reuseSettings(of picture: GeneratedImage) {
+        // A picture that was added has none.
+        guard !picture.isAdded else { return }
         let app = AppState.shared
         draft = picture.request.prompt
         app.settings.images.negativePrompt = picture.request.negativePrompt

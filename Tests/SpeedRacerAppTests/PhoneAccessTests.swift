@@ -32,8 +32,8 @@ extension WorkflowCenterTests {
 
         /// Asks as a browser would, with the request written out and read back in.
         private func ask(_ method: String, _ target: String, _ body: [String: Any]? = nil, cookie: String?, fromPage: Bool = true,
-                         headers: [String: String] = [:]) async throws -> Answer {
-            let data = try body.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data()
+                         headers: [String: String] = [:], file: Data? = nil) async throws -> Answer {
+            let data = try file ?? body.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data()
             var head = "\(method) \(target) HTTP/1.1\r\nHost: mac.local\r\n"
             for (name, value) in headers { head += "\(name): \(value)\r\n" }
             if let cookie { head += "Cookie: \(PhoneAccess.cookie)=\(cookie)\r\n" }
@@ -203,6 +203,35 @@ extension WorkflowCenterTests {
             try await place.until { !app.images.isWorking }
             engines.release(.drawing)
             #expect(app.images.pictures.count == 1 && app.images.lastError == nil)
+        }
+
+        @Test func aPhoneAddsAPhotoToStartFrom() async throws {
+            // A model that only changes pictures, which is the one that cannot do without.
+            let editor = try place.addPainter("only-edits", family: .qwenImageEdit)
+            #expect(try await post("/api/pictures/model", ["id": editor.id]).status == 200)
+            var state = try await get("/api/pictures").fields
+            #expect((state["problem"] as? String)?.contains("Add a photo") == true && state["canMake"] as? Bool == false)
+
+            // Only the page of a phone that was let in can add one, and only a picture.
+            let photo = try testPhoto(width: 1182, height: 887)
+            #expect(try await ask("POST", "/api/pictures/add?name=IMG_7.jpeg", cookie: nil, file: photo).status == 401)
+            #expect(try await ask("POST", "/api/pictures/add?name=IMG_7.jpeg", cookie: key, fromPage: false, file: photo).status == 403)
+            let refused = try await ask("POST", "/api/pictures/add?name=notes.txt", cookie: key, file: Data("just words".utf8))
+            #expect(refused.status == 400 && refused.problem.contains("not a picture"))
+            #expect(try await ask("POST", "/api/pictures/add", cookie: key).status == 400)
+            #expect(app.images.pictures.isEmpty && app.images.startingPoint == nil)
+
+            let added = try await ask("POST", "/api/pictures/add?name=IMG_7.jpeg", cookie: key, file: photo)
+            let id = try #require(added.fields["id"] as? String)
+            #expect(added.status == 200 && app.images.startingPoint?.pictureID.uuidString == id)
+            state = try await get("/api/pictures").fields
+            #expect(state["problem"] is NSNull && state["canMake"] as? Bool == true && (state["start"] as? [String: Any])?["id"] as? String == id)
+            let first = try #require((state["pictures"] as? [[String: Any]])?.first)
+            #expect(first["id"] as? String == id && first["added"] as? Bool == true && first["prompt"] as? String == "IMG_7")
+            #expect(first["width"] as? Int == 1168 && first["height"] as? Int == 880 && first["name"] as? String == "IMG_7.png")
+            // What the phone gets back is the copy the Mac keeps.
+            #expect(try await get("/picture?id=\(id)").response.body.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+            #expect(try await post("/api/pictures/start").status == 200 && app.images.startingPoint == nil)
         }
 
         @Test func everyNewPictureIsAlsoSavedToTheChosenFolder() async throws {
@@ -497,6 +526,31 @@ extension WorkflowCenterTests {
             try await untilScript(view, "document.getElementById('viewer').open + ' ' + document.getElementById('start').hidden", is: "false false")
             #expect(app.images.startingPoint?.pictureID == app.images.pictures.first?.id)
             try await shoot(view, "17-phone-images")
+
+            // A photo chosen on the phone is made small there, sent, and started from. This one is drawn in the page, larger than is kept.
+            _ = try await script(view, "(document.getElementById('close-viewer').click(), 1)")
+            _ = try await script(view, """
+                ((async () => {
+                  const canvas = document.createElement('canvas');
+                  canvas.width = 2400; canvas.height = 1800;
+                  const paper = canvas.getContext('2d');
+                  paper.fillStyle = '#c0392b'; paper.fillRect(0, 0, 2400, 1800);
+                  paper.fillStyle = '#f5d76e'; paper.fillRect(800, 500, 800, 800);
+                  const blob = await new Promise(done => canvas.toBlob(done, 'image/png'));
+                  await addPhoto(new File([blob], 'IMG_7.png', { type: 'image/png' }));
+                })(), 1)
+                """)
+            try await untilScript(view, "document.querySelectorAll('#gallery img').length + ' ' + document.getElementById('start').hidden + ' ' + document.getElementById('add-photo').disabled", is: "3 false false")
+            let photo = try #require(app.images.pictures.first)
+            #expect(photo.isAdded && photo.title == "IMG_7" && app.images.startingPoint?.pictureID == photo.id)
+            #expect((photo.request.width, photo.request.height) == (1168, 880))
+            #expect(try await script(view, "document.getElementById('picture-problem').hidden") == "true")
+            try await shoot(view, "17-phone-photo")
+            // In the viewer it is told apart from the pictures made here, and has no prompt to use again.
+            _ = try await script(view, "(document.querySelector('#gallery button').click(), 1)")
+            try await untilScript(view, "document.getElementById('viewer').open + ' ' + document.getElementById('viewer-prompt-again').hidden + ' ' + document.getElementById('viewer-facts').textContent",
+                                  is: "true true A picture of your own · 1168 × 880")
+            _ = try await script(view, "(document.getElementById('close-viewer').click(), 1)")
 
             // The tab in Settings, with the code that a phone scans, and as it is when the firewall is in the way.
             for (reach, name) in [(PhoneAccess.Reach.open, "7-settings-phone"), (.blocked, "7-settings-phone-blocked")] where shots != nil {

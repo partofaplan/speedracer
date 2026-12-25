@@ -209,6 +209,7 @@ final class PhoneAccess {
             guard let picture = picture(text) else { return .problem(404, "That picture is no longer in the gallery.") }
             app.images.startFrom(picture)
             return .json(["ok": true])
+        case ("POST", "/api/pictures/add"): return await add(request)
         case ("GET", "/picture"): return pictureFile(request)
         case ("GET", "/clip"):
             guard let clip = picture(request.query["id"])?.clipURL else { return .problem(404, "That clip is no longer in the gallery.") }
@@ -340,7 +341,7 @@ final class PhoneAccess {
         if images.installed.isEmpty { return "There is no image model on the Mac yet. Download one in SpeedRacer under Models." }
         guard let model = app.selectedImageModel else { return "Choose a model above." }
         if !model.isReady { return "\(model.name) needs shared parts that are not on the Mac. Get them in SpeedRacer under Models." }
-        if images.lacksStartingPicture(model) { return "\(model.name) changes a picture. Open one below and choose Start From This." }
+        if images.lacksStartingPicture(model) { return "\(model.name) changes a picture. Add a photo, or open a picture below and choose Start From This." }
         return nil
     }
 
@@ -392,7 +393,9 @@ final class PhoneAccess {
             "start": start,
             "total": images.pictures.count,
             "pictures": images.pictures.prefix(Self.galleryLimit).map { picture -> [String: Any] in
-                ["id": picture.id.uuidString, "prompt": picture.request.prompt, "model": picture.modelName,
+                ["id": picture.id.uuidString, "prompt": picture.title, "model": picture.modelName,
+                 // One of the user's own, which has no prompt to use again.
+                 "added": picture.isAdded,
                  "seconds": picture.seconds ?? NSNull(), "width": picture.request.width, "height": picture.request.height,
                  // How long a clip plays. A picture has none.
                  "clip": picture.request.clipSeconds ?? NSNull(), "name": picture.suggestedFileName]
@@ -408,6 +411,17 @@ final class PhoneAccess {
         guard images.canGenerate else { return .problem(409, "Something is already being made. Ask for this when it is finished.") }
         images.generate(prompt)
         return .json(["ok": true])
+    }
+
+    /// Adds a photo from the phone to the gallery and makes it the one the next picture starts from. The body is the picture's file.
+    private func add(_ request: WebRequest) async -> WebResponse {
+        guard !request.body.isEmpty else { return .problem(400, "No picture arrived.") }
+        do {
+            let picture = try await AppState.shared.images.addPicture(request.body, named: request.query["name"] ?? "")
+            return .json(["id": picture.id.uuidString])
+        } catch {
+            return .problem(400, error.localizedDescription)
+        }
     }
 
     /// A picture of the gallery: the file itself, or a small one for the grid.
