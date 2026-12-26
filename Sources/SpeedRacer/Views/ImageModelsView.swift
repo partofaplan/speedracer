@@ -227,10 +227,16 @@ struct SharedPartsRow: View {
 
     private var families: String {
         var seen: [String] = []
-        for model in state.images.installed where !model.spec.family.isSingleFile && !seen.contains(model.spec.family.label) {
+        for model in state.images.installed where usesSharedParts(model.spec.family) && !seen.contains(model.spec.family.label) {
             seen.append(model.spec.family.label)
         }
         return ListFormatter.localizedString(byJoining: seen) + " models"
+    }
+
+    /// A family in parts, or one whose helper files (for a picture's look, or a pose) are here.
+    private func usesSharedParts(_ family: ImageFamily) -> Bool {
+        let here = Set(state.images.sharedParts.map(\.id))
+        return !family.isSingleFile || ImageHelper.allCases.contains { $0.parts(for: family).contains { here.contains($0.id) } }
     }
 }
 
@@ -287,6 +293,49 @@ struct ImagePartsAction: View {
         } else {
             Button("Get Parts") { state.downloadParts(for: model) }
                 .help("Download \(ByteFormat.gigabytes(model.missingParts.reduce(0) { $0 + $1.bytes })) of parts this model needs")
+        }
+    }
+}
+
+/// Gets the files that let a model keep a picture's look or follow a pose, and shows how far that has got.
+struct ImageHelperAction: View {
+    @Environment(AppState.self) private var state
+    let helper: ImageHelper
+    let family: ImageFamily
+
+    var body: some View {
+        let id = AppState.helperDownloadID(helper, family: family)
+        if let download = state.downloads[id] {
+            switch download.status {
+            case .downloading:
+                HStack(spacing: 6) {
+                    ProgressView(value: download.fraction)
+                        .frame(width: 90)
+                    Text("\(Int(download.fraction * 100))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Button {
+                        state.cancelDownload(id)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Cancel download")
+                }
+            case .failed(let message):
+                HStack(spacing: 6) {
+                    Button("Retry") { state.downloadHelper(helper, for: family) }
+                    Text(message)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                        .help(message)
+                }
+            }
+        } else {
+            let bytes = helper.missingParts(for: family).reduce(0) { $0 + $1.bytes }
+            Button("Get the \(helper.label) Files · \(ByteFormat.gigabytes(bytes))") { state.downloadHelper(helper, for: family) }
+                .help("Download the \(ByteFormat.gigabytes(bytes)) that let \(family.label) models \(helper.ability). They are shared by every \(family.label) model.")
         }
     }
 }

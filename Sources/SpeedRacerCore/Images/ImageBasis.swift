@@ -51,13 +51,21 @@ public struct ImageBasis: Codable, Hashable, Sendable {
     /// changing pictures always keeps them.
     ///
     /// A model that makes clips begins the clip with the picture, whatever was asked for.
-    public func resolved(for family: ImageFamily) -> ImageBasis {
+    ///
+    /// `likeness` says that the family's files for looking at a picture are on this Mac (`ImageHelper.likeness`), which
+    /// lets a family keep a person and scene that could not otherwise.
+    public func resolved(for family: ImageFamily, likeness: Bool = false) -> ImageBasis {
         var basis = self
         if family.makesVideo { basis.use = .begin }
-        else if !family.keepsPersonAndScene { basis.use = .redraw }
+        else if !family.keepsPersonAndScene, !(likeness && ImageHelper.likeness.isOffered(for: family)) { basis.use = .redraw }
         // A clip's settings put back for a model that makes pictures: the nearest thing it can do.
         else if family.needsStartingPicture || use == .begin { basis.use = .keep }
         return basis
+    }
+
+    /// The same for a family whose helper files are looked for on this Mac now.
+    public func resolvedForThisMac(_ family: ImageFamily) -> ImageBasis {
+        resolved(for: family, likeness: ImageHelper.likeness.isReady(for: family))
     }
 
     /// "kept the person and scene of an earlier picture", for the facts under a picture.

@@ -41,6 +41,19 @@ usage: srcheck <command>
       --from <picture>             start from a picture or a photo: keep its person and scene (a model made for editing),
                                    draw over it, or begin a clip with it. It is made ready as the app does one that is added
       --redraw <0.2-0.9>           with --from, draw over the picture, changing it this much (the only way for most models)
+      --pose <picture>             hold the people in the new picture to the pose of those in this one (SDXL, with the pose files)
+      --pose-strength <0.4-1>      how firmly (default: 0.8)
+  prompt <llama-server> <model.gguf> <image model's name> <what was typed> [options]
+                                   have a chat model rewrite a prompt for an image model, as the wand in Images does
+      --family <family>            the image model's family (default: sdxl); see addon-search for the names, or wan22
+      --for <drawing|likeness|changing|drawingOver|filming|continuing>
+                                   what the prompt is for (default: drawing, or filming for a model that makes clips)
+      --earlier <prompt>           what the picture it starts from was made from
+      --word <word>                a word an add-on needs in the prompt (repeatable)
+      --pose                       the pose is given to the image model as a drawing
+      --show                       print what the chat model is sent as well
+  pose <picture> <out.png>         draw the pose of the people in a picture as the stick figures a model can be made to follow
+      --shape <square|portrait|landscape|tall|wide>   the shape of the picture it is for (default: the picture's own)
   addon-search <family> [query]    add-ons on Hugging Face for a family: sd1, sd2, sdxl, zImage, flux1, flux2Klein4B,
                                    flux2Klein9B, flux3Klein, flux1Kontext or qwenImageEdit
   addon-detail <family> <model id> the files of a repository that are add-ons for that family
@@ -292,6 +305,55 @@ func run() async -> Int32 {
                 print("A whole model: it can make pictures by itself.")
             }
 
+        case "prompt" where arguments.count >= 5:
+            func value(_ flag: String) -> String? {
+                arguments.indices.first { arguments[$0] == flag && $0 + 1 < arguments.count }.map { arguments[$0 + 1] }
+            }
+            guard let family = ImageFamily(rawValue: value("--family") ?? "sdxl") else { throw EngineError("--family takes one of: " + ImageFamily.allCases.map(\.rawValue).joined(separator: ", ")) }
+            let purposes: [String: ImagePromptWriter.Purpose] = ["drawing": .drawing, "likeness": .likeness, "changing": .changing, "drawingOver": .drawingOver,
+                                                                 "filming": .filming, "continuing": .continuing]
+            guard let purpose = value("--for").map({ purposes[$0] }) ?? (family.makesVideo ? .filming : .drawing) else {
+                throw EngineError("--for takes drawing, likeness, changing, drawingOver, filming or continuing")
+            }
+            let words = arguments.indices.filter { arguments[$0] == "--word" && $0 + 1 < arguments.count }.map { arguments[$0 + 1] }
+            let style = ImagePromptWriter.style(family: family, name: arguments[3])
+            let turns = ImagePromptWriter.turns(typed: arguments[4], modelName: arguments[3], family: family, style: style, purpose: purpose,
+                                                holdsPose: arguments.contains("--pose"), keeping: words, earlierPrompt: value("--earlier"))
+            if arguments.contains("--show") { for turn in turns { print("[\(turn.role)]\n\(turn.content)\n") } }
+            // A name of its own, so this never takes over the record of an engine the app is running.
+            let engine = EngineServer(name: "srcheck-engine")
+            try await engine.start(binary: EngineBinary(url: URL(fileURLWithPath: arguments[1]), origin: .custom, version: nil),
+                                   model: URL(fileURLWithPath: arguments[2]), contextSize: 4096, options: LoadOptions())
+            guard let endpoint = engine.endpoint else { throw EngineError("no endpoint") }
+            // As the app asks: the usual choice of words, no thinking first, and an end to one that goes on and on.
+            var options = GenerationOptions()
+            options.allowsThinking = false
+            options.maxTokens = 1200
+            let started = Date()
+            var answer = ""
+            for try await event in ChatClient.stream(endpoint: endpoint, turns: turns, options: options) {
+                if case .content(let text) = event { answer += text }
+            }
+            await engine.stop()
+            let prompt = ImagePromptWriter.prompt(from: answer, style: style, purpose: purpose)
+            print("style: \(style), for: \(purpose), \(String(format: "%.1f", Date().timeIntervalSince(started)))s")
+            if prompt != answer.trimmingCharacters(in: .whitespacesAndNewlines) { print("answer:\n\(answer)\n") }
+            print("prompt (\(prompt.split(whereSeparator: \.isWhitespace).count) words):\n\(prompt)")
+
+        case "pose" where arguments.count >= 3:
+            let (words, shapeName) = taking("--shape", from: Array(arguments.dropFirst()))
+            guard words.count >= 2 else { throw EngineError("pose needs a picture and a file to save the drawing to") }
+            let picture = try Data(contentsOf: URL(fileURLWithPath: words[0]))
+            guard let own = ImageBasisPicture.size(of: picture) else { throw EngineError("That is not a picture.") }
+            let size = shapeName.flatMap(ImageShape.init(rawValue:))?.size(for: .sdxl) ?? own
+            let figures = try PoseSketch.figures(in: picture)
+            for (index, figure) in figures.enumerated() {
+                let named = PoseSketch.Joint.allCases.filter { figure[$0] != nil }.map { "\($0)" }.joined(separator: " ")
+                print("person \(index + 1): \(figure.found) of \(PoseSketch.Joint.allCases.count) points: \(named)")
+            }
+            try PoseSketch.sketch(of: picture, width: size.width, height: size.height).write(to: URL(fileURLWithPath: words[1]))
+            print("\(figures.count) \(figures.count == 1 ? "person" : "people"), drawn at \(size.width) × \(size.height)")
+
         case "image" where arguments.count >= 4:
             func value(_ flag: String) -> String? {
                 arguments.indices.first { arguments[$0] == flag && $0 + 1 < arguments.count }.map { arguments[$0 + 1] }
@@ -328,10 +390,14 @@ func run() async -> Int32 {
                 let data = ready.png, fromSize = (width: ready.width, height: ready.height)
                 let asked = ImageBasis(pictureID: UUID(), use: value("--redraw") == nil ? .keep : .redraw,
                                        change: value("--redraw").flatMap(Double.init) ?? ImageBasis.usualChange)
-                let basis = asked.resolved(for: spec.family)
+                let basis = asked.resolvedForThisMac(spec.family)
                 if basis.use != asked.use, basis.use != .begin {
+                    let lacking = ImageHelper.likeness.missingParts(for: spec.family)
                     print(basis.use == .redraw
-                        ? "note: \(spec.family.label) models cannot keep a picture's person and scene, so this one is drawn over."
+                        ? lacking.isEmpty
+                            ? "note: \(spec.family.label) models cannot keep a picture's person and scene, so this one is drawn over."
+                            : "note: \(spec.family.label) models keep a picture's person and scene only with files that are not here, so this one is drawn over:\n"
+                                + lacking.map { "  \($0.localURL.path)  (\($0.id))" }.joined(separator: "\n")
                         : "note: \(spec.family.label) models only keep a picture's person and scene; they do not draw over one.")
                 }
                 if basis.use != .keep {
@@ -347,17 +413,27 @@ func run() async -> Int32 {
             } else if spec.family.needsStartingPicture {
                 throw EngineError("\(spec.family.label) models only change pictures. Give one to start from with --from.")
             }
-            let missing = spec.family.companions.filter { !$0.isOnDisk }
-            guard missing.isEmpty else {
-                throw EngineError("\(spec.family.label) models need parts that are not here:\n" + missing.map { "  \($0.localURL.path)  (\($0.id))" }.joined(separator: "\n"))
+            var posePNG: Data?
+            if let from = value("--pose") {
+                guard ImageHelper.pose.isOffered(for: spec.family) else { throw EngineError("\(spec.family.label) models cannot follow a pose. Only SDXL models can.") }
+                request.pose = ImagePose(pictureID: UUID(), strength: value("--pose-strength").flatMap(Double.init) ?? ImagePose.usualStrength)
+                posePNG = try PoseSketch.sketch(of: try Data(contentsOf: URL(fileURLWithPath: from)), width: request.width, height: request.height)
             }
-            let estimate = ImageEstimator(hardware: HardwareProfile.detect()).estimate(spec, megapixels: request.workload)
+            let helpers = ImageScript.helpers(for: request, family: spec.family)
+            let missing = (spec.family.companions + helpers.flatMap { $0.parts(for: spec.family) }).filter { !$0.isOnDisk }
+            guard missing.isEmpty else {
+                throw EngineError("\(spec.family.label) models need parts for this that are not here:\n" + missing.map { "  \($0.localURL.path)  (\($0.id))" }.joined(separator: "\n"))
+            }
+            let helperBytes = helpers.reduce(0) { $0 + $1.bytes(for: spec.family) }
+            let estimate = ImageEstimator(hardware: HardwareProfile.detect()).estimate(spec, megapixels: request.workload, addOnBytes: helperBytes)
             print("\(spec.family.label)\(spec.isFewStep ? " (few-step)" : ""), \(spec.precision ?? "unknown precision"), \(ByteFormat.gigabytes(spec.bytes))"
                 + (spec.family.isSingleFile ? "" : " + \(ByteFormat.gigabytes(spec.family.companionBytes)) of shared parts") + ". \(estimate.explanation)")
             print("\(request.width)x\(request.height), \(request.steps) steps, guidance \(request.shownGuidance), seed \(request.seed)"
                 + (request.frames.map { ", \($0) frames at \(request.fps ?? 0) a second" } ?? "")
                 + (uses.isEmpty ? "" : ", with \(uses.map(\.label).joined(separator: ", "))")
-                + (request.basis.map { ", \($0.summary)" } ?? ""))
+                + (request.basis.map { ", \($0.summary)" } ?? "")
+                + (request.pose.map { ", \($0.summary)" } ?? "")
+                + (helpers.isEmpty ? "" : ", asked for as a program with \(ByteFormat.gigabytes(helperBytes)) of helper files"))
 
             let engine = EngineServer(name: "srcheck-image-engine", settingsTab: "Images")
             let binary = EngineBinary(url: URL(fileURLWithPath: arguments[1]), origin: .custom, version: nil)
@@ -368,7 +444,8 @@ func run() async -> Int32 {
             var previews = 0
             var last = ""
             do {
-                for try await event in ImageClient.generate(endpoint: endpoint, request: request, basisPNG: basisPNG, previews: !arguments.contains("--no-previews")) {
+                for try await event in ImageClient.generate(endpoint: endpoint, request: request, basisPNG: basisPNG, posePNG: posePNG,
+                                                            files: ImageModelFiles(model: modelURL, family: spec.family), previews: !arguments.contains("--no-previews")) {
                     switch event {
                     case .progress(let progress):
                         let label = progress.label(isClip: request.isClip)

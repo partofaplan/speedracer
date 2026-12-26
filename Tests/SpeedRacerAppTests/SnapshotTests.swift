@@ -594,6 +594,137 @@ struct SnapshotTests {
         (state.settings, center.engineBinary, center.startingPoint, center.selectedPictureID) = (before.settings, before.engine, before.start, before.selected)
     }
 
+    /// The Images window with an SDXL model that keeps a picture's look and is held to a pose: before the helper files
+    /// are here, and with them. With `SPEEDRACER_SNAPSHOT_PICTURES`, the first picture is the one started from and the
+    /// second the one the pose is taken from; a drawn sample has nobody in it, so its pose is put in place unread.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderPoseAndLikeness() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared, center = state.images
+        let before = (settings: state.settings, engine: center.engineBinary, start: center.startingPoint, selected: center.selectedPictureID)
+        func placeholder(at url: URL, bytes: Int64) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(bytes))
+            try handle.close()
+        }
+        let spec = ImageModelSpec(bytes: 6_940_000_000, family: .sdxl, precision: "fp16")
+        let relative = "A Pose Test - sdxl/photo-sdxl.safetensors"
+        let file = AppPaths.imageModels.appendingPathComponent(relative)
+        try placeholder(at: file, bytes: spec.bytes)
+        ImageLibrary.record(ImageDownloadRecord(name: "Photo SDXL", source: "Hugging Face", spec: spec), forRelativePath: relative)
+        let helperParts = ImageHelper.allCases.flatMap { $0.parts(for: .sdxl) }
+        let hadParts = helperParts.filter(\.isOnDisk).map(\.id)
+        state.refreshLibrary()
+        defer {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            for part in helperParts where !hadParts.contains(part.id) { try? FileManager.default.removeItem(at: part.localURL) }
+            center.clearPose()
+            state.refreshLibrary()
+        }
+        let model = try #require(center.installed.first { $0.id == file.path })
+        if center.engineBinary == nil { center.engineBinary = EngineBinary(url: URL(fileURLWithPath: "/usr/bin/true"), origin: .custom, version: nil) }
+        try seedPictures()
+        center.select(model)
+        let pictures = center.pictures.filter { !$0.isClip }
+        let person = try #require(pictures.first), posed = try #require(pictures.dropFirst().first)
+        center.selectedPictureID = person.id
+        center.startFrom(person)
+        center.draft = "photo of the same woman in the same living room, standing, one arm raised, a hand on her hip"
+
+        func takePose() async throws {
+            center.takePose(from: posed)
+            // Read in a moment, or refused when nobody is in the picture.
+            for _ in 0..<40 where center.poseSketch == nil && center.poseGuide != nil { try await Task.sleep(for: .milliseconds(100)) }
+            if center.poseGuide == nil {
+                center.poseGuide = ImagePose(pictureID: posed.id)
+                center.lastError = nil
+            }
+        }
+
+        // Nothing fetched yet: the model can only draw over the picture, and is offered the files.
+        if hadParts.isEmpty {
+            try await takePose()
+            try await render(window(.images), width: 1120, height: 760, name: "62-pose-files-to-get")
+        }
+        for part in helperParts where !part.isOnDisk { try placeholder(at: part.localURL, bytes: part.bytes) }
+        state.refreshLibrary()
+        try await takePose()
+        try await render(window(.images), width: 1120, height: 760, name: "62-pose-and-likeness")
+        try await render(window(.images), width: 1120, height: 760, name: "62-pose-and-likeness-dark", appearance: .darkAqua)
+        try await render(window(.images), width: 900, height: 600, name: "62-pose-and-likeness-small-window")
+        center.selectedPictureID = posed.id
+        try await render(window(.images), width: 1120, height: 760, name: "62-pose-picture-shown")
+        try await render(window(.imageModels), width: 1120, height: 760, name: "62-pose-image-models")
+        center.draft = ""
+
+        center.clearPose()
+        (state.settings, center.engineBinary, center.startingPoint, center.selectedPictureID) = (before.settings, before.engine, before.start, before.selected)
+    }
+
+    /// The Images window while the chat model rewrites a prompt for the image model, and with the prompt it wrote.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderPromptRewrite() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared, center = state.images
+        let before = (settings: state.settings, engine: center.engineBinary, start: center.startingPoint, selected: center.selectedPictureID)
+        func placeholder(at url: URL, bytes: Int64) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(bytes))
+            try handle.close()
+        }
+        let spec = ImageModelSpec(bytes: 6_940_000_000, family: .sdxl, precision: "fp16")
+        let relative = "A Prompt Test - sdxl/realPhoto_ponyV04.safetensors"
+        let file = AppPaths.imageModels.appendingPathComponent(relative)
+        try placeholder(at: file, bytes: spec.bytes)
+        ImageLibrary.record(ImageDownloadRecord(name: "realPhoto_ponyV04", source: "Hugging Face", spec: spec), forRelativePath: relative)
+        // A chat model to write with. It is a file of the right size and no more, which is all that is asked of it here.
+        let writerFile = AppPaths.models.appendingPathComponent("A Prompt Test/Qwen3-4B-Q4_K_M.gguf")
+        try placeholder(at: writerFile, bytes: 2_500_000_000)
+        // The start of a model file with nothing in it: the mark, the version, and no tensors or keys.
+        let start = [UInt32(0x4655_4747), 3, 0, 0, 0, 0].reduce(into: Data()) { data, value in withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        let handle = try FileHandle(forWritingTo: writerFile)
+        try handle.write(contentsOf: start)
+        try handle.close()
+        state.refreshLibrary()
+        defer {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: writerFile.deletingLastPathComponent())
+            center.scriptedPromptWriter = nil
+            state.refreshLibrary()
+        }
+        let model = try #require(center.installed.first { $0.id == file.path })
+        if center.engineBinary == nil { center.engineBinary = EngineBinary(url: URL(fileURLWithPath: "/usr/bin/true"), origin: .custom, version: nil) }
+        try seedPictures()
+        center.select(model)
+        center.clearStartingPoint()
+        center.clearPose()
+        let writer = try #require(state.chatModels.first { $0.url.lastPathComponent == writerFile.lastPathComponent })
+        state.settings.selectedModelPath = writer.id
+
+        center.draft = "a red-haired woman in a green turtleneck reading on a sofa, evening"
+        try await render(window(.images), width: 1120, height: 760, name: "63-prompt-typed")
+
+        var isHeld = true
+        center.scriptedPromptWriter = { _ in
+            while isHeld { try await Task.sleep(for: .milliseconds(50)) }
+            return "1girl, solo, long red hair, green turtleneck sweater, sitting on sofa, reading book, living room, evening, warm lamp light, photo, realistic"
+        }
+        center.rewriteDraft()
+        try await render(window(.images), width: 1120, height: 760, name: "63-prompt-being-rewritten")
+        isHeld = false
+        for _ in 0..<100 where center.rewrite != nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(center.showsRewritten)
+        try await render(window(.images), width: 1120, height: 760, name: "63-prompt-rewritten")
+        try await render(window(.images), width: 1120, height: 760, name: "63-prompt-rewritten-dark", appearance: .darkAqua)
+        try await render(window(.images), width: 900, height: 600, name: "63-prompt-rewritten-small-window")
+        center.putBackDraft()
+        center.draft = ""
+
+        (state.settings, center.engineBinary, center.startingPoint, center.selectedPictureID) = (before.settings, before.engine, before.start, before.selected)
+    }
+
     /// A message and a picture that have to wait before there is an engine for them.
     @Test func renderWaiting() async throws {
         _ = NSApplication.shared

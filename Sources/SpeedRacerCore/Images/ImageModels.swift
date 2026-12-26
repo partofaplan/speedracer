@@ -383,17 +383,25 @@ public enum ImageLibrary {
         return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    /// The shared parts on this Mac that the listed models use between them.
+    /// The shared parts on this Mac that the listed models use between them, and the helper files that they can use.
     public static func partsInUse(by models: [InstalledImageModel]) -> [ImageCompanion] {
         var seen = Set<String>()
-        return models.flatMap(\.spec.family.companions).filter { seen.insert($0.id).inserted && $0.isOnDisk }
+        return (models.flatMap(\.spec.family.companions) + helperParts(for: models)).filter { seen.insert($0.id).inserted && $0.isOnDisk }
     }
 
-    /// The parts that only this model uses, which go when it is deleted.
+    /// Every file of a helper that one of the listed models could use, whether it is on this Mac or not. See `ImageHelper`.
+    public static func helperParts(for models: [InstalledImageModel]) -> [ImageCompanion] {
+        var seen = Set<String>()
+        let families = Set(models.map(\.spec.family))
+        return ImageHelper.allCases.flatMap { helper in families.flatMap { helper.parts(for: $0) } }.filter { seen.insert($0.id).inserted }
+    }
+
+    /// The parts and helper files that only this model uses, which go when it is deleted.
     public static func partsFreed(byDeleting model: InstalledImageModel, among models: [InstalledImageModel]) -> [ImageCompanion] {
         guard model.isManaged else { return [] }
-        let kept = Set(models.filter { $0.id != model.id }.flatMap(\.spec.family.companions).map(\.id))
-        return model.spec.family.companions.filter { !kept.contains($0.id) && $0.isOnDisk }
+        let others = models.filter { $0.id != model.id }
+        let kept = Set((others.flatMap(\.spec.family.companions) + helperParts(for: others)).map(\.id))
+        return (model.spec.family.companions + helperParts(for: [model])).filter { !kept.contains($0.id) && $0.isOnDisk }
     }
 
     struct Found {

@@ -211,7 +211,8 @@ public final class EngineServer {
         ] + options.arguments
     }
 
-    static func imageArguments(files: ImageModelFiles, port: Int, keyFile: URL, workFolder: URL, addOnFolder: URL) -> [String] {
+    static func imageArguments(files: ImageModelFiles, port: Int, keyFile: URL, workFolder: URL, addOnFolder: URL,
+                               modelFolder: URL = AppPaths.imageModels) -> [String] {
         files.arguments + [
             // The engine looks in this folder afresh for every picture, so an add-on downloaded while it runs is found.
             "--lora-model-dir", addOnFolder.path,
@@ -227,6 +228,11 @@ public final class EngineServer {
             "--model-dir", workFolder.appendingPathComponent("models", isDirectory: true).path,
             "--output-dir", workFolder.appendingPathComponent("output", isDirectory: true).path,
             "--no-media-view",
+            // A picture that is asked for as a program names its files itself, and the engine reads none but the model
+            // it was started with and what is under a folder it was given: the app's, where the helpers and add-ons are.
+            // The engine lists only what is in folders with names of its own there, such as "checkpoints".
+            // The engine writes such a program into the picture it makes. See `ImageClient.withoutNotes`.
+            "--model-dir", modelFolder.path,
         ]
     }
 

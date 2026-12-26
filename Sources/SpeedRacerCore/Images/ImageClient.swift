@@ -26,6 +26,8 @@ public struct ImageRequest: Codable, Hashable, Sendable {
     public var fps: Int?
     /// The noise level each step starts from, for a few-step model that was trained on particular ones. `nil` leaves the schedule to the engine.
     public var sigmas: [Double]?
+    /// The picture whose pose this one is held to, when it is held to one.
+    public var pose: ImagePose?
 
     public init(prompt: String, negativePrompt: String = "", width: Int, height: Int, steps: Int, guidance: Double, seed: Int,
                 sampler: String? = nil, scheduler: String? = nil) {
@@ -59,6 +61,7 @@ public struct ImageRequest: Codable, Hashable, Sendable {
         frames = try container.decodeIfPresent(Int.self, forKey: .frames)
         fps = try container.decodeIfPresent(Int.self, forKey: .fps)
         sigmas = try container.decodeIfPresent([Double].self, forKey: .sigmas)
+        pose = try container.decodeIfPresent(ImagePose.self, forKey: .pose)
     }
 
     /// The size of one picture, or of one frame of a clip.
@@ -78,6 +81,31 @@ public struct ImageRequest: Codable, Hashable, Sendable {
 
     /// A seed for a picture that should not repeat an earlier one.
     public static func randomSeed() -> Int { Int.random(in: ImageSettings.seedRange) }
+}
+
+/// A picture whose pose the next one is held to: the people in the new picture stand, sit or lie as the people in this one do.
+/// Nothing else of the picture is used. See `PoseSketch`.
+public struct ImagePose: Codable, Hashable, Sendable {
+    /// The picture in the gallery the pose is taken from.
+    public var pictureID: UUID
+    /// How firmly the model is held to it, from 0 to 1.
+    public var strength: Double
+
+    /// Firm enough that the pose is the one asked for, and loose enough that the prompt still has its say about the rest.
+    public static let usualStrength = 0.8
+    /// Below this the model mostly goes its own way; at 1 it follows the drawing over the prompt.
+    public static let strengthRange = 0.4...1.0
+
+    public init(pictureID: UUID, strength: Double = ImagePose.usualStrength) {
+        self.pictureID = pictureID
+        self.strength = min(max(strength, Self.strengthRange.lowerBound), Self.strengthRange.upperBound)
+    }
+
+    /// "held to the pose of an earlier picture", for the facts under a picture.
+    public var summary: String {
+        strength == Self.usualStrength ? "held to the pose of an earlier picture"
+            : "held to the pose of an earlier picture, firmness \(String(format: "%g", (strength * 100).rounded() / 100))"
+    }
 }
 
 /// Where a picture has got to.
@@ -149,13 +177,25 @@ public enum ImageClient {
     /// Makes one picture, or one clip when the request has a number of frames. Ending the stream early calls the job off.
     ///
     /// `basisPNG` is the picture `request.basis` starts from. A request with a basis and no picture is refused.
-    public static func generate(endpoint: EngineEndpoint, request: ImageRequest, basisPNG: Data? = nil, previews: Bool = true) -> AsyncThrowingStream<ImageEvent, Error> {
+    ///
+    /// `files` says which model the engine holds. With it, a picture that keeps another's look with an SDXL model, or is
+    /// held to a pose (`posePNG` is the drawing of it), is asked for as a program. See `ImageScript`.
+    public static func generate(endpoint: EngineEndpoint, request: ImageRequest, basisPNG: Data? = nil, posePNG: Data? = nil,
+                                files: ImageModelFiles? = nil, previews: Bool = true) -> AsyncThrowingStream<ImageEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 var jobID: String?
                 do {
-                    let accepted = try await send(try submissionBody(request, basisPNG: basisPNG, previews: previews),
-                                                  to: request.isClip ? "sdcpp/v1/vid_gen" : "sdcpp/v1/img_gen", endpoint: endpoint)
+                    let body: Data, path: String
+                    if let files, ImageScript.isNeeded(for: request, family: files.family) {
+                        let script = try ImageScript(request: request, family: files.family, files: ImageScript.Files(model: files.model),
+                                                     basisPNG: basisPNG, posePNG: posePNG)
+                        (body, path) = (try script.body(previews: previews), "sdcpp/v1/dgl/jobs")
+                    } else {
+                        guard request.pose == nil else { throw EngineError("This model cannot follow a pose. Clear the pose, or choose an SDXL model.") }
+                        (body, path) = (try submissionBody(request, basisPNG: basisPNG, previews: previews), request.isClip ? "sdcpp/v1/vid_gen" : "sdcpp/v1/img_gen")
+                    }
+                    let accepted = try await send(body, to: path, endpoint: endpoint)
                     let job = try status(from: accepted)
                     jobID = job.id
 
@@ -185,7 +225,7 @@ public enum ImageClient {
                                 continuation.yield(.finished(ImageResult(png: clip.poster, seconds: current.seconds + Date().timeIntervalSince(began),
                                                                          drawingSeconds: drawingSeconds, clip: clip)))
                             } else {
-                                continuation.yield(.finished(ImageResult(png: made, seconds: current.seconds, drawingSeconds: drawingSeconds)))
+                                continuation.yield(.finished(ImageResult(png: withoutNotes(made), seconds: current.seconds, drawingSeconds: drawingSeconds)))
                             }
                             continuation.finish()
                             return
@@ -338,9 +378,10 @@ public enum ImageClient {
 
         switch object["status"] as? String {
         case "completed":
-            // A picture comes as the first of a list. A clip comes as one file, straight in the result.
+            // A picture comes as the first of a list, under one name from an ordinary request and under another from a
+            // program. A clip comes as one file, straight in the result.
             let result = object["result"] as? [String: Any]
-            let images = result?["images"] as? [[String: Any]]
+            let images = result?["images"] as? [[String: Any]] ?? result?["media"] as? [[String: Any]]
             guard let encoded = images?.first?["b64_json"] as? String ?? result?["b64_json"] as? String,
                   let made = Data(base64Encoded: encoded), !made.isEmpty else {
                 throw EngineError("The image engine finished without a picture.")
@@ -355,6 +396,29 @@ public enum ImageClient {
             break
         }
         return status
+    }
+
+    /// A PNG without the notes written into it, pixel for pixel the same.
+    ///
+    /// The engine writes the program a picture was made by into the picture, and in it where the model and the helper
+    /// files are on this Mac, with the name of the user's home folder. Its switch against that (`--disable-image-metadata`)
+    /// made no difference to a program's picture when tried with build 1281. An ordinary picture has none to take out.
+    static func withoutNotes(_ png: Data) -> Data {
+        let bytes = [UInt8](png)
+        let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        guard bytes.count > 8, Array(bytes[0..<8]) == signature else { return png }
+        var kept = signature
+        var index = 8, dropped = false
+        while index + 12 <= bytes.count {
+            let length = Int(bytes[index]) << 24 | Int(bytes[index + 1]) << 16 | Int(bytes[index + 2]) << 8 | Int(bytes[index + 3])
+            let end = index + 12 + length
+            // A file that does not add up is left as it came.
+            guard end <= bytes.count else { return png }
+            let kind = String(decoding: bytes[(index + 4)..<(index + 8)], as: UTF8.self)
+            if ["tEXt", "zTXt", "iTXt"].contains(kind) { dropped = true } else { kept += bytes[index..<end] }
+            index = end
+        }
+        return dropped && index == bytes.count ? Data(kept) : png
     }
 
     /// Says an engine failure in terms of what to do about it, where that is known.

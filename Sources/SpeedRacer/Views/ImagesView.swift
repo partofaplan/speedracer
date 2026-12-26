@@ -173,6 +173,10 @@ private struct PictureActions: View {
     var body: some View {
         Button("Use as Starting Point") { state.images.startFrom(picture) }
             .disabled(state.images.startingPoint?.pictureID == picture.id)
+        if !picture.isClip {
+            Button("Use Its Pose") { state.images.takePose(from: picture) }
+                .disabled(state.images.poseGuide?.pictureID == picture.id)
+        }
         if !picture.isAdded { Button("Use Its Prompt and Settings") { state.images.reuseSettings(of: picture) } }
         Divider()
         Button("Copy") { PictureExport.copy(picture) }
@@ -356,6 +360,23 @@ private struct FinishedPictureView: View {
                         .help(picture.isClip ? "Make the next one from this clip's last frame: a clip that carries on from it, or a picture"
                                              : "Make the next picture from this one: keep its person and scene and change what you describe, or draw over it")
                     }
+                    if !picture.isClip {
+                        if state.images.poseGuide?.pictureID == picture.id {
+                            Button {
+                                state.images.clearPose()
+                            } label: {
+                                Label("Pose", systemImage: "checkmark")
+                            }
+                            .help("The next picture is held to the pose of the person in this one. Click to let it choose its own.")
+                        } else {
+                            Button {
+                                state.images.takePose(from: picture)
+                            } label: {
+                                Label("Use Its Pose", systemImage: "figure.stand")
+                            }
+                            .help("Hold the next picture to the pose of the person in this one: how they stand or sit, and where their arms and legs are. For SDXL models.")
+                        }
+                    }
                     if !picture.isAdded {
                         Button("Use Its Prompt and Settings") { state.images.reuseSettings(of: picture) }
                             .help("Put this picture's prompt, seed and settings back, to make it again or change it a little")
@@ -397,6 +418,7 @@ private struct FinishedPictureView: View {
         if let seconds = picture.seconds { parts.append(seconds < 90 ? "\(Int(seconds.rounded())) s" : String(format: "%.1f min", seconds / 60)) }
         if !request.addOns.isEmpty { parts.append("with \(ImageAddOnText.list(request.addOns))") }
         if let basis = request.basis { parts.append(basis.summary) }
+        if let pose = request.pose { parts.append(pose.summary) }
         if !request.negativePrompt.isEmpty { parts.append("without: \(request.negativePrompt)") }
         return parts.joined(separator: " · ")
     }
@@ -493,6 +515,24 @@ private struct ImageComposer: View {
             if let model = state.selectedImageModel, let picture = center.startingPicture, let basis = center.basis(for: model) {
                 StartingPointStrip(picture: picture, basis: basis, model: model)
             }
+            if let guide = center.poseGuide, let picture = center.posePicture {
+                PoseStrip(picture: picture, pose: guide, model: state.selectedImageModel)
+            }
+            if center.showsRewritten, let rewritten = center.rewritten {
+                HStack(spacing: 6) {
+                    Image(systemName: "wand.and.stars")
+                    Text("Rewritten for \(rewritten.modelName) by \(rewritten.writerName)")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Button("Put Back What I Typed", action: center.putBackDraft)
+                        .buttonStyle(.link)
+                        .help("“\(rewritten.typed.trimmingCharacters(in: .whitespacesAndNewlines))”")
+                    Spacer(minLength: 0)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+            }
             HStack(alignment: .bottom, spacing: 8) {
                 Button(action: PictureImport.choose) {
                     Image(systemName: "photo.badge.plus").font(.system(size: 19))
@@ -509,11 +549,33 @@ private struct ImageComposer: View {
                     .font(.body)
                     .focused($promptFocused)
                     .onSubmit(generate)
-                    .disabled(state.selectedImageModel == nil || center.engineBinary == nil)
+                    .disabled(state.selectedImageModel == nil || center.engineBinary == nil || center.rewrite != nil)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
                     .background(.background, in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+
+                if center.rewrite != nil {
+                    Button(action: center.cancelRewrite) {
+                        Image(systemName: "stop.circle").font(.system(size: 19))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 6)
+                    .help("Stop rewriting the prompt")
+                    .accessibilityLabel("Stop Rewriting the Prompt")
+                } else {
+                    Button(action: center.rewriteDraft) {
+                        Image(systemName: "wand.and.stars").font(.system(size: 19))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(canRewrite ? AnyShapeStyle(.secondary) : AnyShapeStyle(.quaternary))
+                    .disabled(!canRewrite)
+                    .padding(.bottom, 6)
+                    .keyboardShortcut("r", modifiers: .command)
+                    .help(rewriteHelp)
+                    .accessibilityLabel("Rewrite the Prompt for This Model")
+                }
 
                 if center.shownJob != nil {
                     Button(action: center.cancel) {
@@ -594,12 +656,15 @@ private struct ImageComposer: View {
         .overlay(alignment: .top) { Divider() }
         .onAppear { promptFocused = true }
         .onChange(of: isShown) { if isShown { promptFocused = true } }
+        // The prompt cannot be typed in while it is rewritten, which takes the cursor out of it.
+        .onChange(of: center.rewrite == nil) { if center.rewrite == nil { promptFocused = true } }
     }
 
     private var placeholder: String {
         if state.images.engineBinary == nil { return "Install the image engine to start" }
         guard let model = state.selectedImageModel else { return "Choose an image model to start" }
         switch state.images.basis(for: model)?.use {
+        case .keep where !model.spec.family.keepsPersonAndScene: return "Describe the new picture: who it shows, where, and what they are doing now"
         case .keep: return "Describe what should be different: “now standing by the window, evening light”"
         case .redraw: return "Describe the picture as it should be now"
         case .begin: return "Describe what happens next: “she turns and walks toward the door”"
@@ -619,7 +684,21 @@ private struct ImageComposer: View {
     }
 
     private var canGenerate: Bool {
-        state.images.canGenerate && !state.images.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // A prompt that is being rewritten is about to be another.
+        state.images.canGenerate && state.images.rewrite == nil && !state.images.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var canRewrite: Bool {
+        state.images.canRewrite && !state.images.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var rewriteHelp: String {
+        guard let model = state.selectedImageModel else { return "Has the chat model rewrite what you typed into a prompt that suits the image model" }
+        guard let writer = state.selectedModel else {
+            return "Choose a model in Chat first. It can then rewrite what you typed into a prompt that suits \(model.name)"
+        }
+        if state.engineBinary == nil { return "Install the engine in Chat first. \(writer.name) can then rewrite what you typed into a prompt that suits \(model.name)" }
+        return "Have \(writer.name) rewrite what you typed into a prompt that suits \(model.name) (⌘R)"
     }
 
     private func generate() {
@@ -654,8 +733,15 @@ private struct ImageComposer: View {
 
     private var footer: String {
         guard let model = state.selectedImageModel else { return "" }
+        if let rewrite = state.images.rewrite {
+            // Short, so that what is going on is not cut out of the middle of it. Loading names the chat model.
+            return "Rewriting the prompt · \(rewrite.stage)"
+        }
         if !model.isReady {
             return "This model needs parts that are not on this Mac. Get them in Image Models."
+        }
+        if let helper = state.images.missingHelpers(for: model).first {
+            return "Get the \(helper.label.lowercased()) files above first"
         }
         if state.images.lacksStartingPicture(model) {
             return state.images.pictures.isEmpty
@@ -684,7 +770,7 @@ struct StartingPointStrip: View {
 
     var body: some View {
         @Bindable var center = state.images
-        let canKeep = model.spec.family.keepsPersonAndScene
+        let canKeep = center.canKeep(model)
         HStack(alignment: .top, spacing: 10) {
             Button {
                 center.selectedPictureID = picture.id
@@ -742,7 +828,12 @@ struct StartingPointStrip: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                    // In a narrow window there is room for less of it.
+                    .help(explanation(canKeep: canKeep))
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if !canKeep, basis.use != .begin, ImageHelper.likeness.isOffered(for: model.spec.family) {
+                    ImageHelperAction(helper: .likeness, family: model.spec.family)
+                }
                 if !canKeep, basis.use != .begin, let other = center.modelsThatKeep.first {
                     if center.modelsThatKeep.count == 1 {
                         Button("Use \(other.name) to Keep the Person and Scene") { center.keep(with: other) }
@@ -854,15 +945,112 @@ struct StartingPointStrip: View {
                 ? " At this many steps it is very slow: the Lightning add-on, with Steps at 4 and Guidance at 1, is several times quicker."
                 : ""
             return "\(model.name) looks at this picture and draws a new one with the same person and place. Say what should be different.\(slow)"
+        case .keep where !model.spec.family.keepsPersonAndScene:
+            // An SDXL model with the likeness files: it is shown the picture, and what comes out is alike, not the same.
+            return "\(model.name) looks at this picture and draws a new one with its look: the person, what they wear and the place come out alike, not identical. Describe the whole new picture."
         case .keep:
             return "\(model.name) looks at this picture and draws a new one with the same person and place. Say what should be different. It takes two to three times as long as a picture from a description alone."
         case .redraw where canKeep:
             return "The new picture is drawn over this one, in the same shape. Its layout and colors carry over; the person's face is not held, and changes more the further the slider goes."
+        case .redraw where ImageHelper.likeness.isOffered(for: model.spec.family):
+            return "\(model.name) can only draw over a picture as it is: the layout and colors carry over, but the person's face is not held. With the likeness files it can look at the picture and keep the look of the person and place."
         case .redraw:
             let other = state.images.modelsThatKeep.isEmpty ? " A model made for editing keeps both: look for FLUX.2 klein, FLUX.3 Klein or Qwen Image Edit in Image Models." : ""
             return "\(model.name) can only draw over a picture: the layout and colors carry over, but the person's face is not held.\(other)"
         }
     }
+}
+
+/// Shown above the prompt while the next picture is held to a pose: whose pose, and how firmly.
+struct PoseStrip: View {
+    @Environment(AppState.self) private var state
+    let picture: GeneratedImage
+    let pose: ImagePose
+    /// The chosen model, when there is one.
+    let model: InstalledImageModel?
+
+    var body: some View {
+        let center = state.images
+        let offered = model.map { ImageHelper.pose.isOffered(for: $0.spec.family) } ?? false
+        let ready = model.map { center.isReady(.pose, for: $0) } ?? false
+        HStack(alignment: .top, spacing: 10) {
+            Button {
+                center.selectedPictureID = picture.id
+            } label: {
+                Color.black
+                    .frame(width: 54, height: 54)
+                    .overlay {
+                        if let sketch = center.poseSketch {
+                            Image(nsImage: sketch).resizable().scaledToFit()
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .help("The pose as it was read from the picture. Click to show the picture.")
+            .accessibilityLabel("The pose to follow")
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text("The next picture follows the pose in “\(picture.title)”")
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
+                    Button {
+                        center.clearPose()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Let the next picture choose its own pose")
+                    .accessibilityLabel("Clear the pose")
+                }
+                if offered, ready {
+                    HStack(spacing: 8) {
+                        Text("Hold")
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                        Slider(value: strength, in: ImagePose.strengthRange, step: 0.05)
+                            .frame(width: 150)
+                        Text("\(Int((pose.strength * 100).rounded()))%")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 36, alignment: .trailing)
+                    }
+                    .help("How firmly the new picture is held to the pose. Lower lets the model move a little from it, which can look more natural.")
+                }
+                Text(explanation(offered: offered, ready: ready))
+                    .font(.caption)
+                    .foregroundStyle(offered ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                    .lineLimit(2)
+                    .help(explanation(offered: offered, ready: ready))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let model, offered, !ready {
+                    ImageHelperAction(helper: .pose, family: model.spec.family)
+                }
+            }
+        }
+        .controlSize(.small)
+        .padding(8)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private var strength: Binding<Double> {
+        Binding(get: { pose.strength }, set: { state.images.poseGuide?.strength = $0 })
+    }
+
+    private func explanation(offered: Bool, ready: Bool) -> String {
+        guard let model else { return "Choose an SDXL model to follow a pose." }
+        if !offered { return "\(model.name) cannot follow a pose, so this is left out. SDXL models can." }
+        if !ready { return "\(model.name) needs one more file to follow a pose. It is shared by every SDXL model." }
+        return "Only the pose is taken: where the head, arms and legs are. Who is in the new picture and where comes from the prompt"
+            + (center.basis(for: model)?.use == .keep ? " and the starting picture." : ". Start from a picture too, to keep a person and place.")
+    }
+
+    private var center: ImageCenter { state.images }
 }
 
 /// The settings behind the Options button.

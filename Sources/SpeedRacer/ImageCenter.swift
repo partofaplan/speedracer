@@ -70,6 +70,7 @@ final class ImageCenter {
 
     /// For app shutdown.
     func shutDown() {
+        rewriteTask?.cancel()
         nextTask?.cancel()
         task?.cancel()
         engine.stopImmediately()
@@ -201,6 +202,11 @@ final class ImageCenter {
         uses.reduce(0) { total, use in total + (addOns.first { $0.path == use.path }?.bytes ?? 0) }
     }
 
+    /// The size of everything a picture has the engine hold beside the model: its add-ons, and the files of the helpers it uses.
+    func besideBytes(_ request: ImageRequest, with model: InstalledImageModel) -> Int64 {
+        addOnBytes(request.addOns) + ImageScript.helpers(for: request, family: model.spec.family).reduce(0) { $0 + $1.bytes(for: model.spec.family) }
+    }
+
     /// Deletes an add-on and turns it off wherever it was on. The engine finds add-ons afresh for each picture, so nothing needs restarting.
     func delete(_ addOn: ImageAddOn) {
         do {
@@ -241,7 +247,7 @@ final class ImageCenter {
     /// and one that makes clips begins the clip with it.
     func basis(for model: InstalledImageModel) -> ImageBasis? {
         guard let point = startingPoint, startingPicture != nil else { return nil }
-        return point.resolved(for: model.spec.family)
+        return point.resolved(for: model.spec.family, likeness: isReady(.likeness, for: model))
     }
 
     /// The shape the next picture has to be: one drawn over another keeps that one's proportions, and so does a clip that begins with one.
@@ -252,7 +258,87 @@ final class ImageCenter {
 
     /// Models on this Mac that can keep a picture's person and scene, for choosing among where a picture is changed that way.
     var modelsThatKeep: [InstalledImageModel] {
-        installed.filter { $0.spec.family.keepsPersonAndScene && $0.isReady }
+        installed.filter { canKeep($0) && $0.isReady }
+    }
+
+    /// Whether a model can be shown a picture and asked for a new one with the same person and place: a model made for
+    /// editing, or an SDXL model once the files that let it look at a picture are here.
+    func canKeep(_ model: InstalledImageModel) -> Bool {
+        model.spec.family.keepsPersonAndScene || isReady(.likeness, for: model)
+    }
+
+    // MARK: Helpers: a picture's look, and a pose
+
+    /// The helper files on this Mac, by `ImageCompanion.id`. Set by `AppState.refreshLibrary`.
+    var helperPartsHere: Set<String> = []
+
+    /// Whether a model can use a helper now: its family is offered it, and the helper's files are here.
+    func isReady(_ helper: ImageHelper, for model: InstalledImageModel) -> Bool {
+        let parts = helper.parts(for: model.spec.family)
+        return !parts.isEmpty && parts.allSatisfy { helperPartsHere.contains($0.id) }
+    }
+
+    /// The picture whose pose the next one is held to. Not kept between launches.
+    var poseGuide: ImagePose?
+
+    var posePicture: GeneratedImage? {
+        guard let guide = poseGuide else { return nil }
+        return pictures.first { $0.id == guide.pictureID }
+    }
+
+    /// The pose as it was read from that picture: the drawing the model is held to, small, to show beside the prompt.
+    private(set) var poseSketch: NSImage?
+    private var poseSketchID: UUID?
+
+    /// Holds the next picture to the pose of the people in this one, keeping how firmly the last pose was held.
+    /// The pose is read at once, so a picture with nobody to be made out in it is refused here and not after a wait.
+    func takePose(from picture: GeneratedImage) {
+        poseGuide = ImagePose(pictureID: picture.id, strength: poseGuide?.strength ?? ImagePose.usualStrength)
+        lastError = nil
+        readPose(of: picture)
+    }
+
+    func clearPose() {
+        poseGuide = nil
+        poseSketch = nil
+        poseSketchID = nil
+    }
+
+    /// Draws the small pose shown beside the prompt, and drops a pose that cannot be read.
+    private func readPose(of picture: GeneratedImage) {
+        guard poseSketchID != picture.id else { return }
+        poseSketch = nil
+        poseSketchID = picture.id
+        let file = picture.startingFileURL
+        // Small, in the picture's own proportions.
+        let scale = 240 / Double(max(picture.request.width, picture.request.height, 1))
+        let width = max(16, Int(Double(picture.request.width) * scale)), height = max(16, Int(Double(picture.request.height) * scale))
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try PoseSketch.sketch(of: Data(contentsOf: file), width: width, height: height) }
+            }.value
+            // Another pose may have been taken, or this one cleared, while it was read.
+            guard poseGuide?.pictureID == picture.id else { return }
+            switch result {
+            case .success(let png):
+                poseSketch = NSImage(data: png)
+            case .failure(let error):
+                clearPose()
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    /// The pose as a model can follow it. `nil` when none is chosen, or the model's family cannot follow one.
+    /// A model whose pose files have yet to be fetched has one, and `missingHelpers` says what it waits for.
+    func pose(for model: InstalledImageModel) -> ImagePose? {
+        guard let guide = poseGuide, posePicture != nil, ImageHelper.pose.isOffered(for: model.spec.family) else { return nil }
+        return guide
+    }
+
+    /// The helpers that the next picture would use and whose files are not here yet. Nothing is made until they are.
+    func missingHelpers(for model: InstalledImageModel) -> [ImageHelper] {
+        pose(for: model) != nil && !isReady(.pose, for: model) ? [.pose] : []
     }
 
     /// Turns to one of those models and has it keep the person and scene of the starting picture.
@@ -297,6 +383,126 @@ final class ImageCenter {
         }
     }
 
+    // MARK: Having the chat model write the prompt
+
+    /// A prompt that the chat model is rewriting for the image model.
+    struct Rewrite: Equatable {
+        var writerName: String
+        /// What is going on: the model is being loaded, something is waited for, or it writes.
+        var stage = "Starting"
+    }
+
+    /// The prompt the chat model last wrote, and the words it was made of, for putting those back.
+    struct Rewritten: Equatable {
+        var typed: String
+        var prompt: String
+        var writerName: String
+        var modelName: String
+    }
+
+    private(set) var rewrite: Rewrite?
+    private(set) var rewritten: Rewritten?
+    @ObservationIgnored private var rewriteTask: Task<Void, Never>?
+    /// For tests: answers in place of the chat model.
+    @ObservationIgnored var scriptedPromptWriter: (([ChatClient.Turn]) async throws -> String)?
+
+    /// The most a rewritten prompt may run to, in tokens. A prompt is short, so one that goes on and on is stopped.
+    private static let promptRoom = 1200
+
+    /// Whether the chat model can be asked to rewrite a prompt: one is chosen, and so is the image model it writes for.
+    var canRewrite: Bool {
+        let app = AppState.shared
+        return rewrite == nil && app.selectedModel != nil && app.selectedImageModel != nil && (app.engineBinary != nil || scriptedPromptWriter != nil)
+    }
+
+    /// What the chat model is sent to rewrite some words for a model, as the next picture would be made.
+    func rewriteTurns(for typed: String, with model: InstalledImageModel) -> [ChatClient.Turn] {
+        let family = model.spec.family, basis = basis(for: model)
+        let purpose = ImagePromptWriter.purpose(basis: basis, family: family)
+        // What a picture that was added shows is not known.
+        let earlier = startingPicture.flatMap { $0.isAdded ? nil : $0.request.prompt }
+        let words = uses(for: model).flatMap { use in addOns.first { $0.path == use.path }?.triggerWords ?? [] }
+        return ImagePromptWriter.turns(typed: typed, modelName: model.name, family: family, style: Self.promptStyle(of: model), purpose: purpose,
+                                       holdsPose: pose(for: model) != nil, keeping: words, earlierPrompt: basis == nil ? nil : earlier)
+    }
+
+    static func promptStyle(of model: InstalledImageModel) -> ImagePromptWriter.Style {
+        ImagePromptWriter.style(family: model.spec.family, name: model.name, fileName: model.url.lastPathComponent)
+    }
+
+    /// Has the chosen chat model rewrite the prompt being written into one that suits the chosen image model.
+    /// The prompt takes the place of what was typed, which `putBackDraft` brings back.
+    func rewriteDraft() {
+        let app = AppState.shared
+        let typed = draft
+        guard canRewrite, !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let writer = app.selectedModel,
+              let model = app.selectedImageModel else { return }
+        let turns = rewriteTurns(for: typed, with: model)
+        let style = Self.promptStyle(of: model), purpose = ImagePromptWriter.purpose(basis: basis(for: model), family: model.spec.family)
+        lastError = nil
+        rewritten = nil
+        rewrite = Rewrite(writerName: writer.name)
+        rewriteTask = Task {
+            defer {
+                rewrite = nil
+                rewriteTask = nil
+            }
+            do {
+                let answer = try await answer(to: turns, from: writer)
+                let prompt = ImagePromptWriter.prompt(from: answer.text, style: style, purpose: purpose)
+                if answer.wasCutOff { throw EngineError("\(writer.name) went on writing without coming to an end. Try again, or choose another chat model.") }
+                guard !prompt.isEmpty else { throw EngineError("\(writer.name) gave an empty answer. Try again, or choose another chat model.") }
+                // Not when other words were put in the prompt's place while it was written.
+                guard draft == typed else { return }
+                rewritten = Rewritten(typed: typed, prompt: prompt, writerName: writer.name, modelName: model.name)
+                draft = prompt
+            } catch {
+                if !Self.isStop(error), !Task.isCancelled { lastError = "The prompt was not rewritten: \(error.localizedDescription)" }
+            }
+        }
+    }
+
+    func cancelRewrite() {
+        rewriteTask?.cancel()
+    }
+
+    /// Whether the prompt being written is the one the chat model wrote, untouched since.
+    var showsRewritten: Bool { rewritten != nil && rewritten?.prompt == draft }
+
+    /// Puts back the words that the prompt was rewritten from.
+    func putBackDraft() {
+        guard let rewritten, showsRewritten else { return }
+        draft = rewritten.typed
+        self.rewritten = nil
+    }
+
+    /// Has the chat model answer, in whichever engine has room for it, and says what is going on in the meantime.
+    private func answer(to turns: [ChatClient.Turn], from writer: InstalledModel) async throws -> (text: String, wasCutOff: Bool) {
+        if let scriptedPromptWriter { return (try await scriptedPromptWriter(turns), false) }
+        let app = AppState.shared
+        let loan = try await app.borrowTextEngine(for: writer, as: .prompt) { rewrite?.stage = $0 }
+        defer { app.giveBack(loan) }
+        // Words are chosen the way Settings has it for chat. A prompt is a short form, which is not thought about first.
+        var options = app.settings.generation
+        options.allowsThinking = false
+        options.maxTokens = Self.promptRoom
+        rewrite?.stage = "Reading"
+        var text = "", wasCutOff = false
+        for try await event in ChatClient.stream(endpoint: loan.endpoint, turns: turns, options: options) {
+            switch event {
+            case .content(let piece):
+                if text.isEmpty { rewrite?.stage = "Writing" }
+                text += piece
+            // Some models think whatever they are told.
+            case .reasoning: if text.isEmpty { rewrite?.stage = "Thinking" }
+            case .finished(let stats): wasCutOff = stats.wasCutOff
+            }
+        }
+        // A stream that is called off just ends.
+        try Task.checkCancellation()
+        return (text, wasCutOff)
+    }
+
     // MARK: Making a picture
 
     var isWorking: Bool { job != nil || nextJob != nil }
@@ -306,7 +512,7 @@ final class ImageCenter {
 
     var canGenerate: Bool {
         guard takesPrompt, let model = AppState.shared.selectedImageModel, model.isReady else { return false }
-        return !lacksStartingPicture(model)
+        return !lacksStartingPicture(model) && missingHelpers(for: model).isEmpty
     }
 
     /// True for a model that only changes pictures while it has not been given one to change.
@@ -321,6 +527,7 @@ final class ImageCenter {
         var request = ImageRequest(prompt: prompt, settings: settings, recipe: model.recipe, size: shape.size(for: model.spec),
                                    addOns: uses(for: model))
         request.basis = basis(for: model)
+        request.pose = pose(for: model)
         request.setClip(seconds: settings.clipSeconds, family: model.spec.family)
         return request
     }
@@ -333,7 +540,7 @@ final class ImageCenter {
     /// Makes a picture for the Images window, as soon as one that is being made for a workflow is finished.
     func generate(_ prompt: String) {
         let app = AppState.shared
-        guard takesPrompt, let model = app.selectedImageModel, !lacksStartingPicture(model) else { return }
+        guard takesPrompt, let model = app.selectedImageModel, !lacksStartingPicture(model), missingHelpers(for: model).isEmpty else { return }
         let request = request(prompt: prompt, for: model)
         guard !request.prompt.isEmpty else { return }
         lastError = nil
@@ -437,9 +644,26 @@ final class ImageCenter {
             basisPNG = basis.use == .keep ? data : ImageBasisPicture.fitted(data, width: request.width, height: request.height)
             guard basisPNG != nil else { throw EngineError("The picture to start from could not be read.") }
         }
+        // Looked at again here, in case a helper's file was removed since the list was last read.
+        for helper in ImageScript.helpers(for: request, family: model.spec.family) {
+            let missing = helper.missingParts(for: model.spec.family)
+            guard missing.isEmpty else {
+                throw EngineError("To \(helper.ability), \(model.spec.family.label) models need \(missing.count == 1 ? "a file that is" : "files that are") not on this Mac "
+                    + "(\(ByteFormat.gigabytes(missing.reduce(0) { $0 + $1.bytes }))). Get \(missing.count == 1 ? "it" : "them") above the prompt in Images.")
+            }
+        }
+        var posePNG: Data?
+        if let pose = request.pose {
+            guard let source = pictures.first(where: { $0.id == pose.pictureID }), let data = try? Data(contentsOf: source.startingFileURL) else {
+                throw EngineError("The picture to take the pose from is no longer in the gallery. Choose another, or clear the pose.")
+            }
+            // Finding the people in a picture takes a moment, which the window is not kept waiting for.
+            let (width, height) = (request.width, request.height)
+            posePNG = try await Task.detached(priority: .userInitiated) { try PoseSketch.sketch(of: data, width: width, height: height) }.value
+        }
         let wasLoaded = try await load(model, for: request)
         guard let endpoint = engine.endpoint else { throw EngineError("\(model.name) could not be loaded.") }
-        for try await event in ImageClient.generate(endpoint: endpoint, request: request, basisPNG: basisPNG) {
+        for try await event in ImageClient.generate(endpoint: endpoint, request: request, basisPNG: basisPNG, posePNG: posePNG, files: model.files) {
             switch event {
             case .progress(let progress): job?.progress = progress
             case .preview(let data): job?.preview = data
@@ -449,8 +673,9 @@ final class ImageCenter {
                 pictures.insert(picture, at: 0)
                 saveCopy(of: picture, data: result.clip?.mp4 ?? result.png)
                 // A picture with add-ons takes a little longer, so it is not what the next plain one is timed by.
-                // Nor is one drawn over another, which skips a number of steps the engine does not report exactly.
-                if request.addOns.isEmpty, request.basis?.use != .redraw {
+                // Nor is one drawn over another, which skips a number of steps the engine does not report exactly,
+                // nor one held to a pose, whose every step has the pose guide to run as well.
+                if request.addOns.isEmpty, request.basis?.use != .redraw, request.pose == nil {
                     timings.record(modelPath: model.id, family: model.spec.family, request: request, result: result, wasAlreadyLoaded: wasLoaded)
                     JSONFile.save(timings, to: AppPaths.imageTimings)
                 }
@@ -540,15 +765,15 @@ final class ImageCenter {
         return bytes
     }
 
-    /// The add-ons that the engine has in memory with a picture. It keeps those of earlier pictures for as long as it runs.
+    /// The add-ons and helpers that the engine has in memory with a picture. It keeps those of earlier pictures for as long as it runs.
     private func heldAddOnBytes(for request: ImageRequest, with model: InstalledImageModel) -> Int64 {
         let isLoaded = engine.endpoint != nil && engine.loadedModelPath == model.id
-        return max(isLoaded ? loadedAddOnBytes : 0, addOnBytes(request.addOns))
+        return max(isLoaded ? loadedAddOnBytes : 0, besideBytes(request, with: model))
     }
 
-    /// The memory that a picture takes now: what it is estimated to take, and the add-ons that are still held from before.
+    /// The memory that a picture takes now: what it is estimated to take, and the add-ons and helpers that are still held from before.
     private func bytesNeeded(for request: ImageRequest, with model: InstalledImageModel) throws -> Int64 {
-        try estimate(request, with: model).memoryBytes + heldAddOnBytes(for: request, with: model) - addOnBytes(request.addOns)
+        try estimate(request, with: model).memoryBytes + heldAddOnBytes(for: request, with: model) - besideBytes(request, with: model)
     }
 
     /// The pixels a picture takes room for, or all the frames of a clip that the model holds. A model that is shown a picture
@@ -561,10 +786,11 @@ final class ImageCenter {
     /// The memory a picture takes with a model. Throws when that is more than this Mac can give one.
     @discardableResult
     func estimate(_ request: ImageRequest, with model: InstalledImageModel) throws -> ImageEstimate {
-        let addOnBytes = addOnBytes(request.addOns)
-        let need = estimator.estimate(model.spec, megapixels: megapixels(request), addOnBytes: addOnBytes)
+        let addOnBytes = addOnBytes(request.addOns), besideBytes = besideBytes(request, with: model)
+        let need = estimator.estimate(model.spec, megapixels: megapixels(request), addOnBytes: besideBytes)
         guard need.fits else {
-            throw EngineError("\(model.name) is too large for this Mac at this \(request.isClip ? "clip length" : "picture size")\(addOnBytes > 0 ? " with these add-ons" : ""): it needs about "
+            let beside = besideBytes > addOnBytes ? " with what it is asked to keep or follow" : addOnBytes > 0 ? " with these add-ons" : ""
+            throw EngineError("\(model.name) is too large for this Mac at this \(request.isClip ? "clip length" : "picture size")\(beside): it needs about "
                 + "\(ByteFormat.gigabytes(need.memoryBytes)) and about \(ByteFormat.gigabytes(need.budgetBytes, decimals: 0)) is available to a model.")
         }
         return need
@@ -602,6 +828,7 @@ final class ImageCenter {
         ImageStore.delete(picture.id)
         thumbnails.removeObject(forKey: picture.id.uuidString as NSString)
         if startingPoint?.pictureID == picture.id { startingPoint = nil }
+        if poseGuide?.pictureID == picture.id { clearPose() }
         if selectedPictureID == picture.id {
             // Stay where the deleted picture was, so deleting several in a row does not jump about.
             selectedPictureID = index.flatMap { pictures.indices.contains($0) ? pictures[$0].id : pictures.last?.id }
@@ -623,6 +850,12 @@ final class ImageCenter {
         }
         // The picture it started from, when it started from one that is still here.
         startingPoint = picture.request.basis.flatMap { basis in pictures.contains { $0.id == basis.pictureID } ? basis : nil }
+        if let pose = picture.request.pose, let from = pictures.first(where: { $0.id == pose.pictureID }) {
+            poseGuide = pose
+            readPose(of: from)
+        } else {
+            clearPose()
+        }
         if let model = installed.first(where: { $0.id == picture.modelPath }) {
             app.settings.images.selectedModelPath = model.id
             // The add-ons it was made with, less any that have since been deleted.

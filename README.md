@@ -32,8 +32,12 @@ up by hand. Your chats and pictures stay on your Mac.
   *Image-to-Image*, is shown beside its name, and you can list one kind only.
 - **Make pictures** from a description, then change them: the same person with a hat on, or in a
   new pose in the same room.
+- **Have a chat model write the prompt.** Type what you want in plain words, and the model you chat
+  with rewrites it the way the image model you chose reads best.
 - **Change a photo of your own** the same way: add it from your Mac or your phone, and say what
   should be different about the people or the scene in it.
+- **Put a person in a pose you choose** with an SDXL model: it keeps the look of the person and the
+  room from one picture, and takes the pose from another.
 - **Make short video clips** from a description, or from a picture that the clip begins with.
 - **Put models to work one after another.** In a workflow, one model writes a prompt, a second draws
   the picture and a third changes it. Or a model writes a text and SpeedRacer turns it into a PDF.
@@ -55,7 +59,7 @@ up by hand. Your chats and pictures stay on your Mac.
 - [Chat](#chat)
 - [Find and manage models](#find-and-manage-models)
 - [Settings](#settings)
-- [Make pictures](#make-pictures): [change a picture](#change-a-picture), [start from a photo of your own](#start-from-a-photo-of-your-own), [make a clip](#make-a-clip), [add-ons](#add-ons)
+- [Make pictures](#make-pictures): [change a picture](#change-a-picture), [start from a photo of your own](#start-from-a-photo-of-your-own), [keep a look and choose the pose with SDXL](#keep-a-look-and-choose-the-pose-with-an-sdxl-model), [make a clip](#make-a-clip), [add-ons](#add-ons)
 - [Workflows](#workflows): [set one up](#set-up-a-workflow), [PDFs](#pdfs)
 - [Automations](#automations)
 - [Use it from your phone](#use-it-from-your-phone)
@@ -368,6 +372,28 @@ offers **Get Parts**.
 - The menu under the prompt chooses the model. It also has **Manage Installed Image
   Models…** and **Get More Image Models…**.
 
+**To have a chat model write the prompt for you**, type what you want in your own words and click
+the wand beside the prompt (⌘R). The model chosen in Chat rewrites it for the image model chosen
+here, and the result takes the place of what you typed. Read it, change it if you like, and press
+Return to make the picture.
+
+- **It is told which image model the prompt is for**, without your saying so, and how that model
+  reads. Stable Diffusion and SDXL models get short phrases with the most important first. An SDXL
+  model with *Pony* in its name gets tags that begin with `score_9, score_8_up, score_7_up`, and one
+  named *Illustrious*, *NoobAI* or *Animagine* gets picture-board tags. The newer models, such as
+  FLUX, Z-Image and Qwen Image Edit, get a paragraph of plain sentences, and a model that makes
+  clips is told what moves.
+- **It is told what the prompt is for.** With a starting picture, a model made for editing gets an
+  instruction that says what should change. An SDXL model gets the whole new picture described, and
+  the chat model is given the prompt the starting picture was made from, so "now standing by the
+  window" is enough from you. Words that your add-ons need are kept.
+- **Put Back What I Typed**, above the prompt, undoes it until you change the prompt.
+- **Choose a model in Chat first.** The wand is gray until you have. Any chat model works; a larger
+  one keeps closer to what you asked for. It is asked to answer without thinking first.
+- **Memory.** If the chat model and the image model do not fit in memory together, the idle one is
+  unloaded for the other and loaded again when it is needed, so rewriting between pictures adds a
+  wait. A rewrite waits for a picture that is being made, and a picture waits for a rewrite.
+
 Every picture is kept in the gallery on the left, newest first, with the prompt, model, seed and
 settings that made it. Under a picture:
 
@@ -408,6 +434,8 @@ macOS may ask whether SpeedRacer may use a folder such as Pictures or Documents.
      Qwen Image Edit. When you have more than one of them, a menu in the strip lists them all:
      **Keep the Person and Scene With** while the chosen model cannot do it, and **With** followed
      by the model's name while it can. Choose the one to use there.
+     An SDXL model can keep a picture's look, though less exactly, once it has its likeness files:
+     see [Keep a look and choose the pose with an SDXL model](#keep-a-look-and-choose-the-pose-with-an-sdxl-model).
    - **Draw Over It**: the new picture is drawn on top of the old one, in the same shape. **Change**
      (20 to 90 percent) sets how far it may move from it: the layout and colors carry over, but a
      face drifts further the more change you allow. The less change you allow, the quicker it is,
@@ -450,7 +478,9 @@ people and the scene in it the way you describe.
    at sunset”.
 
 - **Which models can do it.** The models made for editing keep the people and the place in a photo:
-  FLUX.2 klein (4B and 9B), FLUX.3 Klein, FLUX.1 Kontext and Qwen Image Edit. Every other model can
+  FLUX.2 klein (4B and 9B), FLUX.3 Klein, FLUX.1 Kontext and Qwen Image Edit. An SDXL model keeps
+  their look, less exactly, once it has
+  [its likeness files](#keep-a-look-and-choose-the-pose-with-an-sdxl-model). Every other model can
   only draw over the photo, which keeps its layout and colors and not the faces in it. A model that
   makes clips begins the clip with the photo.
 - **What is kept is a copy.** Your file is left as it is. The copy in the gallery is the size the
@@ -463,6 +493,51 @@ people and the scene in it the way you describe.
   like. It has no prompt or settings to use again, and it is not copied to the folder chosen under
   **Save new pictures to**.
 - Like everything else in Images, the photo stays on your Mac.
+
+### Keep a look and choose the pose with an SDXL model
+
+SDXL models, the Pony and Illustrious models among them, were not made for editing: by themselves
+they can only draw over a picture. Two sets of helper files, shared by every SDXL model you have,
+let them do two more things:
+
+- **Likeness** (3.4 GB): the model looks at the starting picture and draws a new one with its look:
+  the person, what they wear, and the place.
+- **Pose** (2.5 GB): the new picture is held to the pose of a person in another picture: how they
+  stand, sit or lie, and where their head, arms and legs are.
+
+Used together, they give you the same person in the same room in a pose you choose.
+
+1. Choose an SDXL model. Click the picture of the person, then **Use as Starting Point**. The first
+   time, the strip above the prompt offers **Get the Likeness Files**. Once they are here,
+   **Keep the Person and Scene** is chosen in the strip.
+2. Click a picture that shows the pose you want, then **Use Its Pose** under it. Any picture in the
+   gallery will do, a [photo you added](#start-from-a-photo-of-your-own) included. A second strip
+   shows the pose as it was read, as a stick figure. The first time, it offers **Get the Pose
+   Files**.
+3. Describe the whole new picture, the pose included: “photo of a red-haired woman in a green
+   sweater, standing in a living room, one arm raised, a hand on her hip”. Press Return.
+
+- **Hold** (40 to 100 percent) sets how firmly the picture is held to the pose. A little lower can
+  look more natural; much lower and the model follows the prompt instead.
+- **The likeness is alike, not identical.** Hair, clothes, colors and the room carry over well. A
+  face comes out similar and can drift, and furniture may move. Describing the person in the prompt
+  helps. There is no face swapping. A model made for editing keeps a face more exactly, but cannot
+  be held to a pose here.
+- **What a pose is.** macOS finds the body in the picture: head, shoulders, arms, hips and legs. It
+  does not read fingers or an expression. The picture must show a person clearly; when nobody can
+  be made out, SpeedRacer says so. Everyone it finds is drawn, and the pose is fitted whole into
+  the new picture's shape. Only the pose is taken from that picture, nothing else of it.
+- Each works without the other. A pose alone puts whoever you describe in that pose. A pose also
+  works with **Draw Over It**.
+- **Time and memory.** On an M3 Pro, a picture that keeps a look took as long as a plain one, and one
+  held to a pose about a third longer. The engine holds about 3 GB more for each of the two.
+- Add-ons work as usual. A picture made this way says so in its details, and **Use Its Prompt and
+  Settings** brings the pose back. The pose is cleared when you quit, or delete its picture.
+- This is in the Images window. The page for your phone has no pose, and in a workflow an SDXL
+  model still draws over a picture.
+- The files come from Hugging Face (`h94/IP-Adapter` and `xinsir/controlnet-union-sdxl-1.0`, both
+  under the Apache 2.0 license). They are listed with the shared parts in Image Models, and are
+  deleted with your last SDXL model.
 
 ### Make a clip
 
@@ -827,6 +902,7 @@ automations and settings stay on the Mac.
 | Return | Start a new line in a message and in a workflow's boxes. In Images, make the picture |
 | Option-Return | Start a new line in a picture's prompt |
 | ⌘Return | Send the message, or run the workflow |
+| ⌘R | In Images, have the chat model rewrite the prompt for the image model |
 | ⌘. | Stop the answer, picture or workflow being made |
 
 ## Good to know
@@ -842,8 +918,9 @@ automations and settings stay on the Mac.
 - **Ollama Library** models are looked up by exact name. Ollama keeps a model's chat formatting
   outside the model file, so if a model from there replies oddly, get the same model from Hugging
   Face.
-- **A picture** can start from one in the gallery, not from a file of your own, and from one picture
-  at a time. There is no painting over part of a picture, and no upscaling.
+- **A picture** starts from one picture at a time: one in the gallery, or a photo you add to it.
+  There is no painting over part of a picture, no upscaling and no face swapping. An SDXL model
+  keeps the look of a person, not every detail of a face.
 - **A clip** is up to 5 seconds long, has no sound, and is made by one model, FastWan 2.2 (5B). The
   larger video models, and longer or sharper clips, are more than SpeedRacer does. On macOS 14 or 15,
   making pictures needs an image engine you build yourself (see the

@@ -14,11 +14,13 @@ import SpeedRacerCore
 /// Who is using an engine.
 enum EngineUser: Hashable {
     /// `picture` is one asked for in the Images window. A picture for a workflow is the workflow's.
-    case chat, picture, workflow, automation
+    /// `prompt` is a picture's prompt that the chat model is asked to rewrite there.
+    case chat, prompt, picture, workflow, automation
 
     var activity: String {
         switch self {
         case .chat: return "a chat answer is being written"
+        case .prompt: return "a picture's prompt is being rewritten"
         case .picture: return "a picture is being made"
         case .workflow: return "a workflow is running"
         case .automation: return "an automation is running"
@@ -72,7 +74,7 @@ extension AppState {
         switch seat {
         case .chat:
             if generatingConversationID != nil, waiting[.chat] == nil { users = [.chat] }
-            users += [.workflow, .automation].filter(chatEngineLoans.contains)
+            users += [.prompt, .workflow, .automation].filter(chatEngineLoans.contains)
         case .jobs:
             if let user = automations.engineUser { users = [user] }
         case .image:
@@ -139,10 +141,10 @@ extension AppState {
     // MARK: Waiting
 
     /// Who a job lets go first: a person who waits goes before a workflow's next step, and either before the next automation
-    /// in the queue. Whom they wait for makes no difference. When two are in the way, one of them would otherwise go on with
+    /// in the queue. A prompt that waits to be rewritten goes before the picture it is for. Whom they wait for makes no difference. When two are in the way, one of them would otherwise go on with
     /// its next while the other is waited for, and so on in turns.
     func isAhead(of user: EngineUser) -> EngineUser? {
-        [.chat, .picture, .workflow].prefix { $0 != user }.first { waiting[$0] != nil }
+        [.chat, .prompt, .picture, .workflow].prefix { $0 != user }.first { waiting[$0] != nil }
     }
 
     /// Lets a moment pass before the next look, and says what for. The one who waits must have given back everything.

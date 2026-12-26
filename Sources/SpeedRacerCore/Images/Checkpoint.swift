@@ -73,9 +73,14 @@ public enum ImagePartRole: String, Codable, CaseIterable, Sendable {
     /// A small stand-in for that part, which does the same job many times sooner and a little less finely.
     /// The models that make clips use one: see `ImageCompanion.wan22Decoder`.
     case quickDecoder
+    /// Takes in a picture that a model is to keep the look of, and the part that hands what it saw on to the model.
+    /// These two and the next belong to an `ImageHelper`, and are no part of any model.
+    case pictureEncoder, likenessAdapter
+    /// Holds a model to the pose that a drawing shows.
+    case poseGuide
 
-    /// The image engine's option for a file with this job.
-    var flag: String {
+    /// The image engine's option for a file with this job. `nil` for a helper's file, which a picture's script names itself.
+    var flag: String? {
         switch self {
         case .llm: return "--llm"
         case .clipL: return "--clip_l"
@@ -83,14 +88,17 @@ public enum ImagePartRole: String, Codable, CaseIterable, Sendable {
         case .llmVision: return "--llm_vision"
         case .vae: return "--vae"
         case .quickDecoder: return "--tae"
+        case .pictureEncoder, .likenessAdapter, .poseGuide: return nil
         }
     }
 
     public var label: String {
         switch self {
         case .vae, .quickDecoder: return "pixel decoder"
-        case .llmVision: return "picture reader"
+        case .llmVision, .pictureEncoder: return "picture reader"
         case .llm, .clipL, .t5xxl: return "prompt reader"
+        case .likenessAdapter: return "likeness adapter"
+        case .poseGuide: return "pose guide"
         }
     }
 }
@@ -173,6 +181,69 @@ public struct ImageCompanion: Identifiable, Hashable, Sendable {
     static let wan22Decoder = ImageCompanion(
         role: .quickDecoder, repository: "lightx2v/Autoencoders", revision: "043793f3b3a2ea8db7d0ed8b5a0e8134436d529b",
         path: "taew2_2.safetensors", bytes: 22_848_048)
+
+    /// The picture reader that IP-Adapter was trained with (OpenCLIP ViT-H/14), from the adapter's own repository.
+    public static let clipVisionH = ImageCompanion(
+        role: .pictureEncoder, repository: "h94/IP-Adapter", revision: "018e402774aeeddd60609b4ecdb7e298259dc729",
+        path: "models/image_encoder/model.safetensors", bytes: 2_528_373_448)
+    /// IP-Adapter Plus for SDXL, which hands the model sixteen tokens of what the reader saw: enough for a person's look,
+    /// clothes and surroundings. The plain adapter hands over four.
+    public static let likenessSDXL = ImageCompanion(
+        role: .likenessAdapter, repository: "h94/IP-Adapter", revision: "018e402774aeeddd60609b4ecdb7e298259dc729",
+        path: "sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors", bytes: 847_517_512)
+    /// ControlNet Union for SDXL (ProMax), one file that follows a pose and several other kinds of drawing.
+    public static let poseSDXL = ImageCompanion(
+        role: .poseGuide, repository: "xinsir/controlnet-union-sdxl-1.0", revision: "801a4a3fa3d4c936f4feea95b98607bc6726f80c",
+        path: "diffusion_pytorch_model_promax.safetensors", bytes: 2_513_342_408)
+}
+
+/// Something that models of a family can do only with files of its own beside them. The files are no part of any model:
+/// they are fetched once, when the ability is first wanted, and every model of the family uses the same ones.
+///
+/// Only the SDXL family has any. The models made for editing keep a person and scene by themselves, and nothing the image
+/// engine runs holds them to a pose.
+public enum ImageHelper: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// Looking at a picture, to draw a new one with the look of the person and place in it (IP-Adapter).
+    case likeness
+    /// Following the pose of the people in a picture (a Control Net).
+    case pose
+
+    public var id: String { rawValue }
+
+    /// The files it needs for a family. Empty when models of the family cannot do it.
+    public func parts(for family: ImageFamily) -> [ImageCompanion] {
+        guard family == .sdxl else { return [] }
+        switch self {
+        case .likeness: return [.clipVisionH, .likenessSDXL]
+        case .pose: return [.poseSDXL]
+        }
+    }
+
+    public func isOffered(for family: ImageFamily) -> Bool { !parts(for: family).isEmpty }
+
+    /// The files of it that are not on this Mac.
+    public func missingParts(for family: ImageFamily) -> [ImageCompanion] { parts(for: family).filter { !$0.isOnDisk } }
+
+    /// True when models of the family can do it now: it is offered for them and its files are here.
+    public func isReady(for family: ImageFamily) -> Bool { isOffered(for: family) && missingParts(for: family).isEmpty }
+
+    public func bytes(for family: ImageFamily) -> Int64 { parts(for: family).reduce(0) { $0 + $1.bytes } }
+
+    /// What it lets a model do, to finish "… lets SDXL models".
+    public var ability: String {
+        switch self {
+        case .likeness: return "keep the look of the person and scene in a picture"
+        case .pose: return "follow the pose of a person in a picture"
+        }
+    }
+
+    /// A name for its files, as in "Get the Likeness Parts".
+    public var label: String {
+        switch self {
+        case .likeness: return "Likeness"
+        case .pose: return "Pose"
+        }
+    }
 }
 
 /// The files the image engine is started with for one model.
@@ -189,7 +260,7 @@ public struct ImageModelFiles: Hashable, Sendable {
     /// each part is named for the job it does.
     var arguments: [String] {
         if family.isSingleFile { return ["--model", model.path] }
-        var arguments = ["--diffusion-model", model.path] + family.companions.flatMap { [$0.role.flag, $0.localURL.path] }
+        var arguments = ["--diffusion-model", model.path] + family.companions.flatMap { part in part.role.flag.map { [$0, part.localURL.path] } ?? [] }
         // The engine's own guide for Qwen Image Edit 2511, the release the app offers: without this
         // "image editing quality will degrade significantly".
         //

@@ -63,7 +63,7 @@ final class AppState {
     var downloads: [String: DownloadState] = [:]
     /// The conversation an answer is being generated for, if any.
     var generatingConversationID: UUID?
-    /// The automation or workflow that is using the chat engine at the moment, beside the chat itself.
+    /// The automation, workflow or rewriting of a picture's prompt that is using the chat engine at the moment, beside the chat itself.
     var chatEngineLoans: Set<EngineUser> = []
     /// Who is waiting for an engine or for room in memory, and what for. Whoever waits holds nothing.
     var waiting: [EngineUser: NoRoom] = [:]
@@ -140,6 +140,7 @@ final class AppState {
         if selectedModel == nil { settings.selectedModelPath = chatModels.count == 1 ? chatModels[0].id : nil }
         images.installed = ImageLibrary.scan(localFolders: settings.repositories)
         images.sharedParts = ImageLibrary.partsInUse(by: images.installed)
+        images.helperPartsHere = Set(ImageLibrary.helperParts(for: images.installed).filter(\.isOnDisk).map(\.id))
         images.addOns = ImageAddOnLibrary.scan()
         if selectedImageModel == nil { settings.images.selectedModelPath = images.installed.count == 1 ? images.installed[0].id : nil }
     }
@@ -649,6 +650,22 @@ final class AppState {
             return
         }
         download(id: Self.partsDownloadID(model), bytes: parts.reduce(0) { $0 + $1.bytes }) {
+            DownloadJob(parts: parts, repository: repo)
+        }
+    }
+
+    /// The download that fetches a helper's files for models of one family.
+    static func helperDownloadID(_ helper: ImageHelper, family: ImageFamily) -> String { "image-helper:\(helper.rawValue):\(family.rawValue)" }
+
+    /// Fetches the files that let models of a family keep a picture's look or follow a pose, from the first hub.
+    func downloadHelper(_ helper: ImageHelper, for family: ImageFamily) {
+        let parts = helper.missingParts(for: family)
+        guard !parts.isEmpty else { return refreshLibrary() }
+        guard let repo = settings.repositories.first(where: { $0.kind == .huggingFace }) else {
+            presentError("No hub to get the files from", "Add a Hugging Face–compatible repository in Models, then try again.")
+            return
+        }
+        download(id: Self.helperDownloadID(helper, family: family), bytes: parts.reduce(0) { $0 + $1.bytes }) {
             DownloadJob(parts: parts, repository: repo)
         }
     }

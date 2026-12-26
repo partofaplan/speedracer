@@ -58,7 +58,8 @@ final class StandInEngines {
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
-    /// Which of the image engine's two requests the last one was: "img_gen" for a picture, "vid_gen" for a clip.
+    /// Which of the image engine's requests the last one was: "img_gen" for a picture, "vid_gen" for a clip, and "dgl" for
+    /// a picture asked for as a program.
     var lastAskedFor: String? { try? String(contentsOf: folder.appendingPathComponent("asked-for"), encoding: .utf8) }
 
     /// The process id of the program that has a model loaded.
@@ -163,6 +164,16 @@ final class StandInEngines {
                     note("called-off")
                     jobs[self.path.split("/")[-2]]["status"] = "cancelled"
                     return self.answer(200, {})
+                if self.path.endswith("/dgl/jobs"):
+                    # A picture asked for as a program comes back as what the program returned.
+                    keep("request-drawing", body.decode())
+                    keep("asked-for", "dgl")
+                    note("drawing")
+                    job = str(len(jobs) + 1)
+                    jobs[job] = {"id": job, "kind": "dgl", "status": "generating", "progress": {"stage": "sampling", "completed": 1, "total": 4, "elapsed_ms": 100}}
+                    result = {"type": "bytes", "outputs": [], "media": [{"name": "output", "mime_type": "image/png", "b64_json": PICTURE}]}
+                    threading.Thread(target=draw, args=(job, result), daemon=True).start()
+                    return self.answer(202, {"id": job, "status": "queued"})
                 if self.path.endswith("/img_gen") or self.path.endswith("/vid_gen"):
                     # A clip comes back as one file of frames, where pictures come as a list.
                     result = {"images": [{"b64_json": PICTURE}]} if self.path.endswith("/img_gen") else {"b64_json": @CLIP@, "fps": @CLIP_RATE@, "frame_count": @CLIP_FRAMES@}

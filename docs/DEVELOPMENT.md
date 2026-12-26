@@ -184,6 +184,21 @@ swift run srcheck image /path/to/sd-server /path/to/flux-2-klein-4b.safetensors 
 swift run srcheck image /path/to/sd-server /path/to/model.safetensors "the same pier, as an oil painting" \
     --from fisherman.png --redraw 0.5 --out painting.png
 
+# With an SDXL model: the pose that macOS reads from a picture, drawn as the stick figure a model is
+# held to; then a picture that keeps the look of one picture and follows the pose of another. The
+# helper files must be in the data folder's Image Models/Parts (`image` says where when they are not).
+swift run srcheck pose dancer.jpg dancer-pose.png --shape tall
+swift run srcheck image /path/to/sd-server /path/to/sdxl-model.safetensors \
+    "photo of the same woman in the same room, standing, one arm raised" \
+    --from woman.png --pose dancer.jpg --pose-strength 0.8 --out posed.png
+
+# A prompt rewritten by a chat model for an image model, as the wand in Images does it. The image
+# model is only named: its family and name decide what the chat model is told. --show prints that.
+swift run srcheck prompt /path/to/llama-server /path/to/chat-model.gguf "realPhoto_ponyV04" \
+    "a red-haired woman reading on a sofa in the evening" --show
+swift run srcheck prompt /path/to/llama-server /path/to/chat-model.gguf "flux1-kontext-dev" \
+    "make it night and turn the lamp on" --family flux1Kontext --for changing
+
 # A PDF, made the way a workflow makes one: from Markdown in the app's own look, or from a page that a
 # model designed. --page also saves the page as it is printed, which shows what became of a design.
 swift run srcheck pdf report.md report.pdf --look classic --paper a4
@@ -519,6 +534,80 @@ scene. Some things to know about it:
   the image engine is slow with it: taking the starting picture in and writing the new one out
   took 115 seconds that way and 250 the other.
 
+**A look and a pose, with SDXL models.** An SDXL model cannot be shown a picture the way a model
+made for editing can. Two helpers (`ImageHelper`) make up for it, each a set of files that every
+SDXL model shares, fetched the first time it is asked for and kept with the shared parts:
+
+| Helper | Files | What it does |
+| --- | --- | --- |
+| Likeness, 3.4 GB | `h94/IP-Adapter`: the CLIP ViT-H picture reader and `ip-adapter-plus_sdxl_vit-h` | *Keep the Person and Scene* for SDXL: the picture is read and laid beside the prompt (IP-Adapter Plus) |
+| Pose, 2.5 GB | `xinsir/controlnet-union-sdxl-1.0`, the ProMax file | Holds each step to a stick figure of the pose (a Control Net) |
+
+- **Asked for as a program.** The engine's ordinary request has no place for either without a
+  catalog of models of its own, so such a picture is sent as a program in the engine's graph
+  language instead (`ImageScript`, to `/sdcpp/v1/dgl/jobs`; progress, previews and stopping are
+  the same). The program follows the one the engine writes for an ordinary SDXL picture, with the
+  same calls to load the model, so the model already in memory is used and only the helper files
+  are loaded beside it. Add-ons are applied in it the same way, as the model draws. File names must
+  be written into the program, not handed to it; the prompt and the pictures are handed to it. The
+  engine reads only the model it was started with and what is under a folder it was given, so it
+  is given the app's Image Models folder (`--model-dir`).
+- **The pose.** macOS finds the body (`VNDetectHumanBodyPoseRequest`) and `PoseSketch` draws it the
+  way the Control Net was taught: eighteen points and seventeen limbs in fixed colors on black.
+  Left and right are the person's own. The picture is fitted whole into the new picture's shape.
+  The engine has no pose finder of its own; nothing is downloaded for this.
+- **What was tried**, with a photographic Pony model on the M3 Pro, 1152 × 896, 25 steps, guidance
+  7, asking for the same woman in the same room in another pose. The look pressed on every step,
+  at strength 0.7 and at 0.5 alike, brought back the room and clothes but turned the face into a
+  rendering. Let go of for the last 30 percent of the noise (`ImageScript.likenessUntil`), the
+  model finishes the picture in its own manner: that is what the app does, at 0.7. The pose at 0.8
+  was followed limb for limb. A plain picture took 107 s, one that kept the look 98 to 103 s, and
+  one that also followed a pose 139 s. The engine held 6.6 GB with the model alone, 9.8 GB with the
+  likeness files and 12.9 GB with both helpers, which the estimate counts at the files' sizes.
+- **What the engine writes into such a picture.** The whole program, with the paths of the model
+  and helper files, as text in the PNG. Its switch against that made no difference to a program's
+  picture, so the app takes the text out of every picture it is handed (`ImageClient.withoutNotes`).
+- **Not done.** Face swapping and face-only likeness (they need a face model the engine does not
+  have), holding the scene by its depth or outlines (the engine has no way to work those out from a
+  picture; only edges), hands and expressions in the pose, the same for other families, and either
+  helper in workflows or on the phone page. The times above are not learned from: a picture held to
+  a pose is left out of the timings.
+
+**A prompt rewritten for the model.** The wand beside the prompt in Images has the model chosen for
+chat rewrite what was typed (`ImageCenter.rewriteDraft`). What the chat model is told is put
+together in `ImagePromptWriter` from the image model in use: its name, its family, how models of its
+kind read a prompt (`Style`), and what the prompt is for (`Purpose`), which goes by the starting
+point as that model can use it.
+
+| Style | Which models | What is asked for |
+| --- | --- | --- |
+| Phrases | Stable Diffusion 1.5 and 2, SDXL | Short phrases separated by commas, at most 40 or 50 words |
+| Pony tags | SDXL with `pony` or `pdxl` in its name or file name | `score_9, score_8_up, score_7_up`, then tags |
+| Board tags | SDXL named `illustrious`, `noobai` or `animagine` | Tags, ending in `masterpiece, best quality` |
+| Sentences | Every other family | A paragraph of 50 to 120 words; for a clip, what moves |
+
+- **What the prompt is for.** A new picture, a clip, a clip that begins with a picture, a picture
+  drawn over another, an instruction for a model that changes a picture, or, for an SDXL model that
+  keeps a look, the whole new picture. For the last two that need the whole picture described, the
+  prompt that the starting picture was made from is sent along. The chat model is also told when
+  the pose is given as a drawing, and which words the add-ons in use need.
+- **What is made of the answer.** `WorkflowText.prompt` takes off what models say around a prompt,
+  as for a workflow. A list of phrases then has its repeats taken out and is cut after about 70
+  words, since a small model that has run out of things to say repeats itself. A Pony prompt gets
+  its three opening tags when the chat model left them out.
+- **The engine.** The chat model is borrowed like a workflow's (`borrowTextEngine`), as a user of
+  its own, `EngineUser.prompt`, so that the chat engine counts as in use while it writes and a
+  picture asked for in the meantime waits for it. It is asked not to think first, and stopped at
+  1,200 tokens.
+- **What was tried.** Qwen3 4B (Q4_K_M) on the M3 Pro, through `srcheck prompt`, for each style and
+  purpose: one to three seconds a prompt once loaded. It kept to the form each time. What it got
+  wrong is what a small model gets wrong: it took a knight to be a woman, once left out "standing",
+  and once repeated phrases until it was stopped, which is what the cut is for. The pictures such
+  prompts make were not compared with those from the words as typed.
+- **Not done.** Rewriting on the phone page, a list of things to leave out, and saying by hand how a
+  model reads when its name does not. Workflows have their own step that writes a prompt, which is
+  told the family but not the model.
+
 **Add-ons.** An add-on (a LoRA file) is made for one family of models and does nothing useful with
 another, and a hub does not sort them that way. So the app reads the start of each file in a
 repository and offers only those whose layers match the family, so a repository that holds add-ons
@@ -756,8 +845,14 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 - PDFs are US Letter or A4, upright, and at most 200 pages long. A table that runs over a page does
   not repeat its header. The check for words that did not make it into the file goes by Latin letters,
   since PDFs give the signs of some other scripts back as look-alikes.
-- A picture can start from one in the gallery, not from a file of your own, and from one picture
-  at a time. There is no painting over part of a picture (inpainting) and no upscaling.
+- A picture starts from one picture at a time: one in the gallery, or a photo added to it. There
+  is no painting over part of a picture (inpainting) and no upscaling.
+- Keeping a look and following a pose with an SDXL model was tried with one model, a photographic
+  Pony model, and one pair of pictures. The likeness is of hair, clothes and place more than of a
+  face. See [Images](#images), *A look and a pose*.
+- Having the chat model rewrite a prompt was tried with one small chat model, Qwen3 4B, and not by
+  comparing pictures. Which kind of SDXL model it writes for goes by the model's name alone. See
+  [Images](#images), *A prompt rewritten for the model*.
 - Clips are made by one model, FastWan 2.2 TI2V 5B, at about 832 × 480 and for at most five
   seconds, without sound. It was tried on one Mac, an M3 Pro with 36 GB; on a Mac with less memory
   the ratings are worked out, not measured. See [Images](#images), *Clips*, for what else was tried.
@@ -772,7 +867,7 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 - Drawing over a picture with a few-step model is coarse, since there are only a few steps to
   skip: of four steps, the engine drew three at 50 percent change and all four at 75.
 - Add-ons are LoRA files in safetensors format (LoHa and LoKr files are recognised too, but none
-  has been tried). ControlNet, embeddings and upscalers are not supported. The engine reads
+  has been tried). Control Nets of your own, embeddings and upscalers are not supported. The engine reads
   add-ons only from the app's own folder, so one in a folder you added as a repository is not used
   in place.
 - An add-on's family is read from the file. When the file does not say, the hub page's word is
