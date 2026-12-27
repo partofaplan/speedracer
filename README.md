@@ -224,6 +224,14 @@ Click **Models** at the top of the window, or choose View → **Models** (⌘5).
 - **Click Download** in the box at the top, or on the row of the version you want. Downloads carry
   on if you close the window. If one fails, **Retry** continues where it stopped. A download cut
   short by quitting SpeedRacer starts over.
+- **See what is on its way** under **Downloads**, in the sidebar of Models, below **Installed**. It
+  lists every download that is under way, wherever you started it: chat models, image models,
+  add-ons, the files image models share and the engines. Each shows how much has arrived, how fast,
+  and about how long is left, with **Cancel** beside it. One that stopped stays in the list with
+  the reason, a **Retry** button and **Remove**. What finished since you opened SpeedRacer is listed
+  under them. The number beside **Downloads** counts those under way and those that stopped, and
+  the **Models** button at the top of the window shows an arrow while anything is downloading, or a
+  warning sign when one has stopped.
 - When it is done, click **Use** to chat with it.
 
 What the ratings mean:

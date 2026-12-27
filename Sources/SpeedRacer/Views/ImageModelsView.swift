@@ -22,6 +22,8 @@ struct ImageModelsSidebar: View {
                 Label("Add-ons & Helpers", systemImage: "puzzlepiece.extension")
                     .badge(state.images.addOns.count)
                     .tag(BrowserSource.addOns)
+                DownloadsLabel()
+                    .tag(BrowserSource.downloads)
             }
             Section("Hubs") {
                 ForEach(state.imageHubs) { hub in
@@ -42,13 +44,15 @@ struct ImageModelsContent: View {
         VStack(spacing: 0) {
             WorkflowSearchBanner(forPictures: true)
             // The add-ons page is about one model, and says what that model needs in its own heading.
-            if source != .addOns {
+            if source != .addOns, source != .downloads {
                 ImageHardwareSummary()
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
                 Divider()
             }
             switch source {
+            case .downloads:
+                DownloadsPane()
             case .addOns:
                 ImageAddOnsPane(hubs: hubs)
             case .repository(let id):

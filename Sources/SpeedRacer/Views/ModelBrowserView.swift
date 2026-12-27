@@ -7,6 +7,8 @@ enum BrowserSource: Hashable {
     case repository(UUID)
     /// Image Models only: what goes with one image model.
     case addOns
+    /// What is being downloaded, of either kind of model.
+    case downloads
 }
 
 /// Gives a search pane a fresh start when its repository changes, or when it is sent to a new search.
@@ -27,6 +29,8 @@ struct ModelsSidebar: View {
                 Label("Installed", systemImage: "internaldrive")
                     .badge(state.installed.count + state.images.installed.count)
                     .tag(BrowserSource.installed)
+                DownloadsLabel()
+                    .tag(BrowserSource.downloads)
             }
             Section("Repositories") {
                 ForEach(state.settings.repositories) { repository in
@@ -78,11 +82,16 @@ struct ModelsContent: View {
     var body: some View {
         VStack(spacing: 0) {
             WorkflowSearchBanner(forPictures: false)
-            HardwareSummary()
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-            Divider()
+            // What this Mac can run has no bearing on what is already on its way.
+            if state.browserSource != .downloads {
+                HardwareSummary()
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                Divider()
+            }
             switch state.browserSource {
+            case .downloads:
+                DownloadsPane()
             case .repository(let id):
                 if let repository = state.repository(id) {
                     RepositoryPane(config: repository)

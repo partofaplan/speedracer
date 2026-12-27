@@ -105,8 +105,7 @@ struct MainView: View {
             .toolbar {
                 // Alone in the toolbar, so that it is never crowded out of it: each view's own controls are in the view.
                 ToolbarItem(placement: .principal) {
-                    SectionSwitch(section: Binding(get: { section }, set: { state.section = $0 == .models ? modelKind : $0 }))
-                        .fixedSize()
+                    ToolbarSwitch(section: Binding(get: { section }, set: { state.section = $0 == .models ? modelKind : $0 }))
                 }
             }
         }
@@ -156,8 +155,22 @@ private struct WindowAnchor: NSViewRepresentable {
 }
 
 /// The buttons at the top of the window, one for each view, each as wide as its name.
+/// The buttons at the top of the window. A view of its own, so that only it is drawn again as downloads get on.
+private struct ToolbarSwitch: View {
+    @Environment(AppState.self) private var state
+    @Binding var section: AppSection
+
+    var body: some View {
+        SectionSwitch(section: $section, downloading: state.runningDownloads, stopped: state.failedDownloads)
+            .fixedSize()
+    }
+}
+
 private struct SectionSwitch: NSViewRepresentable {
     @Binding var section: AppSection
+    /// How many downloads are under way, and how many stopped with a problem: the Models button shows that there are some.
+    var downloading = 0
+    var stopped = 0
 
     final class Coordinator: NSObject {
         var section: Binding<AppSection>
@@ -187,6 +200,16 @@ private struct SectionSwitch: NSViewRepresentable {
     func updateNSView(_ control: NSSegmentedControl, context: Context) {
         context.coordinator.section = $section
         control.selectedSegment = AppSection.buttons.firstIndex(of: section.button) ?? 0
+        // Downloads go on while other views are looked at. The button that leads to them says so.
+        if let index = AppSection.buttons.firstIndex(of: .models) {
+            let symbol = stopped > 0 ? "exclamationmark.triangle" : downloading > 0 ? "arrow.down.circle" : AppSection.models.symbol
+            control.setImage(NSImage(systemSymbolName: symbol, accessibilityDescription: nil), forSegment: index)
+            var tip = "See, remove and download chat models and image models"
+            if downloading > 0 { tip += downloading == 1 ? ". 1 download is under way" : ". \(downloading) downloads are under way" }
+            if stopped > 0 { tip += stopped == 1 ? ". 1 download stopped and waits to be tried again" : ". \(stopped) downloads stopped and wait to be tried again" }
+            if downloading + stopped > 0 { tip += ": see Downloads there." }
+            control.setToolTip(tip, forSegment: index)
+        }
     }
 }
 

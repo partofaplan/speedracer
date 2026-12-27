@@ -13,8 +13,34 @@ struct DownloadState: Equatable {
     var written: Int64 = 0
     var total: Int64
     var bytesPerSecond: Double = 0
+    /// What is fetched, for the list of downloads: "Qwen3 4B · Q4_K_M".
+    var name = ""
+    /// What kind of thing that is and where it comes from: "Chat model from Hugging Face".
+    var kind = ""
+    /// When it was first asked for. A download that is tried again keeps its place in the list.
+    var started = Date()
 
     var fraction: Double { total > 0 ? min(1, Double(written) / Double(total)) : 0 }
+    var isRunning: Bool { status == .downloading }
+
+    /// "42% · 2.0 of 4.7 GB · 12.3 MB/s · 4 min left", with as much of that as is known.
+    var progressText: String {
+        var parts = ["\(Int(fraction * 100))%", "\(ByteFormat.gigabytes(written)) of \(ByteFormat.gigabytes(total))"]
+        if bytesPerSecond > 0 {
+            parts.append(Format.rate(bytesPerSecond))
+            if let left = Format.remaining(bytes: total - written, rate: bytesPerSecond) { parts.append(left) }
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// A download that got done since the app was opened, for the list of downloads.
+struct FinishedDownload: Identifiable, Equatable {
+    let id: String
+    var name: String
+    var kind: String
+    var bytes: Int64
+    var finished = Date()
 }
 
 enum EngineInstallState: Equatable {
@@ -61,6 +87,8 @@ final class AppState {
     var engineBinary: EngineBinary?
     var engineInstall: EngineInstallState = .idle
     var downloads: [String: DownloadState] = [:]
+    /// The downloads that got done since the app was opened, the latest first.
+    var finishedDownloads: [FinishedDownload] = []
     /// The conversation an answer is being generated for, if any.
     var generatingConversationID: UUID?
     /// The automation, workflow or rewriting of a picture's prompt that is using the chat engine at the moment, beside the chat itself.
@@ -91,6 +119,8 @@ final class AppState {
 
     @ObservationIgnored private var generationTask: Task<Void, Never>?
     @ObservationIgnored private var downloadJobs: [String: DownloadJob] = [:]
+    /// Starts each download again as it was asked for, for trying one again from the list of downloads.
+    @ObservationIgnored private var downloadRestarts: [String: () -> Void] = [:]
     @ObservationIgnored private var tagTask: Task<Void, Never>?
     /// Models whose hub has answered about their tag since the app was opened, so none is asked about twice.
     @ObservationIgnored private var answeredTags: Set<TagLookup.Question> = []
@@ -588,7 +618,11 @@ final class AppState {
 
     func download(_ variant: ModelVariant, of model: RepoModel) {
         guard let repo = repository(model.repositoryID), !variant.files.isEmpty else { return }
-        download(id: variant.id, bytes: variant.bytes) { DownloadJob(variant: variant, model: model, repository: repo) }
+        let name = (variant.spec.quantization.map { "\(model.name) · \($0.name)" } ?? variant.label)
+            .replacingOccurrences(of: "-GGUF", with: "", options: .caseInsensitive)
+        download(id: variant.id, bytes: variant.bytes, name: name, kind: "Chat model from \(repo.name)") {
+            DownloadJob(variant: variant, model: model, repository: repo)
+        }
     }
 
     /// Where an image model's file lives once downloaded.
@@ -603,7 +637,8 @@ final class AppState {
         guard let repo = repository(model.repositoryID) else { return }
         // The parts a family shares are fetched with its first model, from the same hub.
         let parts = variant.missingParts
-        download(id: variant.id, bytes: variant.bytes + parts.reduce(0) { $0 + $1.bytes }) {
+        let kind = "Image model from \(repo.name)" + (parts.isEmpty ? "" : ", with the \(parts.count == 1 ? "part" : "\(parts.count) parts") it needs")
+        download(id: variant.id, bytes: variant.bytes + parts.reduce(0) { $0 + $1.bytes }, name: variant.label, kind: kind) {
             DownloadJob(variant: variant, parts: parts, model: model, repository: repo)
         }
     }
@@ -629,7 +664,7 @@ final class AppState {
         let record = ImageAddOnRecord(name: variant.label, source: repo.id, family: variant.contents.madeFor(stated: detail.statedFamily) ?? model.spec.family,
                                       triggerWords: detail.triggerWords, page: repo.webURL)
         let modelPath = model.id
-        download(id: variant.id, bytes: variant.bytes) {
+        download(id: variant.id, bytes: variant.bytes, name: record.name, kind: "Add-on for \(model.name)") {
             DownloadJob(addOn: variant, record: record) { path in
                 var uses = AppState.shared.settings.images.addOns[modelPath] ?? []
                 if !uses.contains(where: { $0.path == path }) { uses.append(ImageAddOnUse(path: path, name: record.name)) }
@@ -649,7 +684,8 @@ final class AppState {
             presentError("No hub to get the parts from", "Add a Hugging Face–compatible repository in Models, then try again.")
             return
         }
-        download(id: Self.partsDownloadID(model), bytes: parts.reduce(0) { $0 + $1.bytes }) {
+        download(id: Self.partsDownloadID(model), bytes: parts.reduce(0) { $0 + $1.bytes },
+                 name: "Parts for \(model.name)", kind: parts.count == 1 ? "1 file that models of its kind share" : "\(parts.count) files that models of its kind share") {
             DownloadJob(parts: parts, repository: repo)
         }
     }
@@ -665,24 +701,27 @@ final class AppState {
             presentError("No hub to get the files from", "Add a Hugging Face–compatible repository in Models, then try again.")
             return
         }
-        download(id: Self.helperDownloadID(helper, family: family), bytes: parts.reduce(0) { $0 + $1.bytes }) {
+        download(id: Self.helperDownloadID(helper, family: family), bytes: parts.reduce(0) { $0 + $1.bytes },
+                 name: "\(helper.label) files for \(family.label) models", kind: "Lets them \(helper.ability)") {
             DownloadJob(parts: parts, repository: repo)
         }
     }
 
     /// Starts a download, or picks up one that failed, and keeps `downloads` in step with it.
-    private func download(id: String, bytes: Int64, makeJob: () -> DownloadJob) {
+    private func download(id: String, bytes: Int64, name: String, kind: String, makeJob: @escaping () -> DownloadJob) {
         if case .downloading = downloads[id]?.status { return }
+        downloadRestarts[id] = { AppState.shared.download(id: id, bytes: bytes, name: name, kind: kind, makeJob: makeJob) }
+        let started = downloads[id]?.started ?? Date()
         freeDiskBytes = AppPaths.freeDiskBytes()
         if let free = freeDiskBytes, free < bytes + (Int64(1) << 30) {
             downloads[id] = DownloadState(
                 status: .failed("Not enough disk space: this needs \(ByteFormat.gigabytes(bytes)) and \(ByteFormat.gigabytes(free)) is free."),
-                total: bytes)
+                total: bytes, name: name, kind: kind, started: started)
             return
         }
         let job = downloadJobs[id] ?? makeJob()
         downloadJobs[id] = job
-        downloads[id] = DownloadState(written: job.completedBytes, total: bytes)
+        downloads[id] = DownloadState(written: job.completedBytes, total: bytes, name: name, kind: kind, started: started)
         job.start(
             progress: { written, speed in
                 guard var state = AppState.shared.downloads[id], state.status == .downloading else { return }
@@ -696,6 +735,9 @@ final class AppState {
                 case .success:
                     state.downloads[id] = nil
                     state.downloadJobs[id] = nil
+                    state.downloadRestarts[id] = nil
+                    state.finishedDownloads.removeAll { $0.id == id }
+                    state.finishedDownloads.insert(FinishedDownload(id: id, name: name, kind: kind, bytes: bytes), at: 0)
                     state.refreshLibrary()
                 case .failure(let error):
                     if error is CancellationError {
@@ -711,8 +753,30 @@ final class AppState {
     func cancelDownload(_ variantID: String) {
         downloadJobs[variantID]?.cancel(discard: true)
         downloadJobs[variantID] = nil
+        downloadRestarts[variantID] = nil
         downloads[variantID] = nil
     }
+
+    /// Tries a download that failed again, from where it stopped, wherever in the app it was started.
+    func retryDownload(_ id: String) {
+        downloadRestarts[id]?()
+    }
+
+    /// The downloads that are under way or have failed, in the order they were asked for.
+    var downloadList: [(id: String, state: DownloadState)] {
+        downloads.map { (id: $0.key, state: $0.value) }.sorted { ($0.state.started, $0.id) < ($1.state.started, $1.id) }
+    }
+
+    /// How many downloads are under way, with the engines that are being fetched.
+    var runningDownloads: Int {
+        var count = downloads.values.count { $0.isRunning }
+        if case .downloading = engineInstall { count += 1 }
+        if case .downloading = images.engineInstall { count += 1 }
+        return count
+    }
+
+    /// How many downloads stopped with a problem and wait to be tried again.
+    var failedDownloads: Int { downloads.values.count { !$0.isRunning } }
 
     func presentError(_ title: String, _ detail: String) {
         let alert = NSAlert()

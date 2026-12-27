@@ -260,6 +260,20 @@ back. `AppState.show(_:)` turns the window to a view from anywhere in the app, a
 opening its window used to do. Nothing else is in the toolbar beside the buttons, so that they are
 never crowded into its overflow menu: the model menus are under the message box and the prompt.
 
+**Downloads.** Every download goes through `AppState.download(id:bytes:name:kind:makeJob:)`, which
+keeps one `DownloadState` per download in `AppState.downloads`, under the id of what is fetched (a
+version's id, or `image-parts:…` and `image-helper:…` for files models share). A state carries the
+name and kind it is listed under and when it was first asked for. `DownloadsPane`
+(`DownloadsView.swift`) lists them in that order, with the engines that are being fetched
+(`engineInstall` of the app and of `ImageCenter`) and with `finishedDownloads`, the ones that got
+done since the app was opened, which are kept in memory only. It is behind `BrowserSource.downloads`
+in the sidebars of both Models and Image Models, and is one list for both. A download that failed
+keeps its `DownloadJob`, and `retryDownload(_:)` starts it again as it was first asked for, from
+any view. The Models button in the toolbar changes its picture while downloads are under way or
+have stopped (`ToolbarSwitch`, a view of its own so that only it is drawn again with each step of
+progress). `Downloads` in the tests fetches small files from a server on this Mac, one held back,
+one refused and tried again, one cancelled.
+
 **Explaining itself.** The words the app cannot avoid (parameters, version, context size and so on)
 are listed with a few plain sentences each in `Glossary.swift` (`Term`). `InfoButton` puts a small
 "i" beside a word that shows its explanation, `.explained(_:)` adds one after any label, and Help →

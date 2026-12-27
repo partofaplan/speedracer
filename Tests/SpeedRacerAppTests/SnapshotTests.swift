@@ -905,6 +905,41 @@ struct SnapshotTests {
         state.deleteConversation(conversation.id)
     }
 
+    /// The list of downloads in Models: some under way, one that stopped, and what got done.
+    @Test func renderDownloads() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let (before, beforeImages) = (state.browserSource, state.imageBrowserSource)
+        (state.browserSource, state.imageBrowserSource) = (.downloads, .downloads)
+        try await render(window(.models), width: 1080, height: 700, name: "68-downloads-none")
+
+        let start = Date().addingTimeInterval(-600)
+        state.downloads = [
+            "a": DownloadState(written: 2_000_000_000, total: 4_700_000_000, bytesPerSecond: 12_300_000,
+                               name: "Qwen3-4B-Instruct-2507 · Q4_K_M", kind: "Chat model from Hugging Face", started: start),
+            "b": DownloadState(written: 1_100_000_000, total: 10_200_000_000, bytesPerSecond: 8_600_000,
+                               name: "FLUX.2-klein-4B · Q8_0", kind: "Image model from Hugging Face, with the 2 parts it needs", started: start.addingTimeInterval(60)),
+            "c": DownloadState(status: .failed("The connection was lost while downloading."), written: 3_300_000_000, total: 6_900_000_000,
+                               name: "RealVisXL V4.0", kind: "Image model from Hugging Face", started: start.addingTimeInterval(120)),
+            "d": DownloadState(status: .failed("Not enough disk space: this needs 22.4 GB and 9.8 GB is free."), total: 22_400_000_000,
+                               name: "Meta-Llama-3.1-70B-Instruct · Q2_K", kind: "Chat model from Hugging Face", started: start.addingTimeInterval(180)),
+            "e": DownloadState(written: 310_000_000, total: 3_400_000_000, bytesPerSecond: 0,
+                               name: "Likeness files for SDXL models", kind: "Lets them keep the look of the person and scene in a picture", started: start.addingTimeInterval(240)),
+        ]
+        state.images.engineInstall = .downloading(0.62)
+        state.finishedDownloads = [
+            FinishedDownload(id: "f", name: "Pixel Art Redmond", kind: "Add-on for DreamShaper 8", bytes: 151_000_000, finished: start.addingTimeInterval(400)),
+            FinishedDownload(id: "g", name: "DreamShaper 8", kind: "Image model from Hugging Face", bytes: 2_130_000_000, finished: start.addingTimeInterval(300)),
+        ]
+        try await render(window(.models), width: 1080, height: 700, name: "68-downloads")
+        try await render(window(.models), width: 1080, height: 700, name: "68-downloads-dark", appearance: .darkAqua)
+        try await render(window(.models), width: 900, height: 600, name: "68-downloads-small-window")
+        try await render(window(.imageModels), width: 1080, height: 700, name: "68-downloads-image-models")
+
+        (state.downloads, state.finishedDownloads, state.images.engineInstall) = ([:], [], .idle)
+        (state.browserSource, state.imageBrowserSource) = (before, beforeImages)
+    }
+
     /// The tags models carry on the hub: on models that are here, and as a filter when looking for more.
     @Test func renderTags() async throws {
         _ = NSApplication.shared
