@@ -17,6 +17,9 @@ extension WorkflowStep.Kind {
         case .changePicture: return "wand.and.stars"
         case .writeText: return "text.alignleft"
         case .createPDF: return "doc.richtext"
+        case .makeTestData: return "tablecells.badge.ellipsis"
+        case .combineFiles: return "arrow.triangle.merge"
+        case .summarizePDF: return "doc.text.magnifyingglass"
         }
     }
 }
@@ -86,7 +89,7 @@ enum WorkflowActions {
             let alert = NSAlert()
             alert.messageText = "Delete “\(workflow.title)”?"
             alert.informativeText = runs == 0 ? "It has not been run, so there is nothing else to lose."
-                : (runs == 1 ? "Its run is" : "Its \(runs) runs are") + " deleted too. " + kept(documents)
+                : (runs == 1 ? "Its run is" : "Its \(runs) runs are") + " deleted too. " + kept(documents, madeTestData: workflow.steps.contains { $0.kind == .makeTestData })
             alert.addButton(withTitle: "Delete")
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -100,15 +103,16 @@ enum WorkflowActions {
     static func delete(_ run: WorkflowRun, in state: AppState) {
         let alert = NSAlert()
         alert.messageText = "Delete this run?"
-        alert.informativeText = "What was typed and written for it is deleted. " + kept(run.documentNames.count)
+        alert.informativeText = "What was typed and written for it is deleted. " + kept(run.documentNames.count, madeTestData: run.steps.contains { $0.folderPath != nil })
         alert.addButton(withTitle: "Delete")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do { try state.workflows.delete(run) } catch { state.presentError("Could not delete the run", error.localizedDescription) }
     }
 
-    private static func kept(_ documents: Int) -> String {
-        (documents == 0 ? "" : documents == 1 ? "The PDF it made goes to the Trash. " : "The \(documents) PDFs made go to the Trash. ") + "Pictures stay in the gallery."
+    private static func kept(_ documents: Int, madeTestData: Bool) -> String {
+        (documents == 0 ? "" : documents == 1 ? "The file it made goes to the Trash. " : "The \(documents) files made go to the Trash. ")
+            + (madeTestData ? "Pictures stay in the gallery, and test data in its folder." : "Pictures stay in the gallery.")
     }
 }
 
@@ -155,7 +159,7 @@ private struct NewWorkflowView: View {
                 HStack(alignment: .top, spacing: 14) {
                     KindCard(kind: .images, text: "Ends in a picture. You choose the steps and a model for each.",
                              example: [.writePrompt, .makePicture, .changePicture], note: needsNewerSystem ? "Pictures need macOS 26 or later." : nil)
-                    KindCard(kind: .other, text: "Any steps in any order: writing, pictures and PDFs, each working from any step before it.",
+                    KindCard(kind: .other, text: "Any steps in any order: writing, pictures, PDFs, and files of data, each working from any step before it.",
                              example: [.writeText, .createPDF], note: nil)
                 }
                 .frame(maxWidth: 640)
@@ -289,7 +293,7 @@ private struct StatusLine: View {
 
     /// Once the image engine has the picture, the picture itself tells how far it is.
     private func stage(of working: WorkflowCenter.Working) -> String {
-        guard let job = state.images.job, job.workflowName != nil else { return working.stage + "…" }
+        guard let job = state.images.job, job.workflowName != nil else { return working.label + "…" }
         if case .drawing = job.progress.stage { return "Drawing…" }
         return job.progress.label
     }

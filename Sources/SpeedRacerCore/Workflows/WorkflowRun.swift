@@ -28,11 +28,14 @@ public struct WorkflowRun: Codable, Identifiable, Hashable, Sendable {
     public var pictureID: UUID?
     /// What was typed for the steps that ask each time, by the step's id. A step that was left with the words of its setup has none.
     public var answers: [String: WorkflowAnswer]
+    /// The folders and files that were chosen for the steps that ask for one each time, by the step's id.
+    public var places: [String: String]
     public var steps: [WorkflowStepResult]
     public var status: Status
 
     public init(id: UUID = UUID(), workflowID: UUID, date: Date = Date(), text: String = "", pictureID: UUID? = nil, answers: [String: WorkflowAnswer] = [:],
-                steps: [WorkflowStepResult] = [], status: Status = .running) {
+                places: [String: String] = [:], steps: [WorkflowStepResult] = [], status: Status = .running) {
+        self.places = places
         self.id = id
         self.workflowID = workflowID
         self.date = date
@@ -51,6 +54,7 @@ public struct WorkflowRun: Codable, Identifiable, Hashable, Sendable {
         text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
         pictureID = try container.decodeIfPresent(UUID.self, forKey: .pictureID)
         answers = try container.decodeIfPresent([String: WorkflowAnswer].self, forKey: .answers) ?? [:]
+        places = try container.decodeIfPresent([String: String].self, forKey: .places) ?? [:]
         steps = try container.decodeIfPresent([WorkflowStepResult].self, forKey: .steps) ?? []
         status = try container.decodeIfPresent(Status.self, forKey: .status) ?? .stopped
     }
@@ -63,12 +67,14 @@ public struct WorkflowRun: Codable, Identifiable, Hashable, Sendable {
         return known.count == steps.count && !known.isEmpty ? known.reduce(0, +) : nil
     }
 
-    /// The PDFs it made.
+    /// The files it made that are kept with it: PDFs, and data files that were put together.
     public var documentNames: [String] { steps.compactMap(\.documentName) }
 
-    /// A line for telling runs apart in a list: what was typed, or the first words a step was given.
+    /// A line for telling runs apart in a list: what was typed, or the first words a step was given, or else the file or folder
+    /// it was run on, or what its first step came to.
     public var caption: String {
-        let words = ([text] + steps.map(\.instruction)).lazy
+        let chosen = steps.lazy.compactMap { places[$0.id.uuidString] }.map { ($0 as NSString).lastPathComponent }
+        let words = ([text] + steps.map(\.instruction) + Array(chosen) + steps.compactMap(\.detail)).lazy
             .map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
             .first { !$0.isEmpty } ?? "Run"
         return words.count > 60 ? String(words.prefix(60)).trimmingCharacters(in: .whitespaces) + "…" : words
@@ -105,9 +111,13 @@ public struct WorkflowStepResult: Codable, Identifiable, Hashable, Sendable {
     public var pictureID: UUID?
     /// The prompt it gave the image model.
     public var prompt: String?
-    /// The PDF it made, in the run's folder.
+    /// The file it made, in the run's folder: a PDF, or data files put together.
     public var documentName: String?
     public var pageCount: Int?
+    /// The folder it filled with files, wherever that is on this Mac.
+    public var folderPath: String?
+    /// What it made, in a few words: how many files and rows.
+    public var detail: String?
     /// Why it failed or stopped.
     public var problem: String?
     /// Something worth knowing about a result that is there all the same.
@@ -119,8 +129,9 @@ public struct WorkflowStepResult: Codable, Identifiable, Hashable, Sendable {
         kind = step.kind
         title = step.title
         instruction = step.instruction
-        wasAsked = step.asksEachTime
-        modelName = step.modelName
+        wasAsked = step.asksEachTime && step.takesWords
+        // A model that was chosen for the step and has no part in it any more is not named.
+        modelName = step.usesModel ? step.modelName : nil
         self.status = status
     }
 
@@ -138,6 +149,8 @@ public struct WorkflowStepResult: Codable, Identifiable, Hashable, Sendable {
         prompt = try container.decodeIfPresent(String.self, forKey: .prompt)
         documentName = try container.decodeIfPresent(String.self, forKey: .documentName)
         pageCount = try container.decodeIfPresent(Int.self, forKey: .pageCount)
+        folderPath = try container.decodeIfPresent(String.self, forKey: .folderPath)
+        detail = try container.decodeIfPresent(String.self, forKey: .detail)
         problem = try container.decodeIfPresent(String.self, forKey: .problem)
         note = try container.decodeIfPresent(String.self, forKey: .note)
         seconds = try container.decodeIfPresent(Double.self, forKey: .seconds)
@@ -154,7 +167,7 @@ extension WorkflowRun {
     /// Returns `nil` when the workflow no longer has the step.
     public func redone(from stepID: UUID, in workflow: Workflow, isStillThere: (WorkflowStepResult) -> Bool = { _ in true }) -> WorkflowRun? {
         guard let chosen = workflow.index(of: stepID) else { return nil }
-        var next = WorkflowRun(workflowID: workflow.id, text: text, pictureID: pictureID, answers: answers)
+        var next = WorkflowRun(workflowID: workflow.id, text: text, pictureID: pictureID, answers: answers, places: places)
         var isRedoing = false
         for (index, step) in workflow.steps.enumerated() {
             if index >= chosen { isRedoing = true }

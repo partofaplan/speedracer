@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import Foundation
 import PDFKit
 import Testing
@@ -97,5 +98,123 @@ struct WorkflowLiveTests {
             #expect(document.string?.localizedCaseInsensitiveContains("lighthouse") == true)
         }
         #expect(Set(run.documentNames).count == 2)
+    }
+}
+
+/// The steps that work with files, with a real text model: a PDF is summarized, a long one in parts, and a model thinks up the values of a column.
+///
+/// Runs only when asked, in a data folder that holds the text engine and a text model:
+/// `SPEEDRACER_HOME=/that/folder SPEEDRACER_WORKFLOW_FILES=1 scripts/test.sh --filter WorkflowFilesLive`.
+@MainActor
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil
+    && ProcessInfo.processInfo.environment["SPEEDRACER_WORKFLOW_FILES"] != nil), .serialized)
+struct WorkflowFilesLiveTests {
+    private let state = AppState.shared
+    private var center: WorkflowCenter { state.workflows }
+
+    private func run(_ id: UUID, with input: WorkflowCenter.Input) async throws -> (run: WorkflowRun, stages: [String]) {
+        let workflow = try #require(center.workflow(id))
+        #expect(center.problems(with: workflow).isEmpty, "\(center.problems(with: workflow).map(\.text))")
+        center.inputs[id] = input
+        #expect(center.missingInput(for: workflow) == nil)
+        let runID = try #require(center.run(workflow, with: input))
+        var stages: [String] = []
+        let deadline = Date().addingTimeInterval(1800)
+        while let working = center.working, Date() < deadline {
+            if stages.last != working.label { stages.append(working.label) }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(center.working == nil)
+        let run = try #require(center.run(runID))
+        for step in run.steps { print("LIVE \(step.title): \(step.status.rawValue) in \(Int(step.seconds ?? 0)) s, \(step.detail ?? "")\n\(step.text ?? "")\n\(step.problem ?? step.note ?? "")") }
+        print("LIVE stages: \(stages)")
+        for seat in AppState.Seat.allCases { await state.server(seat).stop() }
+        return (run, stages)
+    }
+
+    private func makePDF(_ name: String, pages: [String], in folder: URL) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
+        for page in pages {
+            context.beginPDFPage(nil)
+            let text = NSAttributedString(string: page, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 10, nil)])
+            let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(text), CFRange(location: 0, length: 0), CGPath(rect: box.insetBy(dx: 48, dy: 48), transform: nil), nil)
+            CTFrameDraw(frame, context)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        return url
+    }
+
+    private func scratch() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("speedracer-live-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// A short PDF is read at once. A long one is read in parts, and what its last pages say still reaches the summary.
+    @Test func aShortPDFAndALongOneAreSummarized() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        center.add(.other)
+        let id = try #require(center.selectedID), first = try #require(center.selected?.steps[0].id)
+        center.setKind(.summarizePDF, of: first)
+        center.finishSetup(of: id)
+
+        let short = try makePDF("Harbor Notice.pdf", pages: [
+            "Notice from the harbor office of Port Alder.\n\nFrom the first of May, the fuel dock is open from six in the morning until eight at night, every day. The north slipway is closed for repairs until the end of June. Boats that need it should use the east slipway and book a time with the office.",
+            "Mooring fees rise by four percent on the first of July. Holders of a yearly berth have to renew by the fifteenth of June, or the berth goes to the next name on the waiting list.",
+        ], in: folder)
+        let (quick, quickStages) = try await run(id, with: .init(places: [first.uuidString: short.path]))
+        let brief = try #require(quick.steps[0].text)
+        #expect(quick.status == .finished && quick.steps[0].detail == "Harbor Notice.pdf, 2 pages" && !quickStages.contains { $0.contains("Part") })
+        #expect(brief.localizedCaseInsensitiveContains("slipway") && brief.localizedCaseInsensitiveContains("June") && brief.count < 2500)
+
+        // A log of forty days, a page each, with what matters most on its last pages.
+        let ships = ["Marten", "Solveig", "Kestrel", "Odalys", "Brightwater", "Tamsin", "Halcyon", "Wren", "Corvina", "Ivel"]
+        let cargo = ["grain", "timber", "salt", "machine parts", "fertilizer", "cement", "paper", "apples", "wool", "scrap steel"]
+        let pages = (1...40).map { day -> String in
+            var lines = ["Port Alder harbor log, day \(day) of the spring season."]
+            for entry in 0..<22 {
+                let ship = ships[(day * 3 + entry * 7) % ships.count], load = cargo[(day + entry * 3) % cargo.count]
+                let tonnes = 400 + (day * 37 + entry * 113) % 2600, berth = 1 + (day + entry) % 6, hour = 5 + (entry * 2 + day) % 16
+                lines.append("At \(hour):\(entry % 2 == 0 ? "10" : "40") the \(ship) tied up at berth \(berth) with \(tonnes) tonnes of \(load); the pilot reported a calm passage and unloading took \(2 + (day + entry) % 5) hours.")
+            }
+            if day == 38 { lines.append("Important: the survey of the north channel found that it has silted up to a depth of only four metres, so ships that draw more must now wait for high tide.") }
+            if day == 40 { lines.append("Decision needed: the harbor board asks the town council to approve 3.1 million for dredging the north channel before the autumn storms.") }
+            return lines.joined(separator: " ")
+        }
+        let long = try makePDF("Harbor Log.pdf", pages: pages, in: folder)
+        let (slow, slowStages) = try await run(id, with: .init(places: [first.uuidString: long.path]))
+        let summary = try #require(slow.steps[0].text)
+        #expect(slow.status == .finished && slow.steps[0].detail == "Harbor Log.pdf, 40 pages", "\(slow.steps.compactMap(\.problem))")
+        #expect(slowStages.contains { $0.contains("Part 1 of") } && slowStages.contains { $0.contains("The summary") }, "\(slowStages)")
+        #expect(summary.localizedCaseInsensitiveContains("dredg") && summary.count < 4000)
+        try await center.delete(id)
+    }
+
+    /// A column that no list covers is filled with what a model thinks up.
+    @Test func aModelThinksUpAColumn() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        center.add(.other)
+        let id = try #require(center.selectedID), first = try #require(center.selected?.steps[0].id)
+        center.setKind(.makeTestData, of: first)
+        center.updateStep(first) {
+            $0.files = WorkflowFiles(path: folder.appendingPathComponent("beasts").path)
+            $0.data = TestDataOptions(fileCount: 3, minRows: 20, maxRows: 60, format: .csv, baseName: "beasts", columns: [
+                DataColumn(kind: .uuid), DataColumn(name: "dinosaur", kind: .written, words: "names of dinosaurs"), DataColumn(name: "ticket", kind: .written, words: "short subject lines of customer support tickets for a bicycle shop"),
+            ])
+        }
+        center.finishSetup(of: id)
+        let (run, _) = try await run(id, with: .init())
+        #expect(run.status == .finished, "\(run.steps.compactMap(\.problem))")
+        let table = try DataReader.table(at: folder.appendingPathComponent("beasts/beasts-002.csv"))
+        let dinosaurs = Set(table.rows.map { $0[1] }), tickets = Set(table.rows.map { $0[2] })
+        print("LIVE dinosaurs: \(dinosaurs.sorted())\nLIVE tickets: \(tickets.sorted())")
+        #expect(table.columns == ["id", "dinosaur", "ticket"] && (20...60).contains(table.rowCount))
+        #expect(dinosaurs.count >= 8 && tickets.count >= 8 && dinosaurs.allSatisfy { !$0.isEmpty && $0.count < 40 } && tickets.allSatisfy { !$0.isEmpty && $0.count < 120 })
+        try await center.delete(id)
     }
 }

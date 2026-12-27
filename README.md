@@ -48,6 +48,8 @@ up by hand. Your chats and pictures stay on your Mac.
 - **Put models to work one after another.** In a workflow, one model writes a prompt, a second draws
   the picture and a third changes it. Or a model writes a text and SpeedRacer turns it into a PDF.
   Set it up once and run it as often as you like.
+- **Work with files in a workflow.** Fill a folder with hundreds of files of made-up test data, put
+  the data files of a folder together in one file, or have a chat model summarize a PDF.
 - **Hand off small jobs.** An automation can sort new files in Downloads, keep a log or tidy a
   folder every day, using only the folders and websites you give it. By default it lists the changes
   it wants to make to your files and waits for your OK.
@@ -67,7 +69,7 @@ up by hand. Your chats and pictures stay on your Mac.
 - [Find and manage models](#find-and-manage-models)
 - [Settings](#settings)
 - [Make pictures](#make-pictures): [change a picture](#change-a-picture), [have two models work on one picture](#have-two-models-work-on-one-picture), [start from a photo of your own](#start-from-a-photo-of-your-own), [keep a look and choose the pose with SDXL](#keep-a-look-and-choose-the-pose-with-an-sdxl-model), [make a clip](#make-a-clip), [add-ons](#add-ons)
-- [Workflows](#workflows): [set one up](#set-up-a-workflow), [PDFs](#pdfs)
+- [Workflows](#workflows): [set one up](#set-up-a-workflow), [PDFs](#pdfs), [test data](#make-test-data), [combine files](#combine-files), [summarize a PDF](#summarize-a-pdf)
 - [Automations](#automations)
 - [Use it from your phone](#use-it-from-your-phone)
 - [Privacy and your data](#privacy-and-your-data)
@@ -745,20 +747,24 @@ are still in line.
 
 A workflow is a row of steps, each done by a model you choose for it. What one step makes, the next
 one works from. It is for things you make often in the same way: a few words turned into a detailed
-prompt, a picture and an edited copy of it, or notes turned into a handout.
+prompt, a picture and an edited copy of it, notes turned into a handout, a folder of test data, or
+the summary of a report.
 
 Click **Workflows** at the top of the window, or choose View → **Workflows** (⌘3).
 
-A workflow runs when you press **Run**, and doesn't touch your files. For a job that works with files
-or websites, or that should run by itself, set up an [automation](#automations) instead.
+A workflow runs when you press **Run**. It reads only the folders and PDFs you choose for its steps,
+and writes only to a folder you choose: it adds files there, and never replaces or deletes one. For a
+job that sorts or renames your files, uses websites, or should run by itself, set up an
+[automation](#automations) instead.
 
 ### Set up a workflow
 
 1. Click **+ New Workflow** and choose a kind. **Images** ends in a picture: its steps write prompts,
-   make pictures and change them. **Other** takes any [steps](#the-steps) in any order, PDFs
-   included.
+   make pictures and change them. **Other** takes any [steps](#the-steps) in any order, PDFs and
+   files of data included.
 2. Say what should happen first, and choose the model that should do it. The models on your Mac that
-   can do the step are listed, with one already chosen. **Find a Model…** turns the window to the
+   can do the step are listed, with one already chosen. Some steps need no model, because SpeedRacer
+   does them itself. **Find a Model…** turns the window to the
    models, narrowed to the kind you need: download one there, click **Use in Workflow**, and you are
    back at your step.
 3. In the box, say what to write, draw or change. Turn on **Ask for this each time it is run** for
@@ -787,18 +793,23 @@ right-click it in the list and choose **Delete Workflow…**.
 | **Change a Picture** | An image model | Changes the picture from an earlier step, or one you choose from the gallery when you run it. As in Images, you can [keep its person and scene or draw over it](#change-a-picture). An SDXL model with [its likeness files](#keep-a-look-and-choose-the-pose-with-an-sdxl-model) can keep the picture's look: describe the whole new picture, and set **Keep** for how firmly |
 | **Write Text** | A chat model | Writes, rewrites, summarizes or translates |
 | **Create a PDF** | SpeedRacer, or a chat model that designs the page | Puts texts and pictures from earlier steps in a PDF |
+| **Summarize a PDF** | A chat model | Reads a PDF, or each PDF in a folder, and writes a summary. See [Summarize a PDF](#summarize-a-pdf) |
+| **Make Test Data** | SpeedRacer | Fills a folder with files of made-up data: names, addresses, numbers, dates, or whatever you list. See [Make test data](#make-test-data) |
+| **Combine Files** | SpeedRacer | Reads the data files in a folder and puts their rows together in one file. See [Combine files](#combine-files) |
 
 ### Run a workflow
 
-On the **Run** tab, type what the workflow asks for and click **Run** (⌘Return). What each step makes
+On the **Run** tab, type what the workflow asks for, choose the folder or PDF if it asks for one,
+and click **Run** (⌘Return). What each step makes
 appears as it is made. You can close the window, or carry on in another view, while it works.
 
 - **Stop** (⌘.) ends the run. What the finished steps made is kept, but a text that is still being
   written is not.
 - **Redo from Here**, beside a step, does that step and the ones after it again, the way the workflow
   is set up now. The run you had stays below the new one, so you can compare the two.
-- Every run is kept until you delete it. The **…** menu at its right has **Use What Was Typed**, to
-  start again from the same words, and **Delete Run…**. The PDFs a run made go to the Trash with it.
+- Every run is kept until you delete it. The **…** menu at its right has **Use What Was Typed** (or
+  **Use What It Was Given**), to start again from the same words, folder or PDF, and **Delete Run…**.
+  The PDFs and combined files a run made go to the Trash with it. Test data stays in its folder.
 - Pictures are also in the gallery in **Images** (**Show in Images**), and stay there when the
   run is deleted. PDFs have **Open**, **Save As…** and **Show in Finder**.
 
@@ -819,6 +830,81 @@ step, decides how they look:
   missing without a note, so compare the PDF with your text.
 
 **More options** has the paper size, US Letter or A4, and page numbers.
+
+### Make test data
+
+A **Make Test Data** step fills a folder with files of made-up data, for trying out a program or an
+import. For example: 300 .csv files, each with between 20 and 400 rows of customers. It needs no
+model, and 300 such files take a few seconds.
+
+1. Under **Where the files go**, choose the folder, or have it chosen each time the workflow is run.
+   A folder that isn't there yet is made.
+2. Under **The files**, set how many files (up to 5,000), the fewest and the most rows in each (the
+   number for each file is drawn by chance), the kind of file, and the name. Files named *customers*
+   become `customers-001.csv`, `customers-002.csv` and so on.
+3. Under **Columns**, say what each row holds. Give each column a name and a kind, and put the
+   columns in order with the arrows. **Add a Column** lists the kinds:
+
+| Group | Kinds |
+| --- | --- |
+| People | First name, last name, full name, email address, phone number, company, job title |
+| Places | Street address, city, state, ZIP code, country |
+| Numbers and IDs | UUID, row number, whole number, decimal number, true or false |
+| Dates | Date, date and time, each between two days you set |
+| Words | Word, sentence |
+| Your own | **One of a list** you type ("free, plus, team"). A **Pattern**, in which `#` becomes a digit, `?` a capital letter and `*` either one ("INV-####-??"). Or values **made up by a text model** from your description ("names of dinosaurs") |
+
+**How a file will begin** shows the first rows as you set things up.
+
+- **The kinds of file** are CSV (.csv), tab-separated text (.txt), YAML (.yaml) and XML (.xml).
+- **The values of a row belong together**: the email address is made from the row's names, and the
+  city, state and ZIP code are one real place. Email addresses end in example.com and the like, and
+  phone numbers are in the 555-01 range kept for fiction, so nothing reaches a real person.
+- **Made up by a text model** needs a chat model, chosen on the same page. It is asked once per run
+  for about 40 values, and the rows draw from those. The other kinds need no model.
+- **Nothing is replaced.** If the folder already has `customers-300.csv`, the next run carries on
+  with `customers-301.csv`. Your home folder itself, the Library and the system's folders can't be
+  chosen.
+
+### Combine files
+
+A **Combine Files** step reads the data files in a folder and writes their rows into one file: 300
+.csv files become one .csv, or one YAML or XML file. It needs no model.
+
+- **Which files.** The folder of an earlier **Make Test Data** step, a folder chosen in the setup, or
+  one chosen each time the workflow is run. Choose which kinds are read (.csv, .txt, .yaml, .xml),
+  and whether the folders inside it are read too. Files are read in the order of their names, with
+  `data-2` before `data-10`.
+- **Columns.** Files don't have to have the same columns. The result has every column that any of
+  them has, and a row is left empty where its file had no such column.
+- **The file that is made** can be of any of the four kinds, whatever kinds were read. **Add a column
+  that says which file each row is from** adds `source_file`.
+- **Where it goes.** The file is kept with the run, where it has **Open**, **Save As…** and **Show
+  in Finder**, and its first lines are shown. **Also put a copy in** puts a copy in a folder of
+  yours each time; a file that is already there is kept, and the copy gets a number.
+- A file that can't be read is left out, and the run names it and says why.
+
+How files are read: a .csv file may separate its values with commas, semicolons, tabs or bars. A .txt
+file with tabs in its first line is read as a table, and any other one line by line, into a column
+called `text`. .yml files count as YAML, and .tsv files as text. From YAML and XML, a list of
+records is read, with what is nested inside a record as columns named like `address.city`.
+
+### Summarize a PDF
+
+A **Summarize a PDF** step has a chat model read a PDF and write a summary. Say how under **How to
+summarize it**: "three bullet points for a busy reader", or "list every date and what is due then".
+
+- **Which PDF.** One chosen each time the workflow is run, one chosen in the setup, or the PDF that
+  an earlier **Create a PDF** step made. Choose a folder instead, and every PDF in it is summarized,
+  one after another, each under its file's name.
+- **Long PDFs** are read in parts: the model takes notes on each part and writes the summary from
+  its notes. That takes longer: 40 closely printed pages took under two minutes on an M3 Pro with a
+  model of 4 billion parameters. Fine detail from the middle of a long document can be lost. A PDF
+  of several hundred pages is read only as far as 40 parts go, and the run says how much that was.
+- **Pages that are pictures of text**, as from a scanner, can't be read. A PDF with no text in it
+  at all is reported, not summarized.
+- The summary is text like any other step's: a **Create a PDF** step after it prints it, and a
+  **Write Text** step can translate it or turn it into an email.
 
 ## Automations
 
@@ -1000,7 +1086,9 @@ automations and settings stay on the Mac.
 ## Privacy and your data
 
 - Your chats, pictures, workflows, automations and models are kept on your Mac, in
-  `~/Library/Application Support/SpeedRacer`. So are the texts and PDFs your workflows made.
+  `~/Library/Application Support/SpeedRacer`. So are the texts, PDFs and combined files your
+  workflows made. A PDF you have summarized is read where it is and not copied; its summary is kept
+  with the run.
 - The engines run on your Mac and accept connections only from it.
 - Nothing on your Mac can be reached from another device unless you turn on
   [the page for your phone](#use-it-from-your-phone). While that is on, a device on your network
@@ -1052,6 +1140,8 @@ automations and settings stay on the Mac.
   [developer page](docs/DEVELOPMENT.md#limits)).
 - **Workflows** run one at a time, and only when you press **Run**. Their chat models read text only:
   they can't look at a picture an earlier step made. A picture to start from has to be in the gallery.
+  A PDF is summarized from its text, so scanned pages and what is only in its pictures and charts
+  are not in the summary. Data files are read as CSV, text, YAML or XML: not JSON, and not Excel.
 - **Automations** work with files, folders and websites. They can't run commands, control other apps
   or look at images: a picture is judged by its name, size and where it came from.
 - **Saved logins** work through plain web requests, not a browser. Sites that need JavaScript to sign

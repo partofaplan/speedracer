@@ -64,6 +64,9 @@ private struct RunForm: View {
             ForEach(workflow.askingSteps) { step in
                 field("For “\(step.title)”", text: answer(to: step), lines: 1...8)
             }
+            ForEach(workflow.placeSteps) { step in
+                RunPlaceField(step: step, path: Binding(get: { input.wrappedValue.places[step.id.uuidString] ?? "" }, set: { input.wrappedValue.places[step.id.uuidString] = $0 }))
+            }
             HStack(spacing: 10) {
                 Text(hint(center))
                     .font(.callout)
@@ -215,9 +218,9 @@ private struct RunCard: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(isOpen ? "Hide this run" : "Show this run")
                 Menu {
-                    Button("Use What Was Typed") { state.workflows.useInput(of: run) }
+                    Button(run.places.isEmpty ? "Use What Was Typed" : "Use What It Was Given") { state.workflows.useInput(of: run) }
                     if !run.documentNames.isEmpty {
-                        Button("Show PDFs in Finder") {
+                        Button(run.documentNames.allSatisfy { $0.lowercased().hasSuffix(".pdf") } ? "Show PDFs in Finder" : "Show Files in Finder") {
                             NSWorkspace.shared.activateFileViewerSelecting(run.documentNames.map { WorkflowStore.documentURL($0, ofRun: run.id) })
                         }
                     }
@@ -269,7 +272,7 @@ private struct RunCard: View {
             GalleryThumbnail(picture: picture, edge: 34)
         }
         if !run.documentNames.isEmpty {
-            Image(systemName: "doc.richtext")
+            Image(systemName: run.documentNames.allSatisfy { $0.lowercased().hasSuffix(".pdf") } ? "doc.richtext" : "tablecells")
                 .font(.title2)
                 .foregroundStyle(.secondary)
         }
@@ -362,9 +365,23 @@ private struct StepResultView: View {
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            // Which PDF a summary is of.
+            if result.kind == .summarizePDF, let detail = result.detail {
+                Label(detail, systemImage: "doc")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
             if let text = result.text { WrittenText(text: text, isPrompt: result.kind == .writePrompt) }
             if let id = result.pictureID { MadePicture(id: id) }
-            if let name = result.documentName { MadeDocument(url: WorkflowStore.documentURL(name, ofRun: run.id), pageCount: result.pageCount) }
+            if let path = result.folderPath { MadeFolder(path: path, detail: result.detail) }
+            if let name = result.documentName {
+                if result.kind == .combineFiles {
+                    MadeFile(url: WorkflowStore.documentURL(name, ofRun: run.id), detail: result.detail)
+                } else {
+                    MadeDocument(url: WorkflowStore.documentURL(name, ofRun: run.id), pageCount: result.pageCount)
+                }
+            }
             if let note = result.note {
                 Label(note, systemImage: "info.circle")
                     .font(.callout)
@@ -426,7 +443,7 @@ private struct StepResultView: View {
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(working.stage + "…").foregroundStyle(.secondary)
+                    Text(working.label + "…").foregroundStyle(.secondary)
                 }
                 if !center.draft.isEmpty { WritingText() }
             }

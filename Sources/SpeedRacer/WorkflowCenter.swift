@@ -15,6 +15,11 @@ final class WorkflowCenter {
         var runID: UUID
         var stepID: UUID
         var stage: String
+        /// Which of several things the step is on: "Part 3 of 9", or the name of a file.
+        var part = ""
+
+        /// Both, for showing.
+        var label: String { part.isEmpty ? stage : "\(part): \(stage)" }
     }
 
     /// What a workflow is given when it is run.
@@ -23,6 +28,8 @@ final class WorkflowCenter {
         var pictureID: UUID?
         /// Words for the steps that ask each time, by the step's id.
         var answers: [String: WorkflowAnswer] = [:]
+        /// The folder or file for the steps that ask for one each time, by the step's id.
+        var places: [String: String] = [:]
     }
 
     /// A page of a workflow's setup: its name and what it asks for, or one of its steps.
@@ -59,6 +66,10 @@ final class WorkflowCenter {
     /// For tests: these answer in place of the engines.
     @ObservationIgnored var scriptedWriter: (([ChatClient.Turn]) async throws -> String)?
     @ObservationIgnored var scriptedPainter: ((ImageRequest) async throws -> GeneratedImage)?
+    /// For tests: makes test data come out the same each time.
+    @ObservationIgnored var testDataSeed: UInt64?
+    /// How much of a PDF a model is given to read at once, in tokens. A longer one is read in parts. Tests make it small.
+    @ObservationIgnored var readingRoom = Room.reading
 
     init(trasher: @escaping (URL) throws -> URL = FileWorkspace.moveToTrash) {
         self.trasher = trasher
@@ -129,7 +140,13 @@ final class WorkflowCenter {
 
     func updateStep(_ stepID: UUID, _ change: (inout WorkflowStep) -> Void) {
         guard let workflow = workflow(with: stepID), let index = workflow.index(of: stepID) else { return }
-        update(workflow.id) { change(&$0.steps[index]) }
+        update(workflow.id) { workflow in
+            change(&workflow.steps[index])
+            // Test data needs a model from the moment one of its columns is to be thought up by one.
+            if workflow.steps[index].kind == .makeTestData, workflow.steps[index].needsModel, workflow.steps[index].modelPath == nil {
+                giveModel(to: &workflow.steps[index], in: workflow)
+            }
+        }
     }
 
     func workflow(with stepID: UUID) -> Workflow? { workflows.first { $0.index(of: stepID) != nil } }
@@ -192,7 +209,7 @@ final class WorkflowCenter {
         if workflow(id)?.steps.contains(where: { $0.id == searchingStepID }) == true { searchingStepID = nil }
     }
 
-    /// How many PDFs a workflow's runs have made, which go to the Trash with it.
+    /// How many files a workflow's runs have made and kept, which go to the Trash with it: PDFs, and data files put together.
     func documentCount(ofWorkflow id: UUID) -> Int { runs(for: id).reduce(0) { $0 + $1.documentNames.count } }
 
     /// Deletes a workflow and its runs. Their PDFs go to the Trash, and their pictures stay in the gallery.
@@ -361,11 +378,30 @@ final class WorkflowCenter {
         for (index, step) in workflow.steps.enumerated() {
             if let problem = modelProblem(step) { problems.append(problem) }
             problems += workflow.problems(ofStepAt: index).map { Problem(stepID: step.id, text: $0) }
+            if let problem = placeProblem(step) { problems.append(Problem(stepID: step.id, text: problem)) }
         }
         return problems
     }
 
+    /// What is wrong with the folder or file that was chosen in a step's setup. `nil` when nothing is, or when none was chosen there.
+    private func placeProblem(_ step: WorkflowStep) -> String? {
+        guard step.kind.usesFiles, step.files.origin == .chosen, !step.files.path.isBlank else { return nil }
+        let url = Self.url(step.files.path)
+        // Test data makes its folder when it is not there.
+        if step.kind == .makeTestData { return TestDataFiles.problem(with: url) }
+        return FileManager.default.fileExists(atPath: url.path) ? nil : "\(Self.short(url.path)) is no longer there. Choose another."
+    }
+
+    nonisolated static func url(_ path: String) -> URL {
+        URL(fileURLWithPath: (path.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath)
+    }
+
+    /// A path as it is shown: with a tilde for the home folder.
+    nonisolated static func short(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
+
     private func modelProblem(_ step: WorkflowStep) -> Problem? {
+        // A step that only moves data has no use for a model, even one it was given while it had.
+        guard step.usesModel || step.needsModel || step.kind == .createPDF else { return nil }
         guard let path = step.modelPath else { return step.needsModel ? Problem(stepID: step.id, text: "Choose a model.") : nil }
         let name = step.modelName ?? (path as NSString).lastPathComponent
         let gone = Problem(stepID: step.id, text: "\(name) is no longer on this Mac. Choose another model.")
@@ -407,7 +443,7 @@ final class WorkflowCenter {
     ///
     /// A step that asks starts from the words in its setup. Others that were typed there count until the setup says something else.
     func input(for workflow: Workflow) -> Input {
-        var input = inputs[workflow.id] ?? runs(for: workflow.id).first.map { Input(text: $0.text, pictureID: $0.pictureID, answers: $0.answers) } ?? Input()
+        var input = inputs[workflow.id] ?? runs(for: workflow.id).first.map { Input(text: $0.text, pictureID: $0.pictureID, answers: $0.answers, places: $0.places) } ?? Input()
         for step in workflow.askingSteps where input.answers[step.id.uuidString]?.isCurrent(for: step) != true {
             input.answers[step.id.uuidString] = WorkflowAnswer(step.instruction, to: step)
         }
@@ -418,7 +454,7 @@ final class WorkflowCenter {
     /// which has others by now.
     func useInput(of run: WorkflowRun) {
         guard let workflow = workflow(run.workflowID) else { return }
-        var input = Input(text: run.text, pictureID: run.pictureID)
+        var input = Input(text: run.text, pictureID: run.pictureID, places: run.places)
         for step in workflow.askingSteps {
             guard let result = run.result(of: step.id), result.wasAsked, result.kind == step.kind else { continue }
             input.answers[step.id.uuidString] = WorkflowAnswer(run.answers[step.id.uuidString]?.words ?? result.instruction, to: step)
@@ -432,7 +468,17 @@ final class WorkflowCenter {
         if workflow.needsText, input.text.isBlank { return "Type something to start from." }
         if workflow.needsPicture, picture(input.pictureID) == nil { return "Choose the picture to start from." }
         for step in workflow.askingSteps where (input.answers[step.id.uuidString]?.words ?? "").isBlank && needsWords(step) { return "Fill in “\(step.title)”." }
+        for step in workflow.placeSteps {
+            if let problem = Self.placeProblem(input.places[step.id.uuidString], for: step) { return problem }
+        }
         return nil
+    }
+
+    /// What is wrong with the folder or file a step was given for a run. `nil` when it will do.
+    private static func placeProblem(_ path: String?, for step: WorkflowStep) -> String? {
+        guard let path, !path.isBlank else { return "Choose \(step.kind == .summarizePDF ? "the PDF" : "the folder") for “\(step.title)”." }
+        if step.kind == .makeTestData { return TestDataFiles.problem(with: url(path)) }
+        return FileManager.default.fileExists(atPath: url(path).path) ? nil : "\(short(url(path).path)) is no longer there. Choose another for “\(step.title)”."
     }
 
     /// Whether a step that asks each time can do nothing without an answer.
@@ -441,7 +487,8 @@ final class WorkflowCenter {
         case .writePrompt, .writeText: return true
         // A picture that has a prompt from an earlier step does without words of its own.
         case .makePicture, .changePicture: return step.texts.isEmpty
-        case .createPDF: return false
+        // A summary has a usual form, which words only change.
+        case .createPDF, .summarizePDF, .makeTestData, .combineFiles: return false
         }
     }
 
@@ -459,8 +506,9 @@ final class WorkflowCenter {
         guard working == nil, !workflow.steps.isEmpty else { return nil }
         // Words that were left as the setup has them were not typed. When the step is done again, it goes by the setup of that time.
         let answers = input.answers.filter { id, answer in workflow.askingSteps.contains { $0.id.uuidString == id && $0.instruction != answer.words } }
+        let places = input.places.filter { id, _ in workflow.placeSteps.contains { $0.id.uuidString == id } }
         return start(WorkflowRun(workflowID: workflow.id, text: workflow.needsText ? input.text : "", pictureID: workflow.needsPicture ? input.pictureID : nil,
-                                 answers: answers, steps: workflow.steps.map { WorkflowStepResult(step: $0) }), of: workflow)
+                                 answers: answers, places: places, steps: workflow.steps.map { WorkflowStepResult(step: $0) }), of: workflow)
     }
 
     /// Does a step of an earlier run and what follows it over again, as the workflow is set up now. The earlier run stays as it is.
@@ -488,6 +536,10 @@ final class WorkflowCenter {
             if let asked = run.result(of: step.id), asked.wasAsked, asked.kind == step.kind, !instruction(for: step, in: next).isBlank { continue }
             next.answers[step.id.uuidString] = input.answers[step.id.uuidString].flatMap { $0.words == step.instruction ? nil : $0 }
         }
+        // A folder or file that the run was not given, because the step did not ask for one then, comes from the form too.
+        for step in workflow.placeSteps where next.result(of: step.id)?.status != .done && (next.places[step.id.uuidString] ?? "").isBlank {
+            next.places[step.id.uuidString] = input.places[step.id.uuidString]
+        }
         return next
     }
 
@@ -499,6 +551,9 @@ final class WorkflowCenter {
             return run.pictureID == nil ? "The workflow now starts from a picture. Choose one above first." : "The picture it started from is no longer in the gallery. Choose another above first."
         }
         if let step = steps.first(where: { $0.asksEachTime && needsWords($0) && instruction(for: $0, in: run).isBlank }) { return "“\(step.title)” asks for words each time. Fill them in above first." }
+        for step in steps where step.kind.usesFiles && step.files.origin == .asked {
+            if let problem = Self.placeProblem(run.places[step.id.uuidString], for: step) { return problem + " Do that above first." }
+        }
         return nil
     }
 
@@ -513,12 +568,13 @@ final class WorkflowCenter {
         return missingInput(for: workflow, in: next)
     }
 
-    /// Whether what a step made can still be used: its picture is in the gallery, its PDF in its folder.
+    /// Whether what a step made can still be used: its picture is in the gallery, its file with the run, its folder where it was.
     private func isStillThere(_ result: WorkflowStepResult, in run: WorkflowRun) -> Bool {
         switch result.kind.output {
         case .text: return result.text?.isEmpty == false
         case .picture: return picture(result.pictureID) != nil
-        case .document: return result.documentName.map { FileManager.default.fileExists(atPath: WorkflowStore.documentURL($0, ofRun: run.id).path) } ?? false
+        case .folder: return result.folderPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
+        case .document, .file: return result.documentName.map { FileManager.default.fileExists(atPath: WorkflowStore.documentURL($0, ofRun: run.id).path) } ?? false
         }
     }
 
@@ -576,6 +632,9 @@ final class WorkflowCenter {
                 case .writePrompt, .writeText: try await write(step, of: workflow, in: run, into: &result)
                 case .makePicture, .changePicture: try await draw(step, of: workflow, in: run, into: &result)
                 case .createPDF: try await printPDF(step, of: workflow, in: run, into: &result)
+                case .makeTestData: try await fill(step, in: run, into: &result)
+                case .combineFiles: try await combine(step, in: run, into: &result)
+                case .summarizePDF: try await summarize(step, in: run, into: &result)
                 }
                 result.status = .done
             } catch {
@@ -598,7 +657,7 @@ final class WorkflowCenter {
 
     /// Why a step ended early, in words. What the user did themselves elsewhere in the app is said as that.
     private func problem(_ error: Error, with step: WorkflowStep) -> String {
-        if let path = step.modelPath, !FileManager.default.fileExists(atPath: path) {
+        if step.usesModel, let path = step.modelPath, !FileManager.default.fileExists(atPath: path) {
             return "\(step.modelName ?? "The model") was deleted before this step was done."
         }
         if Self.isStop(error) { return step.usesImageModel ? "Stopped in Images." : "Stopped." }
@@ -658,16 +717,25 @@ final class WorkflowCenter {
     // MARK: Writing
 
     /// Room left for an answer beside what a model is given to read, in tokens. A token is about three quarters of a word.
-    private enum Room {
+    enum Room {
         static let prompt = 1200
         /// The least a text gets.
         static let text = 4000
         static let thinking = 4000
         /// The styling of a page, beside its text.
         static let design = 5000
+        /// What a model is given of a long PDF at a time, so that it fits beside the answer in the context every model is run with.
+        static let reading = 6000
+        /// The longest PDF that is read in one go, by a model that has the context and this Mac the memory for it.
+        static let wholeDocument = 14_000
+        static let summary = 1500
+        /// The notes on one part of a long PDF.
+        static let notes = 700
+        /// A list of values for a column of test data.
+        static let values = 1200
     }
 
-    private struct Answer {
+    fileprivate struct Answer {
         var text = ""
         var wasCutOff = false
         var hasThought = false
@@ -712,7 +780,7 @@ final class WorkflowCenter {
     }
 
     /// Has a step's text model answer. `room` is what is left for the answer, in tokens.
-    private func ask(_ turns: [ChatClient.Turn], of step: WorkflowStep, room: Int, options: GenerationOptions) async throws -> Answer {
+    fileprivate func ask(_ turns: [ChatClient.Turn], of step: WorkflowStep, room: Int, options: GenerationOptions) async throws -> Answer {
         if let scriptedWriter { return Answer(text: try await scriptedWriter(turns)) }
         guard let model = textModel(for: step) else { throw EngineError(modelProblem(step)?.text ?? "Choose a model.") }
         let app = AppState.shared
@@ -760,7 +828,7 @@ final class WorkflowCenter {
     }
 
     /// The context to ask for: `need` tokens, or as near to that as this Mac has the memory for.
-    private func context(for need: Int, with model: InstalledModel) -> Int {
+    fileprivate func context(for need: Int, with model: InstalledModel) -> Int {
         guard need > AutomationCenter.contextSize else { return need }
         let block = 4096
         let sizes = stride(from: (need + block - 1) / block * block, to: AutomationCenter.contextSize, by: -block)
@@ -840,6 +908,216 @@ final class WorkflowCenter {
         result.pageCount = made.pageCount
         if let note = made.note { notes.append(note) }
         result.note = notes.isEmpty ? nil : notes.joined(separator: " ")
+    }
+}
+
+// MARK: - Files
+
+extension WorkflowCenter {
+    /// How many values a model is asked to think up for a column. They are drawn from by chance, so a few dozen fill any number of rows.
+    static let madeUpValues = 40
+    /// The most parts a PDF is read in. What follows them is left unread, and the summary says so.
+    static let mostParts = 40
+
+    /// The folder or file a step works with in a run.
+    private func place(of step: WorkflowStep, in run: WorkflowRun) throws -> URL {
+        let path: String
+        switch step.files.origin {
+        case .chosen: path = step.files.path
+        case .asked: path = run.places[step.id.uuidString] ?? ""
+        case .step:
+            guard let id = step.files.stepID, let result = run.result(of: id) else { throw EngineError("The step it takes its files from is no longer in the workflow.") }
+            if let folder = result.folderPath {
+                path = folder
+            } else if let name = result.documentName {
+                path = WorkflowStore.documentURL(name, ofRun: run.id).path
+            } else {
+                throw EngineError("The step it takes its files from has not made any.")
+            }
+        }
+        guard !path.isBlank else { throw EngineError(step.kind == .summarizePDF ? "No PDF was chosen." : "No folder was chosen.") }
+        return Self.url(path)
+    }
+
+    /// Says how far a step is, from work that is done off the main thread.
+    private func tell(_ stage: String) { working?.stage = stage }
+
+    private static func count(_ number: Int, _ one: String, _ many: String) -> String {
+        number == 1 ? "1 \(one)" : "\(number.formatted()) \(many)"
+    }
+
+    // MARK: Test data
+
+    fileprivate func fill(_ step: WorkflowStep, in run: WorkflowRun, into result: inout WorkflowStepResult) async throws {
+        let folder = try place(of: step, in: run)
+        if let problem = step.data.problems.first ?? TestDataFiles.problem(with: folder) { throw EngineError(problem) }
+        // What no list here covers, a text model thinks up: a few dozen values, which the rows are then drawn from.
+        var lists: [UUID: [String]] = [:]
+        for column in step.data.columns where column.kind == .written {
+            working?.part = "“\(column.name)”"
+            var options = AppState.shared.settings.generation
+            (options.allowsThinking, options.maxTokens) = (false, Room.values)
+            let answer = try await ask(WorkflowPrompts.valuesTurns(description: column.words, column: column.name, count: Self.madeUpValues), of: step, room: Room.values, options: options)
+            let values = WorkflowPrompts.values(from: answer.text)
+            guard !values.isEmpty else { throw EngineError("The model gave no values for “\(column.name)”. Try again, or choose another model.") }
+            lists[column.id] = values
+        }
+        draft = ""
+        let count = step.data.files
+        working?.part = ""
+        working?.stage = "Writing \(Self.count(count, "file", "files"))"
+        let made = try await TestDataFiles.write(step.data, lists: lists, seed: testDataSeed, to: folder) { done in
+            await self.tell("Writing file \(done.formatted()) of \(count.formatted())")
+        }
+        result.folderPath = folder.path
+        result.detail = [Self.count(made.fileCount, "file", "files"), Self.count(made.rowCount, "row", "rows"), ByteFormat.fileSize(made.bytes)].joined(separator: " · ")
+        result.note = made.fileCount == 1 ? "It is \(made.firstName)." : "They are \(made.firstName) to \(made.lastName)."
+    }
+
+    // MARK: Combining
+
+    fileprivate func combine(_ step: WorkflowStep, in run: WorkflowRun, into result: inout WorkflowStepResult) async throws {
+        let folder = try place(of: step, in: run), options = step.combine
+        let copyFolder = options.copyFolder.isBlank ? nil : Self.url(options.copyFolder)
+        working?.stage = "Looking for files"
+        // A copy that an earlier run put among the files is not one of them.
+        let copyIsAmongThem = copyFolder.map { copy in
+            let inner = PathPolicy.canonical(copy.path), outer = PathPolicy.canonical(folder.path)
+            return inner == outer || (options.includesSubfolders && inner.hasPrefix(outer + "/"))
+        } ?? false
+        let files = try DataCombiner.files(in: folder, options: options, besides: copyIsAmongThem ? options.fileName : nil)
+        let name = WorkflowStore.freeDocumentName(options.fileName, ofRun: run.id), count = files.count
+        working?.stage = "Reading \(Self.count(count, "file", "files"))"
+        let made = try await DataCombiner.combine(files, options: options, to: WorkflowStore.documentURL(name, ofRun: run.id)) { done in
+            await self.tell("Reading file \(done.formatted()) of \(count.formatted())")
+        }
+        result.documentName = name
+        result.detail = "\(Self.count(made.rowCount, "row", "rows")) in \(Self.count(made.columnCount, "column", "columns")), from \(Self.count(made.fileCount, "file", "files"))"
+        var notes: [String] = []
+        if !made.skipped.isEmpty {
+            let more = made.skipped.count - 3
+            notes.append("\(Self.count(made.skipped.count, "file was", "files were")) left out, as \(made.skipped.count == 1 ? "it" : "they") could not be read. "
+                + made.skipped.prefix(3).joined(separator: " ") + (more > 0 ? " And \(more) more." : ""))
+        }
+        if let copyFolder {
+            do {
+                try FileManager.default.createDirectory(at: copyFolder, withIntermediateDirectories: true)
+                let copy = DataCombiner.freeURL(for: options.fileName, in: copyFolder)
+                try FileManager.default.copyItem(at: WorkflowStore.documentURL(name, ofRun: run.id), to: copy)
+                notes.append("A copy is at \(Self.short(copy.path)).")
+            } catch {
+                notes.append("The copy for \(Self.short(copyFolder.path)) could not be written: \(error.localizedDescription)")
+            }
+        }
+        result.note = notes.isEmpty ? nil : notes.joined(separator: " ")
+    }
+
+    // MARK: Summaries
+
+    /// Reading a long PDF takes a moment, which the window should not wait for.
+    private nonisolated static func pages(of file: URL) async throws -> [String] { try PDFText.pages(of: file) }
+
+    fileprivate func summarize(_ step: WorkflowStep, in run: WorkflowRun, into result: inout WorkflowStepResult) async throws {
+        let files = try PDFText.files(at: try place(of: step, in: run))
+        var summaries: [(name: String, text: String)] = [], notes: [String] = [], pageCount = 0
+        for (index, file) in files.enumerated() {
+            try Task.checkCancellation()
+            let name = file.lastPathComponent, lead = files.count > 1 ? "PDF \(index + 1) of \(files.count)" : ""
+            working?.part = lead
+            working?.stage = "Opening \(name)"
+            do {
+                let pages = try await Self.pages(of: file)
+                pageCount += pages.count
+                summaries.append((name, try await summary(of: pages, named: name, lead: lead, for: step, instruction: result.instruction, notes: &notes)))
+            } catch let error as DataFileError where files.count > 1 {
+                // One of several that cannot be read does not cost the others theirs.
+                notes.append(error.message)
+            }
+            draft = ""
+            // What is done so far is there to read while the rest is worked on.
+            if files.count > 1, !summaries.isEmpty { result.text = summaries.map { "# \($0.name)\n\n\($0.text)" }.joined(separator: "\n\n") }
+        }
+        guard !summaries.isEmpty else { throw EngineError(notes.isEmpty ? "None of the PDFs could be read." : notes.joined(separator: " ")) }
+        if files.count == 1 { result.text = summaries[0].text }
+        result.detail = files.count == 1 ? "\(files[0].lastPathComponent), \(Self.count(pageCount, "page", "pages"))"
+            : "\(Self.count(summaries.count, "PDF", "PDFs")), \(Self.count(pageCount, "page", "pages"))"
+        result.note = notes.isEmpty ? nil : notes.joined(separator: " ")
+    }
+
+    /// Whether a step's model can be given so many tokens at once: it was made for as many, and this Mac has the memory.
+    private func canRead(_ tokens: Int, with step: WorkflowStep) -> Bool {
+        guard let model = textModel(for: step) else { return scriptedWriter != nil }
+        return tokens <= (model.spec.trainedContext ?? .max) && context(for: tokens, with: model) >= tokens
+    }
+
+    /// The summary of one PDF. One that the model cannot read at once is read in parts: the model takes notes on each, and writes the summary from the notes.
+    private func summary(of pages: [String], named name: String, lead: String, for step: WorkflowStep, instruction: String, notes: inout [String]) async throws -> String {
+        let text = pages.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        var options = AppState.shared.settings.generation
+        (options.allowsThinking, options.maxTokens) = (step.thinksFirst, 0)
+        let room = Room.summary + (step.thinksFirst ? Room.thinking : 0)
+
+        func finished(_ answer: Answer) throws -> String {
+            let summary = WorkflowText.text(from: answer.text)
+            guard !summary.isEmpty else {
+                throw EngineError(answer.wasCutOff ? "The model used all its room for thinking and never got to the summary. Turn off “Let the model think first”."
+                    : "The model gave an empty answer. Try again, or choose another model.")
+            }
+            if answer.wasCutOff { notes.append("The summary of \(name) was cut off, because it reached the most this model can hold at once.") }
+            return summary
+        }
+
+        let whole = WorkflowPrompts.summaryTurns(instruction: instruction, name: name, text: text)
+        let size = WorkflowPrompts.roughTokens(whole)
+        if size <= readingRoom || (readingRoom == Room.reading && size <= Room.wholeDocument && canRead(size + room, with: step)) {
+            return try finished(await ask(whole, of: step, room: room, options: options))
+        }
+
+        let perToken = Double(text.count) / Double(max(1, WorkflowPrompts.roughTokens(of: text)))
+        var parts = PDFText.parts(of: pages, limit: Int(Double(readingRoom) * perToken))
+        if parts.count > Self.mostParts {
+            notes.append("\(name) is very long, so only about the first \(Self.mostParts * 100 / parts.count)% of it was read.")
+            parts = Array(parts.prefix(Self.mostParts))
+        }
+        var noteOptions = options
+        (noteOptions.allowsThinking, noteOptions.maxTokens) = (false, Room.notes)
+        var taken: [String] = []
+        for (index, part) in parts.enumerated() {
+            try Task.checkCancellation()
+            working?.part = (lead.isEmpty ? "" : lead + ", ") + "\(lead.isEmpty ? "Part" : "part") \(index + 1) of \(parts.count)"
+            let answer = try await ask(WorkflowPrompts.notesTurns(instruction: instruction, name: name, text: part, part: index + 1, of: parts.count), of: step, room: Room.notes, options: noteOptions)
+            let written = WorkflowText.text(from: answer.text)
+            if !written.isEmpty { taken.append(written) }
+            draft = ""
+        }
+        guard !taken.isEmpty else { throw EngineError("The model gave no notes on \(name). Try again, or choose another model.") }
+
+        // Notes that are too long together are shortened, a few at a time, until a summary can be written from them.
+        working?.part = lead.isEmpty ? "The summary" : lead + ", the summary"
+        var rounds = 0
+        while taken.count > 1, rounds < 3, WorkflowPrompts.roughTokens(WorkflowPrompts.summaryTurns(instruction: instruction, name: name, notes: taken)) > readingRoom {
+            var batches: [[String]] = [[]], size = 0
+            for note in taken {
+                let tokens = WorkflowPrompts.roughTokens(of: note)
+                if size + tokens > readingRoom * 3 / 4, !batches[batches.count - 1].isEmpty {
+                    batches.append([])
+                    size = 0
+                }
+                batches[batches.count - 1].append(note)
+                size += tokens
+            }
+            var shorter: [String] = []
+            for batch in batches {
+                try Task.checkCancellation()
+                let answer = try await ask(WorkflowPrompts.summaryTurns(instruction: instruction, name: name, notes: batch, isFinal: false), of: step, room: Room.notes, options: noteOptions)
+                let written = WorkflowText.text(from: answer.text)
+                shorter.append(written.isEmpty ? batch.joined(separator: "\n") : written)
+                draft = ""
+            }
+            taken = shorter
+            rounds += 1
+        }
+        return try finished(await ask(WorkflowPrompts.summaryTurns(instruction: instruction, name: name, notes: taken), of: step, room: room, options: options))
     }
 }
 

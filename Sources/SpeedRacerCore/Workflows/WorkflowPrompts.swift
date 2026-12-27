@@ -88,8 +88,74 @@ public enum WorkflowPrompts {
                 + "Use Markdown where it helps: headings, lists, tables. "
                 + (isForDocument ? "Your answer is printed as a document, so start with its title as a level-one heading. " : "")
                 + "Answer with the finished text and nothing else: no greeting, no remarks about the task, no offer to do more."
-        case .createPDF, .makePicture, .changePicture:
+        case .createPDF, .makePicture, .changePicture, .makeTestData, .combineFiles, .summarizePDF:
             return ""
+        }
+    }
+
+    // MARK: Summaries
+
+    private static let pdfNote = "The text was read from the pages of a PDF, so lines may break in odd places, tables may be jumbled, and page headers and footers repeat. "
+
+    /// What a model is sent to summarize a PDF that it can read in one go.
+    public static func summaryTurns(instruction: String, name: String, text: String) -> [ChatClient.Turn] {
+        let system = "You summarize documents. " + pdfNote
+            + "Follow the instruction. Keep to what the document says: do not add facts, names, dates or figures that are not in it, and say so when something it should say is missing. "
+            + "Use Markdown where it helps: short headings, lists, bold for the terms that matter. "
+            + "Answer with the summary and nothing else: no greeting, no remarks about the task, no offer to do more."
+        return [ChatClient.Turn(role: "system", content: system),
+                ChatClient.Turn(role: "user", content: message(instruction: instruction, materials: [Material(label: "The document, “\(name)”:", text: text)]))]
+    }
+
+    /// What a model is sent for one part of a PDF that is too long to read at once. It takes notes, which a summary is written from afterward.
+    public static func notesTurns(instruction: String, name: String, text: String, part: Int, of count: Int) -> [ChatClient.Turn] {
+        let system = "You take notes on one part of a long document, for someone who will write a summary of the whole from the notes of all its parts and will not see the document. "
+            + pdfNote
+            + "Note what this part says: its points, and the names, dates, figures and decisions that matter, as a plain list of full sentences. "
+            + "Keep to what the text says, and leave out what is only layout. Answer with the notes and nothing else."
+        let wanted = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let user = "This is part \(part) of \(count) of “\(name)”."
+            + (wanted.isEmpty ? "" : " The summary that will be written from your notes is to follow this instruction, so note what it needs: \(wanted)")
+        return [ChatClient.Turn(role: "system", content: system),
+                ChatClient.Turn(role: "user", content: message(instruction: user, materials: [Material(label: "Part \(part):", text: text)]))]
+    }
+
+    /// What a model is sent to write the summary of a long PDF from the notes on its parts. `isFinal` is false when the notes are
+    /// themselves too long and are only being shortened.
+    public static func summaryTurns(instruction: String, name: String, notes: [String], isFinal: Bool = true) -> [ChatClient.Turn] {
+        let system = isFinal
+            ? "You write the summary of a long document from notes that were taken on its parts, in order. Follow the instruction. "
+                + "Keep to what the notes say: do not add facts, names, dates or figures. Do not mention the notes or the parts: write about the document. "
+                + "Use Markdown where it helps. Answer with the summary and nothing else: no greeting, no remarks about the task, no offer to do more."
+            : "You are given notes that were taken on parts of a long document, in order. Shorten them to about half their length as one plain list, "
+                + "keeping the points, names, dates and figures that matter most. Answer with the shorter notes and nothing else."
+        let materials = notes.enumerated().map { Material(label: "Notes on part \($0 + 1):", text: $1) }
+        return [ChatClient.Turn(role: "system", content: system),
+                ChatClient.Turn(role: "user", content: message(instruction: isFinal ? "The document is “\(name)”. \(instruction)" : "", materials: materials))]
+    }
+
+    // MARK: Test data
+
+    /// What a model is sent to think up values for a column of test data.
+    public static func valuesTurns(description: String, column: String, count: Int) -> [ChatClient.Turn] {
+        let system = "You make up values for a column of test data. Answer with \(count) different values, one to a line, and nothing else: "
+            + "no numbering, no bullets, no quotation marks, no heading and no explanation. Each value is short and fits on its line."
+        return [ChatClient.Turn(role: "system", content: system),
+                ChatClient.Turn(role: "user", content: "The column is called “\(column)”. It holds: \(description.trimmingCharacters(in: .whitespacesAndNewlines))")]
+    }
+
+    /// The values in a model's answer to that: its lines, without the numbers, bullets and quotes a model may add all the same.
+    public static func values(from answer: String) -> [String] {
+        var seen = Set<String>()
+        return WorkflowText.withoutThinking(answer).split(whereSeparator: \.isNewline).compactMap { line -> String? in
+            var value = line.trimmingCharacters(in: .whitespaces)
+            if value.hasPrefix("```") { return nil }
+            if let marker = value.range(of: #"^([-*•]|[0-9]{1,3}[.)])\s+"#, options: .regularExpression) { value.removeSubrange(marker) }
+            if value.hasSuffix(",") { value.removeLast() }
+            value = value.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”'` ").union(.whitespaces))
+            // A line that ends in a colon announces the values, and is not one.
+            if value.hasSuffix(":") { return nil }
+            return value.isEmpty || value.count > 200 || !seen.insert(value.lowercased()).inserted ? nil : value
         }
     }
 
@@ -143,16 +209,19 @@ public enum WorkflowPrompts {
     /// A rough count of the tokens in a request, high rather than low: about three bytes of words each, and one for each digit
     /// and sign, which is how many models read tables of figures and code.
     public static func roughTokens(_ turns: [ChatClient.Turn]) -> Int {
-        turns.reduce(turns.count * 8) { count, turn in
-            var words = 0, signs = 0
-            for byte in turn.content.utf8 {
-                switch byte {
-                case 0x41...0x5A, 0x61...0x7A, 0x80..., 0x20: words += 1
-                default: signs += 1
-                }
+        turns.reduce(turns.count * 8) { $0 + roughTokens(of: $1.content) }
+    }
+
+    /// The same count for one text.
+    public static func roughTokens(of text: String) -> Int {
+        var words = 0, signs = 0
+        for byte in text.utf8 {
+            switch byte {
+            case 0x41...0x5A, 0x61...0x7A, 0x80..., 0x20: words += 1
+            default: signs += 1
             }
-            return count + words / 3 + signs
         }
+        return words / 3 + signs
     }
 
     /// The prompt an image model is given: the texts of a picture step, then its own words.

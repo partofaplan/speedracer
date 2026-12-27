@@ -47,7 +47,8 @@ Line Tools unaided.
 Sources/SpeedRacerCore   hardware detection, estimates, repositories, downloads, engine control,
                          automations (triggers, the tool-calling loop, file and web limits, the login vault),
                          images (reading model files, the image engine's API, estimates, the gallery, clips),
-                         workflows (steps and what they work from, prompts, cleaning up answers, PDFs),
+                         workflows (steps and what they work from, prompts, cleaning up answers, PDFs,
+                         test data, reading and writing CSV, text, YAML and XML),
                          and the web server for the phone page (reading requests, the key, this Mac's addresses)
 Sources/SpeedRacer       the SwiftUI app
 Sources/srcheck          command-line probe of the core
@@ -129,6 +130,11 @@ SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/sdxl-mod
 # of both. The scratch folder needs both engines, a chat model and an image model that keeps a
 # picture's person and scene. What the workflows make is left there to be looked at.
 SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_WORKFLOWS=1 scripts/test.sh --filter WorkflowLive
+
+# The steps that work with files, with a real chat model: a short PDF summarized at once, one of 40
+# pages in parts, and a column of test data that the model thinks up. The scratch folder needs the
+# chat engine (or a settings.json whose customEnginePath names a llama-server) and a chat model.
+SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_WORKFLOW_FILES=1 scripts/test.sh --filter WorkflowFilesLive
 
 # One test uses the real macOS keychain (under a service name of its own, removed afterwards):
 SPEEDRACER_KEYCHAIN_TEST=1 scripts/test.sh --filter CredentialVaultTests
@@ -836,6 +842,32 @@ automation in line. While an idle model is being unloaded, the room is kept for 
 it. An automation does not unload the model of an idle chat, though: that can stay for hours, so
 when it alone is in the way, the run fails and says so.
 
+**Files.** Three kinds of step work with files, and two of them need no model (`FileSteps.swift`,
+`TestData.swift`, `DataFiles.swift`). Where a step's folder or PDF comes from is its `WorkflowFiles`:
+a path chosen in the setup, one asked for at each run (kept in the run's `places`, by step id), or
+what an earlier step made.
+
+- *Make Test Data* writes files of made-up rows (`TestDataMaker`, `TestDataFiles`). A row is made as
+  a whole, so that an email address goes with its names and a city with its state and ZIP code. The
+  values come from lists in `TestDataWords`; a column *made up by a text model* asks the model once
+  per run for 40 values (`WorkflowPrompts.valuesTurns`, `values(from:)`). Files are written without
+  overwriting, numbered on from the highest number in the folder, and the home folder itself,
+  `~/Library`, the system's folders and the app's data folder are refused (`TestDataFiles.problem`).
+- *Combine Files* reads every file into a `DataTable`, whose columns are the union of the files' in
+  the order met, and writes one file (`DataCombiner`). The result is kept in the run's folder like a
+  PDF, and goes to the Trash with the run; a copy in a folder of the user's never replaces a file.
+- The four kinds of file are read and written by the app's own code (`DataReader`, `DataWriter`),
+  with no library. CSV is read with its quoting, and its separator is guessed among comma,
+  semicolon, tab and bar. YAML is a subset: lists and maps by indentation, quoted and plain values,
+  block texts and comments, but no anchors, tags or flow maps. XML is read with `XMLParser`; a
+  record's attributes and nested elements become columns with dotted names.
+- *Summarize a PDF* takes the text with PDFKit (`PDFText`); there is no OCR. A document of up to
+  6,000 tokens by rough count is given to the model at once, and one of up to 14,000 when the model
+  was made for that much and the Mac can hold it (`WorkflowCenter.Room`, `canRead`). A longer one is
+  cut at page and paragraph ends into parts (`PDFText.parts`): the model takes notes on each, notes
+  that are too long together are shortened in rounds, and the summary is written from them. At most
+  40 parts are read.
+
 **PDFs.** No model on the hub makes a PDF, so the app does. The Markdown of a text becomes HTML in
 which only Markdown's own signs mean anything (tags in the text come out as text), pictures are
 written into the page, and WebKit prints it off screen (`WorkflowDocument`, `PDFMaker`). In a step
@@ -953,7 +985,7 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 | `image-engine.log` | The image engine's output since it last started |
 | `image-engine-work/` | Empty folders the image engine is pointed at for things the app does itself |
 | `Workflows/` | The workflows, one JSON file each, readable only by you |
-| `Workflows/Runs/` | One folder per run: `run.json`, with what was typed and what each step made, and the PDFs. The pictures are in `Images/` |
+| `Workflows/Runs/` | One folder per run: `run.json`, with what was typed and what each step made, the PDFs, and the files that *Combine Files* made. The pictures are in `Images/`, and test data is in the folder the user chose |
 | `Page Rules/` | The rules that keep a page from loading anything while it is made into a PDF, in WebKit's own format |
 | `engine.pid`, `automation-engine.pid`, `image-engine.pid` | The process of each engine while it runs, so one left behind by a crash is stopped at the next launch |
 
@@ -964,8 +996,11 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 - Chat models are given text only, in chat, automations and workflows alike. Image projector files are
   skipped, so a model that can read pictures works, but only as a model for text.
 - Workflows run one at a time and in a straight line. There are no branches or repeats, and no steps
-  that read files or websites; that is what automations are for. A workflow starts from typed text
-  and from a picture in the gallery.
+  that use websites; that is what automations are for. A workflow starts from typed text, from a
+  picture in the gallery, and from a folder or PDF chosen for a step.
+- A workflow's file steps read CSV, tab-separated or plain text, YAML and XML, not JSON or
+  spreadsheets. YAML is read as a subset (no anchors, tags or flow maps). Combining holds all rows in
+  memory. A PDF's scanned pages are not read, and of a very long PDF only the first 40 parts are.
 - PDFs are US Letter or A4, upright, and at most 200 pages long. A table that runs over a page does
   not repeat its header. The check for words that did not make it into the file goes by Latin letters,
   since PDFs give the signs of some other scripts back as look-alikes.

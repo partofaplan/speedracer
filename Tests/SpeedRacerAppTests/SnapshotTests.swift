@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import SwiftUI
 import Testing
 @testable import SpeedRacer
@@ -938,6 +939,124 @@ struct SnapshotTests {
 
         (state.downloads, state.finishedDownloads, state.images.engineInstall) = ([:], [], .idle)
         (state.browserSource, state.imageBrowserSource) = (before, beforeImages)
+    }
+
+    /// The steps of a workflow that work with files: test data, files put together, and a PDF summarized. The files are real, in a
+    /// folder of the render's own, and the workflows are deleted again when the pictures are taken.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderFileSteps() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared, center = state.workflows
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("speedracer-shots-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let (models, selected) = (state.installed, center.selectedID)
+        var made: [UUID] = []
+        defer {
+            try? FileManager.default.removeItem(at: scratch)
+            state.installed = models
+            (center.scriptedWriter, center.testDataSeed) = (nil, nil)
+        }
+        func shot(_ name: String, width: CGFloat = 1080, height: CGFloat = 760, appearance: NSAppearance.Name = .aqua) async throws {
+            try await render(window(.workflows), width: width, height: height, name: name, appearance: appearance)
+        }
+        func page(_ name: String, height: CGFloat) async throws {
+            guard let workflow = center.selected else { return }
+            try await render(WorkflowSetupView(workflow: workflow), width: 820, height: height, name: name)
+        }
+        func settled() async throws { for _ in 0..<600 where center.working != nil { try await Task.sleep(for: .milliseconds(50)) } }
+        // A text model to choose, as one would be there.
+        let file = scratch.appendingPathComponent("writer.gguf")
+        try Data("model".utf8).write(to: file)
+        state.installed.append(InstalledModel(url: file, name: "Qwen3-4B-Instruct-2507 · Q4_K_M", source: "Test", architecture: "qwen3",
+                                              spec: ModelSpec(bytes: 2_500_000_000), isManaged: false, task: .textGeneration))
+
+        // Test data, and its files put together.
+        center.add(.other)
+        let data = try #require(center.selectedID)
+        made.append(data)
+        try await shot("70-files-kinds", height: 900)
+        let first = try #require(center.selected?.steps[0].id)
+        center.setKind(.makeTestData, of: first)
+        try await shot("70-testdata-new", height: 1250)
+        try await shot("70-testdata-new-small", width: 900, height: 560)
+        center.updateStep(first) { step in
+            step.files.path = scratch.appendingPathComponent("Customers").path
+            (step.data.fileCount, step.data.minRows, step.data.maxRows, step.data.baseName) = (300, 20, 400, "customers")
+            step.data.columns += [
+                DataColumn(name: "city", kind: .city), DataColumn(name: "state", kind: .state), DataColumn(name: "orders", kind: .integer, low: 0, high: 60),
+                DataColumn(name: "balance", kind: .decimal, low: -250, high: 5000), DataColumn(name: "joined", kind: .date),
+                DataColumn(name: "plan", kind: .oneOf, words: "free, plus, team"), DataColumn(name: "invoice", kind: .pattern, words: "INV-####-??"),
+            ]
+        }
+        try await page("70-testdata-columns", height: 1500)
+        center.updateStep(first) { $0.data.format = .yaml }
+        try await page("70-testdata-yaml", height: 1500)
+        center.updateStep(first) { step in
+            step.data.format = .csv
+            step.data.columns.append(DataColumn(name: "favorite_dinosaur", kind: .written, words: "names of dinosaurs"))
+        }
+        try await page("70-testdata-written", height: 1900)
+        center.updateStep(first) { step in
+            step.data.columns.removeLast()
+            (step.data.fileCount, step.data.minRows, step.data.maxRows) = (40, 20, 400)
+        }
+        center.addStep(.combineFiles, to: data)
+        try await shot("71-combine-new", height: 1100)
+        try await shot("71-combine-new-dark", height: 1100, appearance: .darkAqua)
+        center.page = .general
+        try await shot("71-files-name")
+        center.finishSetup(of: data)
+        try await shot("72-files-run-empty")
+        center.testDataSeed = 4
+        if let workflow = center.workflow(data) {
+            center.run(workflow, with: center.input(for: workflow))
+            try await settled()
+            try await shot("72-files-run-finished", height: 900)
+            try await shot("72-files-run-finished-dark", height: 900, appearance: .darkAqua)
+            try await shot("72-files-run-finished-small", width: 900, height: 600)
+        }
+        center.page = .general
+        try await shot("72-files-setup-general")
+
+        // A PDF, summarized. The folder is asked for when the workflow is run.
+        center.add(.other)
+        let summary = try #require(center.selectedID)
+        made.append(summary)
+        let step = try #require(center.selected?.steps[0].id)
+        center.setKind(.summarizePDF, of: step)
+        try await shot("73-summary-new", height: 1150)
+        center.finishSetup(of: summary)
+        try await shot("73-summary-run-empty")
+        let report = scratch.appendingPathComponent("Harbor Report 2026.pdf")
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        if let context = CGContext(report as CFURL, mediaBox: &box, nil) {
+            for number in 1...14 {
+                context.beginPDFPage(nil)
+                let text = NSAttributedString(string: "Page \(number) of the harbor report. Cargo rose by a tenth.", attributes: [.font: NSFont.systemFont(ofSize: 11)])
+                CTFrameDraw(CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(text), CFRange(location: 0, length: 0), CGPath(rect: box.insetBy(dx: 54, dy: 54), transform: nil), nil), context)
+                context.endPDFPage()
+            }
+            context.closePDF()
+        }
+        center.inputs[summary] = .init(places: [step.uuidString: report.path])
+        try await shot("73-summary-run-chosen")
+        center.scriptedWriter = { _ in
+            """
+            The harbor authority's report for 2026 says the port had its busiest year since it was rebuilt, and asks the council for money to dredge the north channel.
+
+            - **Cargo rose by a tenth**, to 2.4 million tonnes, most of it grain and timber.
+            - **Two new berths opened** in May, which ended the queue of ships at anchor.
+            - **The north channel is silting up** faster than expected, and large ships now wait for the tide.
+
+            **To decide:** whether to fund the dredging, at 3.1 million, before the autumn storms.
+            """
+        }
+        if let workflow = center.workflow(summary) {
+            center.run(workflow, with: center.input(for: workflow))
+            try await settled()
+            try await shot("73-summary-run-finished", height: 900)
+        }
+        for id in made { try await center.delete(id) }
+        center.selectedID = selected
     }
 
     /// The tags models carry on the hub: on models that are here, and as a filter when looking for more.

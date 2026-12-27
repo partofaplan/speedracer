@@ -193,6 +193,13 @@ private struct Dice: RandomNumberGenerator {
                     }
                     let isSound = step.texts.allSatisfy { $0 == .start || made($0) == .text } && step.pictures.allSatisfy { $0 == .startPicture || made($0) == .picture }
                     #expect(isSound && Set(step.texts).count == step.texts.count, "seed \(seed), move \(move), step \(index)")
+                    // Files are taken from an earlier step that makes the right sort, or from none.
+                    if step.files.origin == .step {
+                        let from = earlier.first { $0.id == step.files.stepID }
+                        #expect(step.kind == .combineFiles ? from?.kind.output == .folder : step.kind == .summarizePDF && from?.kind.output == .document, "seed \(seed), move \(move), step \(index)")
+                    } else {
+                        #expect(step.files.stepID == nil, "seed \(seed), move \(move), step \(index)")
+                    }
                 }
             }
         }
@@ -345,6 +352,8 @@ private struct Dice: RandomNumberGenerator {
             case .text: result.text = "Text of \(step.title)"
             case .picture: result.pictureID = UUID()
             case .document: result.documentName = "A.pdf"
+            case .folder: result.folderPath = "/tmp/test data"
+            case .file: result.documentName = "combined.csv"
             }
             result.seconds = 10
             return result

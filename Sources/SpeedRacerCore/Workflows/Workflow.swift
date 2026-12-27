@@ -21,7 +21,7 @@ public struct Workflow: Codable, Identifiable, Hashable, Sendable {
         public var stepKinds: [WorkflowStep.Kind] {
             switch self {
             case .images: return [.writePrompt, .makePicture, .changePicture]
-            case .other: return [.writeText, .createPDF, .writePrompt, .makePicture, .changePicture]
+            case .other: return [.writeText, .createPDF, .summarizePDF, .makeTestData, .combineFiles, .writePrompt, .makePicture, .changePicture]
             }
         }
 
@@ -77,8 +77,10 @@ public struct Workflow: Codable, Identifiable, Hashable, Sendable {
     public var needsText: Bool { steps.contains { $0.texts.contains(.start) } }
     /// Whether running it asks for a picture from the gallery.
     public var needsPicture: Bool { steps.contains { $0.pictures.contains(.startPicture) } }
-    /// The steps whose words are asked for each time. A PDF in the app's own look has no use for any.
-    public var askingSteps: [WorkflowStep] { steps.filter { $0.asksEachTime && ($0.needsModel || $0.modelPath != nil) } }
+    /// The steps whose words are asked for each time. A PDF in the app's own look has no use for any, and neither has a step that only moves data.
+    public var askingSteps: [WorkflowStep] { steps.filter { $0.asksEachTime && $0.takesWords && ($0.needsModel || $0.modelPath != nil) } }
+    /// The steps whose folder or file is chosen each time.
+    public var placeSteps: [WorkflowStep] { steps.filter { $0.kind.usesFiles && $0.files.origin == .asked } }
 
     public func index(of stepID: UUID) -> Int? { steps.firstIndex { $0.id == stepID } }
 
@@ -134,19 +136,38 @@ public struct WorkflowStep: Codable, Identifiable, Hashable, Sendable {
         case writeText
         /// The app makes a PDF from what the steps before it made.
         case createPDF
+        /// The app fills a folder with files of made-up data.
+        case makeTestData
+        /// The app reads the data files in a folder and writes their rows as one file.
+        case combineFiles
+        /// A text model reads a PDF and writes a summary of it.
+        case summarizePDF
 
         public var id: String { rawValue }
 
         /// What a step leaves for the steps after it.
-        public enum Output: Sendable { case text, picture, document }
+        public enum Output: Sendable {
+            case text, picture
+            /// A PDF, kept with the run.
+            case document
+            /// A folder of files, wherever the user wanted them.
+            case folder
+            /// A data file, kept with the run.
+            case file
+        }
 
         public var output: Output {
             switch self {
-            case .writePrompt, .writeText: return .text
+            case .writePrompt, .writeText, .summarizePDF: return .text
             case .makePicture, .changePicture: return .picture
             case .createPDF: return .document
+            case .makeTestData: return .folder
+            case .combineFiles: return .file
             }
         }
+
+        /// Whether the step works with a folder or a file on this Mac.
+        public var usesFiles: Bool { self == .makeTestData || self == .combineFiles || self == .summarizePDF }
 
         public var label: String {
             switch self {
@@ -155,6 +176,9 @@ public struct WorkflowStep: Codable, Identifiable, Hashable, Sendable {
             case .changePicture: return "Change a Picture"
             case .writeText: return "Write Text"
             case .createPDF: return "Create a PDF"
+            case .makeTestData: return "Make Test Data"
+            case .combineFiles: return "Combine Files"
+            case .summarizePDF: return "Summarize a PDF"
             }
         }
 
@@ -166,6 +190,9 @@ public struct WorkflowStep: Codable, Identifiable, Hashable, Sendable {
             case .changePicture: return "An image model changes a picture from an earlier step, or one you choose."
             case .writeText: return "A text model writes, rewrites, summarizes or translates."
             case .createPDF: return "Turns the text and pictures so far into a PDF."
+            case .makeTestData: return "Fills a folder with files of made-up data: names, addresses, numbers, dates, or whatever you list."
+            case .combineFiles: return "Reads the data files in a folder and puts their rows together in one file."
+            case .summarizePDF: return "A text model reads a PDF, or each PDF in a folder, and writes a summary."
             }
         }
 
@@ -176,7 +203,8 @@ public struct WorkflowStep: Codable, Identifiable, Hashable, Sendable {
             case .writeText: return [.textGeneration, .imageTextToText, .anyToAny, .translation]
             case .makePicture: return [.textToImage]
             case .changePicture: return [.imageToImage, .imageTextToImage]
-            case .createPDF: return [.textGeneration]
+            case .createPDF, .makeTestData, .combineFiles: return [.textGeneration]
+            case .summarizePDF: return [.textGeneration, .summarization, .imageTextToText, .anyToAny]
             }
         }
     }
@@ -201,11 +229,21 @@ public struct WorkflowStep: Codable, Identifiable, Hashable, Sendable {
     public var document: WorkflowDocumentOptions
     /// Lets a text model that can think do so before it answers.
     public var thinksFirst: Bool
+    /// The folder or file the step works with, for a step that works with one.
+    public var files: WorkflowFiles
+    /// The test data a step makes.
+    public var data: TestDataOptions
+    /// How a step puts files together.
+    public var combine: CombineOptions
 
     public init(id: UUID = UUID(), kind: Kind, name: String = "", modelPath: String? = nil, modelName: String? = nil, instruction: String? = nil,
                 asksEachTime: Bool = false, texts: [WorkflowSource] = [], pictures: [WorkflowSource] = [],
                 picture: WorkflowPictureOptions = WorkflowPictureOptions(), document: WorkflowDocumentOptions = WorkflowDocumentOptions(),
-                thinksFirst: Bool = false) {
+                thinksFirst: Bool = false, files: WorkflowFiles = WorkflowFiles(), data: TestDataOptions? = nil, combine: CombineOptions = CombineOptions()) {
+        self.files = files
+        // A step that makes test data starts with a table to change. The others carry none.
+        self.data = data ?? (kind == .makeTestData ? .usual : TestDataOptions())
+        self.combine = combine
         self.id = id
         self.kind = kind
         self.name = name
@@ -234,6 +272,9 @@ public struct WorkflowStep: Codable, Identifiable, Hashable, Sendable {
         picture = try container.decodeIfPresent(WorkflowPictureOptions.self, forKey: .picture) ?? WorkflowPictureOptions()
         document = try container.decodeIfPresent(WorkflowDocumentOptions.self, forKey: .document) ?? WorkflowDocumentOptions()
         thinksFirst = try container.decodeIfPresent(Bool.self, forKey: .thinksFirst) ?? false
+        files = try container.decodeIfPresent(WorkflowFiles.self, forKey: .files) ?? WorkflowFiles()
+        data = try container.decodeIfPresent(TestDataOptions.self, forKey: .data) ?? TestDataOptions()
+        combine = try container.decodeIfPresent(CombineOptions.self, forKey: .combine) ?? CombineOptions()
     }
 
     /// The step's own name, or what its kind is called.
@@ -242,11 +283,61 @@ public struct WorkflowStep: Codable, Identifiable, Hashable, Sendable {
         return trimmed.isEmpty ? kind.label : trimmed
     }
 
-    /// Whether the step cannot be done without a model.
-    public var needsModel: Bool { kind != .createPDF }
-    /// Whether a text model does the step.
-    public var usesTextModel: Bool { kind == .writePrompt || kind == .writeText || (kind == .createPDF && modelPath != nil) }
+    /// Whether the step cannot be done without a model. Test data needs one only for values that a model is to think up.
+    public var needsModel: Bool {
+        switch kind {
+        case .createPDF, .combineFiles: return false
+        case .makeTestData: return data.needsModel
+        case .writePrompt, .writeText, .makePicture, .changePicture, .summarizePDF: return true
+        }
+    }
+
+    /// Whether a text model does the step, or a part of it.
+    public var usesTextModel: Bool {
+        switch kind {
+        case .writePrompt, .writeText, .summarizePDF: return true
+        case .createPDF: return modelPath != nil
+        case .makeTestData: return data.needsModel
+        case .combineFiles, .makePicture, .changePicture: return false
+        }
+    }
+
     public var usesImageModel: Bool { kind == .makePicture || kind == .changePicture }
+    /// Whether any model has a part in the step as it is set up.
+    public var usesModel: Bool { usesTextModel || usesImageModel }
+    /// Whether the step is told something in words.
+    public var takesWords: Bool { kind != .makeTestData && kind != .combineFiles }
+}
+
+/// The folder or file a step works with: where test data goes, where the files to combine are, or the PDF to read.
+public struct WorkflowFiles: Codable, Hashable, Sendable {
+    public enum Origin: String, Codable, Sendable {
+        /// Chosen in the step's setup, and the same every time.
+        case chosen
+        /// Chosen each time the workflow is run.
+        case asked
+        /// What an earlier step made: the folder it filled, or its PDF.
+        case step
+    }
+
+    public var origin: Origin
+    /// The folder or file that was chosen in the setup.
+    public var path: String
+    /// The earlier step, when it is that one's.
+    public var stepID: UUID?
+
+    public init(origin: Origin = .chosen, path: String = "", stepID: UUID? = nil) {
+        self.origin = origin
+        self.path = path
+        self.stepID = stepID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        origin = try container.decodeIfPresent(Origin.self, forKey: .origin) ?? .chosen
+        path = try container.decodeIfPresent(String.self, forKey: .path) ?? ""
+        stepID = try container.decodeIfPresent(UUID.self, forKey: .stepID)
+    }
 }
 
 extension WorkflowStep.Kind {
@@ -256,7 +347,8 @@ extension WorkflowStep.Kind {
         case .writePrompt: return "Turn the idea into one detailed picture prompt: the subject, what it is doing, the place, the light and the style."
         case .makePicture, .changePicture: return ""
         case .writeText: return "Write a clear, well-organized text about this, with a title and short sections."
-        case .createPDF: return ""
+        case .createPDF, .makeTestData, .combineFiles: return ""
+        case .summarizePDF: return "Say in a sentence or two what the document is, then give its main points as a short list, and end with anything that has to be done or decided."
         }
     }
 }
@@ -383,7 +475,7 @@ extension WorkflowStep {
         case .makePicture: return .drawing
         // Any model that draws can draw over a picture. Only some can be shown one and keep what is in it.
         case .changePicture: return picture.use == .keep ? .changing : .drawing
-        case .writePrompt, .writeText, .createPDF: return nil
+        case .writePrompt, .writeText, .createPDF, .makeTestData, .combineFiles, .summarizePDF: return nil
         }
     }
 
@@ -460,10 +552,32 @@ extension Workflow {
             return (since.map { [.step($0)] } ?? [], pictures.prefix(1).map { $0 })
         case .createPDF:
             // Prompts are for image models, not for reading, so they are left out unless there is nothing else.
-            let written = steps.prefix(max(0, index)).last { $0.kind == .writeText }.map { WorkflowSource.step($0.id) }
+            let written = steps.prefix(max(0, index)).last { $0.kind == .writeText || $0.kind == .summarizePDF }.map { WorkflowSource.step($0.id) }
             let made = steps.prefix(max(0, index)).last { $0.kind.output == .picture }.map { WorkflowSource.step($0.id) }
             return ([written ?? (made == nil ? texts.first ?? .start : nil)].compactMap { $0 }, [made].compactMap { $0 })
+        case .makeTestData, .combineFiles, .summarizePDF:
+            // These work with files, and are given a folder or a file in place of a text.
+            return ([], [])
         }
+    }
+
+    /// The earlier steps whose files a step at `index` could work with, nearest first: folders that were filled for a step that
+    /// combines files, and PDFs for one that reads them.
+    public func fileSources(for kind: WorkflowStep.Kind, before index: Int) -> [UUID] {
+        steps.prefix(max(0, index)).reversed().filter { earlier in
+            switch kind {
+            case .combineFiles: return earlier.kind.output == .folder
+            case .summarizePDF: return earlier.kind.output == .document
+            default: return false
+            }
+        }.map(\.id)
+    }
+
+    /// Where a new step's files are until the user chooses otherwise: what the nearest earlier step made, when one made the right thing.
+    /// Otherwise a PDF to read is asked for each time, since reading the same one again would be of little use, and a folder is chosen once.
+    public func usualFiles(for kind: WorkflowStep.Kind, at index: Int) -> WorkflowFiles {
+        if let earlier = fileSources(for: kind, before: index).first { return WorkflowFiles(origin: .step, stepID: earlier) }
+        return WorkflowFiles(origin: kind == .summarizePDF ? .asked : .chosen)
     }
 
     /// Adds a step at the end, wired to what comes before it.
@@ -471,6 +585,7 @@ extension Workflow {
     public mutating func append(_ kind: WorkflowStep.Kind) -> WorkflowStep {
         var step = WorkflowStep(kind: kind)
         (step.texts, step.pictures) = usualSources(for: kind, at: steps.count)
+        step.files = usualFiles(for: kind, at: steps.count)
         steps.append(step)
         return step
     }
@@ -482,6 +597,7 @@ extension Workflow {
             steps[index] = WorkflowStep(id: steps[index].id, kind: kind)
         }
         (steps[index].texts, steps[index].pictures) = usualSources(for: kind, at: index)
+        steps[index].files = usualFiles(for: kind, at: index)
     }
 
     public mutating func removeStep(_ id: UUID) {
@@ -504,9 +620,17 @@ extension Workflow {
             let given = usualSources(for: step.kind, at: index)
             return step.texts == given.texts && step.pictures == given.pictures
         }.map(\.element.id))
+        // The same goes for files: a step that took them from where a new one would goes on doing so. A folder chosen by hand is not given up.
+        let usualFiles = Set(steps.enumerated().filter { index, step in
+            let given = usualFiles(for: step.kind, at: index)
+            return step.kind.usesFiles && step.files.origin == given.origin && step.files.stepID == given.stepID && step.files.path.isEmpty
+        }.map(\.element.id))
         change(&steps)
         for (index, step) in steps.enumerated() where usual.contains(step.id) {
             (steps[index].texts, steps[index].pictures) = usualSources(for: step.kind, at: index)
+        }
+        for (index, step) in steps.enumerated() where usualFiles.contains(step.id) {
+            steps[index].files = self.usualFiles(for: step.kind, at: index)
         }
         repairSources()
     }
@@ -523,6 +647,12 @@ extension Workflow {
             steps[index].pictures = pictureSources(before: index).reversed().filter(steps[index].pictures.contains)
             if hadTexts, steps[index].texts.isEmpty { steps[index].texts = usual.texts }
             if hadPictures, steps[index].pictures.isEmpty { steps[index].pictures = usual.pictures }
+            // Files of a step that is gone, comes later or no longer makes any give way to what a new step would be given. A folder that was chosen before is kept.
+            if steps[index].files.origin == .step, !fileSources(for: steps[index].kind, before: index).contains(where: { $0 == steps[index].files.stepID }) {
+                let path = steps[index].files.path
+                steps[index].files = usualFiles(for: steps[index].kind, at: index)
+                steps[index].files.path = path
+            }
         }
     }
 
@@ -539,7 +669,11 @@ extension Workflow {
             guard let last = steps.last else { return .writePrompt }
             return last.kind == .writePrompt && !steps.contains { $0.kind.output == .picture } ? .makePicture : .changePicture
         case .other:
-            return steps.last?.kind == .writeText ? .createPDF : .writeText
+            switch steps.last?.kind {
+            case .writeText, .summarizePDF: return .createPDF
+            case .makeTestData: return .combineFiles
+            default: return .writeText
+            }
         }
     }
 
@@ -560,7 +694,18 @@ extension Workflow {
             return problems
         case .createPDF:
             return step.texts.isEmpty && step.pictures.isEmpty ? ["Choose what goes in the PDF."] : []
+        case .makeTestData:
+            return (isUnplaced(step) ? ["Choose the folder the files go in."] : []) + step.data.problems
+        case .combineFiles:
+            return isUnplaced(step) ? ["Choose the folder the files are in."] : []
+        case .summarizePDF:
+            return isUnplaced(step) ? ["Choose the PDF, or have it asked for each time."] : []
         }
+    }
+
+    /// Whether a step's folder or file was to be chosen in its setup and has not been.
+    private func isUnplaced(_ step: WorkflowStep) -> Bool {
+        step.files.origin == .chosen && step.files.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// A name to start from, made of what the steps do.
@@ -577,6 +722,10 @@ extension Workflow {
             default: return "Picture"
             }
         case .other:
+            let kinds = Set(steps.map(\.kind))
+            if kinds.contains(.makeTestData) { return kinds.contains(.combineFiles) ? "Test Data, Combined" : "Test Data" }
+            if kinds.contains(.combineFiles) { return "Combined Files" }
+            if kinds.contains(.summarizePDF) { return "PDF Summary" }
             if steps.contains(where: { $0.kind == .createPDF }) { return steps.contains { $0.kind.output == .picture } ? "Illustrated PDF" : "Written PDF" }
             return steps.contains { $0.kind.output == .picture } ? "Text and Pictures" : "Writing"
         }

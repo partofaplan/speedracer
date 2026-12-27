@@ -116,7 +116,7 @@ private struct StepStrip: View {
     }
 
     private func detail(_ step: WorkflowStep) -> String {
-        step.modelName ?? (step.needsModel ? "No model yet" : "By SpeedRacer")
+        step.usesModel || step.needsModel ? step.modelName ?? "No model yet" : "By SpeedRacer"
     }
 
     private func chip(_ target: WorkflowCenter.Page, symbol: String, title: String, detail: String, hasProblem: Bool) -> some View {
@@ -256,7 +256,8 @@ private struct GeneralPage: View {
                             .frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(index + 1). \(step.title)")
-                            Text([step.modelName ?? (step.needsModel ? "No model yet" : "Laid out by SpeedRacer"), workflow.sources(of: step)].compactMap { $0 }.joined(separator: " · "))
+                            Text([step.usesModel || step.needsModel ? step.modelName ?? "No model yet" : step.kind == .createPDF ? "Laid out by SpeedRacer" : "Done by SpeedRacer",
+                                  workflow.sources(of: step)].compactMap { $0 }.joined(separator: " · "))
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
@@ -297,6 +298,7 @@ private struct GeneralPage: View {
         if workflow.needsPicture { asked.append("a picture from the gallery") }
         let steps = workflow.askingSteps.map { "“\($0.title)”" }
         if !steps.isEmpty { asked.append("what to tell \(ListFormatter.localizedString(byJoining: steps))") }
+        asked += workflow.placeSteps.map { "\($0.kind == .summarizePDF ? "the PDF" : "the folder") for “\($0.title)”" }
         return asked.isEmpty ? "It asks for nothing when it is run, so it does the same thing each time."
             : "Each time it is run, it asks for \(ListFormatter.localizedString(byJoining: asked))."
     }
@@ -310,6 +312,16 @@ extension Workflow {
             case .start: return "what you type"
             case .startPicture: return "a picture you choose"
             case .step(let id): return index(of: id).map { "step \($0 + 1)" }
+            }
+        }
+        if step.kind.usesFiles {
+            let thing = step.kind == .summarizePDF ? "a PDF" : "a folder"
+            switch step.files.origin {
+            case .asked: return "\(step.kind == .makeTestData ? "into" : "from") \(thing) you choose"
+            case .step: return step.files.stepID.flatMap(index(of:)).map { "from step \($0 + 1)" }
+            case .chosen:
+                guard !step.files.path.isBlank else { return nil }
+                return "\(step.kind == .makeTestData ? "into" : "from") \(WorkflowCenter.short(WorkflowCenter.url(step.files.path).path))"
             }
         }
         return names.isEmpty ? nil : "from " + ListFormatter.localizedString(byJoining: names)
@@ -372,9 +384,13 @@ private struct StepPage: View {
         kindSection
         if step.kind == .changePicture { useSection }
         if step.kind == .createPDF { lookSection }
-        if step.needsModel || step.modelPath != nil { StepModelSection(step: step) }
-        if step.kind != .createPDF || step.modelPath != nil { instructionSection }
-        sourcesSection
+        if step.kind.usesFiles { StepFilesSection(workflow: workflow, index: index) }
+        if step.kind == .makeTestData { TestDataSection(step: step) }
+        if step.kind == .combineFiles { CombineSection(step: step) }
+        // A model that a step was given and has no use for any more is not offered again.
+        if step.needsModel || (step.kind == .createPDF && step.modelPath != nil) { StepModelSection(step: step) }
+        if step.takesWords, step.kind != .createPDF || step.modelPath != nil { instructionSection }
+        if !step.kind.usesFiles { sourcesSection }
         optionsSection
         if !workflow.isBeingSetUp { placeSection }
     }
@@ -505,6 +521,8 @@ private struct StepPage: View {
         case .changePicture: return step.picture.use == .keep && !keepsLook ? "What to change" : "What the picture should show now"
         case .writeText: return "What to write"
         case .createPDF: return "How the page should look"
+        case .summarizePDF: return "How to summarize it"
+        case .makeTestData, .combineFiles: return ""
         }
     }
 
@@ -515,6 +533,8 @@ private struct StepPage: View {
         case .changePicture: return step.picture.use == .keep && !keepsLook ? "For example: make it a rainy evening and add an umbrella" : "For example: the same street in winter, under snow"
         case .writeText: return "For example: a one-page handout for new volunteers, with a checklist at the end"
         case .createPDF: return "Optional, for example: a one-page flyer with a dark green header and two columns"
+        case .summarizePDF: return "Optional, for example: five bullet points for someone who has two minutes"
+        case .makeTestData, .combineFiles: return ""
         }
     }
 
@@ -525,6 +545,8 @@ private struct StepPage: View {
         case .changePicture: return step.texts.isEmpty ? "The model gets this along with the picture." : "Added after the text from the steps below. It can be left empty."
         case .writeText: return "The model gets this along with the texts below. Say how long it should be and who it is for."
         case .createPDF: return "The model gets this along with the text and the names of the pictures."
+        case .summarizePDF: return "The model gets this along with the text of the PDF. A PDF that is too long for the model to read at once is read in parts: the model takes notes on each, and writes the summary from its notes, which takes longer."
+        case .makeTestData, .combineFiles: return ""
         }
     }
 
@@ -559,7 +581,8 @@ private struct StepPage: View {
         case .startPicture: return "A picture you choose when you run it"
         case .step(let id):
             guard let index = workflow.index(of: id) else { return "A step that is gone" }
-            let made = workflow.steps[index].kind.output == .picture ? "picture" : workflow.steps[index].kind == .writePrompt ? "prompt" : "text"
+            let kind = workflow.steps[index].kind
+            let made = kind.output == .picture ? "picture" : kind == .writePrompt ? "prompt" : kind == .summarizePDF ? "summary" : "text"
             return "The \(made) from step \(index + 1), \(workflow.steps[index].title)"
         }
     }
@@ -596,7 +619,7 @@ private struct StepPage: View {
             .accessibilityValue(showsOptions ? "Shown" : "Hidden")
             if showsOptions {
                 switch step.kind {
-                case .writePrompt, .writeText:
+                case .writePrompt, .writeText, .summarizePDF:
                     Toggle("Let the model think first", isOn: binding(\.thinksFirst))
                         .help("Only concerns models that can reason before they answer. It takes several times longer.")
                 case .makePicture, .changePicture: PictureOptions(step: step)
@@ -605,6 +628,7 @@ private struct StepPage: View {
                         ForEach(WorkflowDocumentOptions.Paper.allCases) { Text($0.label).tag($0) }
                     }
                     Toggle("Number the pages", isOn: binding(\.document.numbersPages))
+                case .makeTestData, .combineFiles: EmptyView()
                 }
                 TextField("Name of this step", text: binding(\.name), prompt: Text(step.kind.label))
             }
