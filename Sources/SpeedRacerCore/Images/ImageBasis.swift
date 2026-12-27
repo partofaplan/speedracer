@@ -35,16 +35,35 @@ public struct ImageBasis: Codable, Hashable, Sendable {
     public var use: Use
     /// For `redraw`: how far the new picture may move from the old one, from 0 (not at all) to 1 (entirely).
     public var change: Double
+    /// For `keep` with a model that is shown the picture through helper files (`ImageHelper.likeness`): how firmly the
+    /// new picture is held to the look of the old one, from 0 to 1. A model made for editing takes no such number.
+    public var firmness: Double
 
     public static let usualChange = 0.6
     /// Below this the picture barely changes; above it little of the old one is left.
     public static let changeRange = 0.2...0.9
+    /// What the look was first tried and found good at. See `ImageScript.likeness(at:)`.
+    public static let usualFirmness = 0.7
+    /// Below this little of the look comes through; at 1 the model is held to it nearly to the end.
+    public static let firmnessRange = 0.3...1.0
 
-    public init(pictureID: UUID, use: Use, change: Double = ImageBasis.usualChange) {
+    public init(pictureID: UUID, use: Use, change: Double = ImageBasis.usualChange, firmness: Double = ImageBasis.usualFirmness) {
         self.pictureID = pictureID
         self.use = use
         self.change = min(max(change, Self.changeRange.lowerBound), Self.changeRange.upperBound)
+        self.firmness = min(max(firmness, Self.firmnessRange.lowerBound), Self.firmnessRange.upperBound)
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        // Pictures made before the look could be held more or less firmly were held at the usual.
+        self.init(pictureID: try container.decode(UUID.self, forKey: .pictureID), use: try container.decode(Use.self, forKey: .use),
+                  change: try container.decodeIfPresent(Double.self, forKey: .change) ?? Self.usualChange,
+                  firmness: try container.decodeIfPresent(Double.self, forKey: .firmness) ?? Self.usualFirmness)
+    }
+
+    /// Whether the look is held as firmly as usual.
+    public var hasUsualFirmness: Bool { abs(firmness - Self.usualFirmness) < 0.001 }
 
     /// The use a model of this family can make of the picture: keeping its person and scene where
     /// that was asked for and the family can, drawing over it otherwise. A model made only for
@@ -60,6 +79,8 @@ public struct ImageBasis: Codable, Hashable, Sendable {
         else if !family.keepsPersonAndScene, !(likeness && ImageHelper.likeness.isOffered(for: family)) { basis.use = .redraw }
         // A clip's settings put back for a model that makes pictures: the nearest thing it can do.
         else if family.needsStartingPicture || use == .begin { basis.use = .keep }
+        // Only a model that is shown the picture through helper files can be held to it more or less firmly.
+        if basis.use != .keep || family.keepsPersonAndScene { basis.firmness = Self.usualFirmness }
         return basis
     }
 
@@ -71,6 +92,8 @@ public struct ImageBasis: Codable, Hashable, Sendable {
     /// "kept the person and scene of an earlier picture", for the facts under a picture.
     public var summary: String {
         switch use {
+        case .keep where !hasUsualFirmness:
+            return "kept the person and scene of an earlier picture, firmness \(String(format: "%g", (firmness * 100).rounded() / 100))"
         case .keep: return "kept the person and scene of an earlier picture"
         case .redraw: return "drawn over an earlier picture, change \(String(format: "%g", (change * 100).rounded() / 100))"
         case .begin: return "begins with an earlier picture"

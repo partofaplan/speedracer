@@ -73,14 +73,20 @@ enum PhonePage {
               <select id="length" aria-label="Length of the clip" hidden></select>
             </div>
             <div id="start" hidden>
-              <img id="start-picture" alt="">
-              <span id="start-use"></span>
-              <button id="clear-start" type="button">Clear</button>
+              <div id="start-top">
+                <img id="start-picture" alt="">
+                <span id="start-use"></span>
+                <button id="clear-start" type="button">Clear</button>
+              </div>
+              <select id="start-way" aria-label="How the picture is used" hidden></select>
+              <p id="start-note" class="quiet" hidden></p>
             </div>
             <form id="prompt-form">
               <textarea id="prompt" rows="3" placeholder="Describe the picture"></textarea>
+              <p id="rewrite-note" class="quiet" hidden><span id="rewrite-text"></span> <button id="rewrite-back" type="button" class="link">Put Back What I Typed</button></p>
               <div class="row">
                 <button id="add-photo" type="button">Start From a Photo</button>
+                <button id="rewrite" type="button" hidden>Rewrite</button>
                 <button id="make" type="submit" class="main">Make Picture</button>
               </div>
               <input id="photo" type="file" accept="image/*" hidden>
@@ -182,9 +188,13 @@ enum PhonePage {
         #pictures .scroll { padding-bottom: calc(env(safe-area-inset-bottom) + 16px); }
         #prompt-form { display: flex; flex-direction: column; gap: 8px; padding: 0 12px 10px; }
         #prompt-form .row { margin-top: 0; }
-        #start { display: flex; align-items: center; gap: 10px; margin: 0 12px 8px; padding: 8px; border-radius: 12px; background: var(--card); font-size: 15px; }
+        #start { display: flex; flex-direction: column; gap: 8px; margin: 0 12px 8px; padding: 8px; border-radius: 12px; background: var(--card); font-size: 15px; }
+        #start-top { display: flex; align-items: center; gap: 10px; }
         #start img { width: 48px; height: 48px; object-fit: cover; border-radius: 8px; }
         #start span { flex: 1; }
+        #start .quiet { margin: 0; }
+        #rewrite-note { margin: 0; }
+        button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--tint); font-size: 14px; }
         #job { margin: 0 12px 12px; padding: 12px; border-radius: 14px; background: var(--card); display: flex; flex-direction: column; gap: 8px; }
         #job img { width: 100%; border-radius: 10px; }
         #job p { margin: 0; }
@@ -539,12 +549,22 @@ enum PhonePage {
           if (g.start) {
             $('start-picture').src = '/picture?size=small&id=' + g.start.id;
             $('start-use').textContent = g.start.use;
+            const ways = g.start.ways || [];
+            $('start-way').hidden = !ways.length;
+            if (ways.length) fill($('start-way'), ways, g.start.way, 'How it is used');
+            show($('start-note'), g.start.note);
           }
-          show($('picture-problem'), g.problem || g.error);
+          show($('picture-problem'), g.problem || g.error || rewriteProblem);
           $('make').disabled = !g.canMake;
+          // The chat model rewrites the prompt for the image model, when both are chosen on the Mac or here.
+          $('rewrite').hidden = !g.writer;
+          $('rewrite').textContent = rewriting ? 'Stop' : 'Rewrite';
+          $('rewrite').disabled = !rewriting && !g.canRewrite;
+          $('rewrite').title = g.writer ? g.writer + ' rewrites what you typed the way this image model reads best' : '';
           $('job').hidden = !g.job;
           if (g.job) {
-            $('job-label').textContent = g.job.workflow ? g.job.label + ' (for the workflow ' + g.job.workflow + ')' : g.job.label;
+            const label = g.job.part ? g.job.part + ' · ' + g.job.label : g.job.label;
+            $('job-label').textContent = g.job.workflow ? label + ' (for the workflow ' + g.job.workflow + ')' : label;
             $('job-prompt').textContent = g.job.prompt;
             const bar = $('job-progress');
             if (g.job.fraction === null) bar.removeAttribute('value'); else bar.value = g.job.fraction;
@@ -587,14 +607,16 @@ enum PhonePage {
           const before = gallery && gallery.job;
           try {
             gallery = await call('/api/pictures');
+            takeRewritten();
             drawPictures();
+            if (rewriting) drawRewritten();
             // The picture that was on its way is finished: show it.
             if (asked && before && !gallery.job) {
               asked = false;
               if (!gallery.error && gallery.pictures.length) view(gallery.pictures[0]);
             }
           } catch (error) {}
-          if (tab === 'pictures' && !document.hidden) pictureTimer = setTimeout(refreshPictures, gallery && gallery.job ? 700 : 5000);
+          if (tab === 'pictures' && !document.hidden) pictureTimer = setTimeout(refreshPictures, (gallery && gallery.job) || rewriting ? 700 : 5000);
         }
 
         function view(picture) {
@@ -646,9 +668,70 @@ enum PhonePage {
           const prompt = $('prompt').value.trim();
           if (!prompt) return;
           $('make').disabled = true;
+          rewriteProblem = '';
           asked = await act('/api/pictures/make', { prompt });
         };
         $('stop-picture').onclick = () => act('/api/pictures/stop', {});
+
+        // Having the chat model rewrite the prompt
+
+        let rewriting = null;    // The number of this phone's request for a rewritten prompt, while it is waited for.
+        let rewriteProblem = ''; // Why the last prompt was not rewritten, until something else is asked for.
+        let typedBefore = null;  // What was typed, while the prompt in its place is one the chat model wrote.
+        let rewrittenTo = null;
+
+        function drawRewritten() {
+          const stands = typedBefore !== null && $('prompt').value === rewrittenTo;
+          // While the prompt is waited for, what was typed is kept: nothing stands in its place yet.
+          if (!stands && !rewriting) { typedBefore = null; rewrittenTo = null; }
+          $('rewrite-note').hidden = !stands && !rewriting;
+          $('rewrite-text').textContent = rewriting ? (gallery && gallery.writer || 'The chat model') + ': ' + (gallery && gallery.rewriting || 'Starting') + '…'
+            : stands ? 'Rewritten by ' + (gallery && gallery.writer || 'the chat model') + '.' : '';
+          $('rewrite-back').hidden = !stands;
+        }
+        $('prompt').addEventListener('input', drawRewritten);
+        $('rewrite-back').onclick = () => {
+          if (typedBefore !== null) $('prompt').value = typedBefore;
+          drawRewritten();
+        };
+        $('rewrite').onclick = async () => {
+          if (rewriting) { call('/api/pictures/rewrite/stop', {}).catch(() => {}); return; }
+          // What was typed is rewritten, also when a prompt the chat model wrote stands in its place.
+          const stands = typedBefore !== null && $('prompt').value === rewrittenTo;
+          const typed = (stands ? typedBefore : $('prompt').value).trim();
+          if (!typed) return;
+          $('prompt').value = typed;
+          rewriteProblem = '';
+          show($('picture-problem'), '');
+          try {
+            rewriting = (await call('/api/pictures/rewrite', { prompt: typed })).id;
+            typedBefore = typed;
+            rewrittenTo = null;
+            $('prompt').readOnly = true;
+          } catch (error) {
+            show($('picture-problem'), error.message);
+          }
+          drawRewritten();
+          refreshPictures();
+        };
+
+        // The Mac hands the prompt over with a look at the pictures, under the number of the request.
+        function takeRewritten() {
+          const done = gallery && gallery.rewrite;
+          if (!rewriting || !done || done.id !== rewriting) return;
+          rewriting = null;
+          $('prompt').readOnly = false;
+          if (done.prompt) {
+            rewrittenTo = done.prompt;
+            $('prompt').value = done.prompt;
+          } else {
+            typedBefore = null;
+            rewriteProblem = done.error || '';
+          }
+          drawRewritten();
+          $('rewrite').textContent = 'Rewrite';
+        }
+        $('start-way').onchange = () => { if ($('start-way').value) act('/api/pictures/use', { way: $('start-way').value }); };
 
         // A photo of the phone's own to start from
 

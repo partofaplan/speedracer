@@ -33,11 +33,17 @@ up by hand. Your chats and pictures stay on your Mac.
 - **Make pictures** from a description, then change them: the same person with a hat on, or in a
   new pose in the same room.
 - **Have a chat model write the prompt.** Type what you want in plain words, and the model you chat
-  with rewrites it the way the image model you chose reads best.
+  with rewrites it the way the image model you chose reads best, in one version or three to choose
+  among.
+- **Make several pictures at once**: the same person in five poses from a list, or the same picture
+  with one setting moved a step each time, made one after another while you do something else.
 - **Change a photo of your own** the same way: add it from your Mac or your phone, and say what
   should be different about the people or the scene in it.
 - **Put a person in a pose you choose** with an SDXL model: it keeps the look of the person and the
-  room from one picture, and takes the pose from another.
+  room from one picture, and takes the pose from another, or from your description of it:
+  “sitting on a chair, legs crossed, one hand at her chin”.
+- **Have two models work on one picture**: a model made for editing changes it and keeps the person
+  and the room, then your SDXL model draws lightly over the result for its own look.
 - **Make short video clips** from a description, or from a picture that the clip begins with.
 - **Put models to work one after another.** In a workflow, one model writes a prompt, a second draws
   the picture and a third changes it. Or a model writes a text and SpeedRacer turns it into a PDF.
@@ -46,7 +52,8 @@ up by hand. Your chats and pictures stay on your Mac.
   folder every day, using only the folders and websites you give it. By default it lists the changes
   it wants to make to your files and waits for your OK.
 - **Use it from your phone.** Turn on a page that your phone opens over your home Wi-Fi, and chat
-  or make pictures from the sofa with the models on your Mac.
+  or make pictures from the sofa with the models on your Mac. The chat model rewrites your prompt
+  there too.
 - **Tune the answers**: a system prompt, a style from precise to creative, a cap on reply length,
   and more.
 
@@ -59,7 +66,7 @@ up by hand. Your chats and pictures stay on your Mac.
 - [Chat](#chat)
 - [Find and manage models](#find-and-manage-models)
 - [Settings](#settings)
-- [Make pictures](#make-pictures): [change a picture](#change-a-picture), [start from a photo of your own](#start-from-a-photo-of-your-own), [keep a look and choose the pose with SDXL](#keep-a-look-and-choose-the-pose-with-an-sdxl-model), [make a clip](#make-a-clip), [add-ons](#add-ons)
+- [Make pictures](#make-pictures): [change a picture](#change-a-picture), [have two models work on one picture](#have-two-models-work-on-one-picture), [start from a photo of your own](#start-from-a-photo-of-your-own), [keep a look and choose the pose with SDXL](#keep-a-look-and-choose-the-pose-with-an-sdxl-model), [make a clip](#make-a-clip), [add-ons](#add-ons)
 - [Workflows](#workflows): [set one up](#set-up-a-workflow), [PDFs](#pdfs)
 - [Automations](#automations)
 - [Use it from your phone](#use-it-from-your-phone)
@@ -388,11 +395,38 @@ Return to make the picture.
   the chat model is given the prompt the starting picture was made from, so "now standing by the
   window" is enough from you. Words that your add-ons need are kept.
 - **Put Back What I Typed**, above the prompt, undoes it until you change the prompt.
+- **Three versions to choose among.** Click the arrow beside the wand and choose **Offer 3 Versions
+  to Choose Among** (⇧⌘R), or click **Other Versions** above a prompt that was rewritten. The
+  versions keep what you asked for and differ in what you left open: the framing, the light, the
+  mood. They are listed above the prompt, and what you typed stays in it until you click one.
+  **Other Versions** brings the list back afterward. Asking again always rewrites what you typed,
+  not the version that took its place.
 - **Choose a model in Chat first.** The wand is gray until you have. Any chat model works; a larger
   one keeps closer to what you asked for. It is asked to answer without thinking first.
 - **Memory.** If the chat model and the image model do not fit in memory together, the idle one is
   unloaded for the other and loaded again when it is needed, so rewriting between pictures adds a
   wait. A rewrite waits for a picture that is being made, and a picture waits for a rewrite.
+
+**To make several pictures at once**, click **Several** under the prompt and choose how they
+differ. They are made one after another, each as long as a single picture takes. The canvas says
+which is on its way (“Picture 2 of 5”), each appears in the gallery as it is finished, and the stop
+button (⌘.) stops them all.
+
+- **A picture for each line of a list.** Write what differs, one to a line: “standing by the
+  window”, “sitting on the floor”, “lying on the sofa”. Each line is added to the prompt after a
+  comma and makes one picture. With no prompt, each line is the whole prompt. With a starting
+  picture, every one of them starts from it, which gives you the same person in each. Up to 24
+  lines are taken.
+- **The same picture several times, one thing changed.** Choose what changes and how many pictures
+  there are, from 2 to 8. **Nothing: several tries** makes the same picture from different random
+  noise, to pick the best. **Guidance**, and with a starting picture **Keep**, **Change**, **Hold**
+  or **Finish**, is moved in even steps between the two ends you set, with the same seed for all, so
+  that the setting is all that differs. It is the quick way to find the strength that works.
+- The **Several** button shows how many pictures Return makes, such as **Several (5)**, and stays
+  that way until you choose **One picture** again or quit.
+- **Continue from each new picture** is left alone by a batch: all of its pictures start from the
+  same one.
+- When one of them cannot be made, the ones after it are not begun, and the ones before it are kept.
 
 Every picture is kept in the gallery on the left, newest first, with the prompt, model, seed and
 settings that made it. Under a picture:
@@ -440,6 +474,12 @@ macOS may ask whether SpeedRacer may use a folder such as Pictures or Documents.
      (20 to 90 percent) sets how far it may move from it: the layout and colors carry over, but a
      face drifts further the more change you allow. The less change you allow, the quicker it is,
      since the early steps are skipped. Every model can do this except Qwen Image Edit.
+   - **Edit It First**: two models take turns. A model made for editing changes the picture and
+     keeps the person and the place, then the model you chose draws lightly over the result, so the
+     picture has that model's look. It is offered when the chosen model cannot keep a person by
+     itself, an SDXL or Pony model for one, and a model made for editing is installed with all its
+     parts. Say only what should be different, as with **Keep the Person and Scene**. See
+     [Have two models work on one picture](#have-two-models-work-on-one-picture).
 3. In the box at the bottom, type what you want in place of any earlier prompt, and press Return.
    With **Draw Over It**, describe the whole picture as it should now be, not only the change.
 
@@ -459,6 +499,42 @@ macOS may ask whether SpeedRacer may use a folder such as Pictures or Documents.
   back too.
 - A starting point is always a picture in the gallery: one made there, or a photo you added. It is
   cleared when you quit SpeedRacer, or delete its picture.
+
+### Have two models work on one picture
+
+A model made for editing is good at changing one thing and leaving the rest alone: the same woman
+in the same room, now standing. An SDXL or Pony model has the look you chose it for, but moves the
+furniture when it is only shown a picture. **Edit It First** uses each for what it is good at.
+
+1. Choose the model whose look you want, an SDXL model for example. Click the picture to change,
+   then **Use as Starting Point**.
+2. In the strip above the prompt, choose **Edit It First**. Under the prompt it now says which two
+   models will work, such as “FLUX.2 klein 4B, then RealVisXL V4.0”.
+3. Type what should be different, “the same woman, now standing by the window with one hand on the
+   curtain”, and press Return.
+
+The editing model makes its picture first. It is shown while the second model draws over it, and
+it stays in the gallery beside the finished one, so you can use either.
+
+- **Finish** (20 to 60 percent) sets how far the second model may move from the edited picture. It
+  starts at 35. Lower leaves the edit nearly as it is. Higher gives more of the second model's own
+  look, and lets the face, the hair and small things in the room drift: at 45 percent a patterned
+  pillow came out plain. To see which suits a picture, step **Finish** with
+  [**Several**](#make-a-picture): the picture is edited once, and finished at each strength.
+- **The second model draws the face its own way.** The pose, the clothes and the room are held, but
+  a face comes out as that model draws faces, alike and not identical. When the face matters most,
+  use the edited picture, or a lower **Finish**.
+- **What the second model is told.** It gets your change followed by the description the starting
+  picture was made from, so that it knows the hair is red and the sweater green. A photo you added
+  has no description, and then it gets your change alone; say more in it if colors drift.
+- **Time.** Two models are loaded one after the other. On an M3 Pro, with FLUX.2 klein 4B and an
+  SDXL model, the edit took about 1½ minutes and the finish about 1 minute.
+- When more than one model made for editing is here, **Edited by** in the strip chooses which.
+- The wand writes the prompt for the editing model, since that is the one that reads what you type.
+- A pose is left out while a picture is edited first: a model made for editing cannot be held to
+  one. Say the pose in the prompt.
+- **Continue from each new picture** moves the starting point on to the finished picture. A later
+  change still knows what the picture shows.
 
 ### Start from a photo of your own
 
@@ -517,6 +593,35 @@ Used together, they give you the same person in the same room in a pose you choo
 3. Describe the whole new picture, the pose included: “photo of a red-haired woman in a green
    sweater, standing in a living room, one arm raised, a hand on her hip”. Press Return.
 
+**To describe the pose instead of taking it from a picture**, click **Pose** under the prompt. It is
+there while an SDXL model is chosen.
+
+1. Type how the person stands, sits or lies, “sitting on a chair, legs crossed, one hand at her
+   chin”, and click **Set the Pose**. The model chosen in Chat reads it and sets a jointed figure
+   to it, which is drawn as a stick figure in the shape of your picture.
+2. Look at the figure. Whatever the chat model got wrong, change by hand in the menus beside it:
+   how the body is placed (standing, walking, sitting, kneeling, lying and more), which way the
+   person faces, how much of them the picture shows, the head, and what each arm and each leg
+   does. Right and left are the person's own.
+3. Close the popover. The strip above the prompt shows the figure and your words, with **Change…**
+   to open it again, and **Hold** as for any pose. Say the pose in the prompt as well.
+
+- **What the chat model does.** It only chooses among the words in those menus. SpeedRacer builds
+  the figure from them, so the result is always a body with believable proportions, whichever
+  model you use. A small model picks well for plain poses and can miss on unusual ones, and may
+  mix up left and right: that is what the menus are for.
+- **Without a chat model**, set the figure with the menus alone and click **Use This Pose**.
+- **What it can't say.** One person, in the positions the menus offer. Fingers, an expression and
+  two people together are beyond it: take such a pose from a picture.
+- A picture made this way says so in its details, and **Use Its Prompt and Settings** brings the
+  described pose back.
+
+- **Keep** (30 to 100 percent) sets how firmly the new picture is held to the starting picture's
+  look. It starts at 70. Higher brings back more of the room, the furniture and the clothes, and
+  leaves the prompt less say: without a pose to hold it, a high **Keep** also pulls the person back
+  toward how they stood or sat before. Lower lets the prompt change more, and the room with it. To
+  see which suits a picture, make it at several strengths at once with
+  [**Several**](#make-a-picture).
 - **Hold** (40 to 100 percent) sets how firmly the picture is held to the pose. A little lower can
   look more natural; much lower and the model follows the prompt instead.
 - **The likeness is alike, not identical.** Hair, clothes, colors and the room carry over well. A
@@ -533,8 +638,10 @@ Used together, they give you the same person in the same room in a pose you choo
   held to a pose about a third longer. The engine holds about 3 GB more for each of the two.
 - Add-ons work as usual. A picture made this way says so in its details, and **Use Its Prompt and
   Settings** brings the pose back. The pose is cleared when you quit, or delete its picture.
-- This is in the Images window. The page for your phone has no pose, and in a workflow an SDXL
-  model still draws over a picture.
+- **Elsewhere.** On [the page for your phone](#use-it-from-your-phone) an SDXL model keeps a
+  picture's look as it does here; the pose stays on the Mac. In a [workflow](#the-steps), a step
+  that changes a picture can keep its look with an SDXL model, with a **Keep** slider of its own;
+  workflows have no pose.
 - The files come from Hugging Face (`h94/IP-Adapter` and `xinsir/controlnet-union-sdxl-1.0`, both
   under the Apache 2.0 license). They are listed with the shared parts in Image Models, and are
   deleted with your last SDXL model.
@@ -667,9 +774,9 @@ right-click it in the list and choose **Delete Workflow…**.
 
 | Step | Done by | What it does |
 | --- | --- | --- |
-| **Write a Prompt** | A chat model | Turns a few words into a detailed prompt, written for the image model that will draw it |
+| **Write a Prompt** | A chat model | Turns a few words into a detailed prompt, written for the image model that will draw it. As with [the wand in Images](#make-a-picture), it is told which model that is and how it reads: tags for a Pony model, sentences for FLUX |
 | **Make a Picture** | An image model | Draws a picture from a prompt |
-| **Change a Picture** | An image model | Changes the picture from an earlier step, or one you choose from the gallery when you run it. As in Images, you can [keep its person and scene or draw over it](#change-a-picture) |
+| **Change a Picture** | An image model | Changes the picture from an earlier step, or one you choose from the gallery when you run it. As in Images, you can [keep its person and scene or draw over it](#change-a-picture). An SDXL model with [its likeness files](#keep-a-look-and-choose-the-pose-with-an-sdxl-model) can keep the picture's look: describe the whole new picture, and set **Keep** for how firmly |
 | **Write Text** | A chat model | Writes, rewrites, summarizes or translates |
 | **Create a PDF** | SpeedRacer, or a chat model that designs the page | Puts texts and pictures from earlier steps in a PDF |
 
@@ -838,6 +945,15 @@ one more screen for the app, and the Mac does the work.
   see it take shape, and it lands in the gallery on the Mac too. Tap a picture to see it whole, to
   **Start From This** or to use its prompt again. Touch and hold a picture to save it to
   the phone.
+- **Have the prompt rewritten.** With a chat model chosen, **Rewrite** has it turn what you typed
+  into a prompt for the image model in use, as [the wand](#make-a-picture) does on the Mac.
+  **Put Back What I Typed** undoes it. If the chat model has to be loaded first, this takes a
+  little while; the page says what is going on.
+- **Choose how a starting picture is used.** Under the picture you start from, a menu offers what
+  the chosen model can do with it: **Keep the Person and Scene**, **Draw Over It**, or
+  [**Edit It First**](#have-two-models-work-on-one-picture) with a second model. An SDXL model
+  keeps the picture's look once its likeness files are on the Mac; the page tells you when they
+  are missing.
 - **Photos.** Tap **Start From a Photo** to choose one from the phone's library, or to take one.
   The phone makes it smaller and sends it to the Mac, where it goes in the gallery and becomes the
   starting point for the next picture or clip. See
@@ -903,6 +1019,7 @@ automations and settings stay on the Mac.
 | Option-Return | Start a new line in a picture's prompt |
 | ⌘Return | Send the message, or run the workflow |
 | ⌘R | In Images, have the chat model rewrite the prompt for the image model |
+| ⇧⌘R | In Images, have it write three versions of the prompt to choose among |
 | ⌘. | Stop the answer, picture or workflow being made |
 
 ## Good to know

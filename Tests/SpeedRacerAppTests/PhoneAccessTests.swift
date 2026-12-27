@@ -205,6 +205,122 @@ extension WorkflowCenterTests {
             #expect(app.images.pictures.count == 1 && app.images.lastError == nil)
         }
 
+        @Test func aPhoneHasThePromptRewrittenAndChoosesHowAPictureIsUsed() async throws {
+            let images = app.images
+            let likeness = ImageHelper.likeness.parts(for: .sdxl)
+            defer {
+                engines.release(.writing)
+                engines.release(.drawing)
+                engines.setAnswer("A lighthouse at dusk")
+                images.clearStartingPoint()
+                images.editsFirst = false
+                images.draft = ""
+                images.helperPartsHere = []
+                app.settings.selectedModelPath = nil
+                place.removeParts(of: .flux2Klein4B)
+                for part in likeness {
+                    try? FileManager.default.removeItem(at: part.localURL)
+                    try? FileManager.default.removeItem(at: part.folder)
+                }
+            }
+            /// What became of the request with this number, once the Mac says.
+            func outcome(of number: String) async throws -> [String: Any] {
+                for _ in 0..<200 {
+                    if let done = try await get("/api/pictures").fields["rewrite"] as? [String: Any], done["id"] as? String == number { return done }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                throw EngineError("The Mac never said what became of the prompt.")
+            }
+
+            let painter = try place.addPainter("realPhoto_ponyV04", family: .sdxl)
+            #expect(try await post("/api/pictures/model", ["id": painter.id]).status == 200)
+            images.draft = "typed on the Mac"
+
+            // There is nothing to rewrite with until a chat model is chosen.
+            app.settings.selectedModelPath = nil
+            var state = try await get("/api/pictures").fields
+            #expect(state["writer"] is NSNull && state["canRewrite"] as? Bool == false && state["rewrite"] is NSNull)
+            #expect(try await post("/api/pictures/rewrite", ["prompt": "a harbor"]).status == 409)
+            app.settings.selectedModelPath = try place.addWriter("chat").id
+            state = try await get("/api/pictures").fields
+            #expect(state["writer"] as? String == "chat" && state["canRewrite"] as? Bool == true && state["rewriting"] is NSNull)
+            #expect(try await post("/api/pictures/rewrite", ["prompt": " "]).status == 400)
+
+            // The request is answered at once with its number, and the prompt comes with a later look at the pictures.
+            engines.setAnswer("1girl, red hair, window, photo")
+            engines.hold(.writing)
+            let firstAnswer = try await post("/api/pictures/rewrite", ["prompt": "a red-haired woman by a window"])
+            let first = try #require(firstAnswer.fields["id"] as? String)
+            try await place.until { engines.count("asked chat") == 1 && images.rewrite?.stage == "Writing" }
+            state = try await get("/api/pictures").fields
+            #expect(state["rewriting"] as? String == "Writing" && state["canRewrite"] as? Bool == false && state["rewrite"] is NSNull)
+            #expect(try await post("/api/pictures/rewrite", ["prompt": "another"]).status == 409)
+            engines.release(.writing)
+            var done = try await outcome(of: first)
+            // Written for the image model in use: a Pony model's tags are in front.
+            #expect(done["prompt"] as? String == "score_9, score_8_up, score_7_up, 1girl, red hair, window, photo" && done["error"] == nil)
+            // What is being written in the window on the Mac is left alone.
+            #expect(images.draft == "typed on the Mac" && images.rewritten == nil && images.rewrite == nil)
+            #expect(app.waiting.isEmpty && app.claims.isEmpty && app.chatEngineLoans.isEmpty)
+
+            // Stopped from the phone, there is no prompt and no fault.
+            engines.hold(.writing)
+            let secondAnswer = try await post("/api/pictures/rewrite", ["prompt": "a harbor"])
+            let second = try #require(secondAnswer.fields["id"] as? String)
+            try await place.until { engines.count("asked chat") == 2 && images.rewrite?.stage == "Writing" }
+            #expect(try await post("/api/pictures/rewrite/stop").status == 200)
+            done = try await outcome(of: second)
+            #expect(done["prompt"] == nil && done["error"] == nil && images.rewrite == nil)
+            engines.release(.writing)
+
+            // A starting picture is drawn over by an SDXL model, until its likeness files are on the Mac.
+            let harbor = try place.addPicture("A harbor")
+            #expect(try await post("/api/pictures/start", ["id": harbor.id.uuidString]).status == 200)
+            func start() async throws -> [String: Any] {
+                let fields = try await get("/api/pictures").fields
+                return try #require(fields["start"] as? [String: Any])
+            }
+            func ways(_ start: [String: Any]) -> [String] { (start["ways"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String } }
+            var point = try await start()
+            #expect(point["use"] as? String == "Draws over this picture" && ways(point).isEmpty && (point["note"] as? String)?.contains("likeness files") == true)
+            #expect(try await post("/api/pictures/use", ["way": "keep"]).status == 400)
+
+            for part in likeness {
+                try FileManager.default.createDirectory(at: part.folder, withIntermediateDirectories: true)
+                FileManager.default.createFile(atPath: part.localURL.path, contents: nil)
+                let handle = try FileHandle(forWritingTo: part.localURL)
+                try handle.truncate(atOffset: UInt64(part.bytes))
+                try handle.close()
+                images.helperPartsHere.insert(part.id)
+            }
+            point = try await start()
+            #expect(point["use"] as? String == "Keeps the look of this picture" && ways(point) == ["keep", "redraw"] && point["way"] as? String == "keep")
+            #expect((point["note"] as? String)?.contains("Describe the whole new picture") == true)
+            #expect(try await post("/api/pictures/use", ["way": "redraw"]).status == 200 && images.startingPoint?.use == .redraw)
+            point = try await start()
+            #expect(point["use"] as? String == "Draws over this picture" && point["way"] as? String == "redraw" && point["note"] is NSNull)
+            #expect(try await post("/api/pictures/use", ["way": "editFirst"]).status == 400)
+            #expect(try await post("/api/pictures/use", ["way": "sideways"]).status == 400)
+
+            // With a model made for editing on the Mac, the two can take turns, and the page is told which picture is on its way.
+            try place.addFilmmaker("editor", family: .flux2Klein4B)
+            point = try await start()
+            #expect(ways(point) == ["keep", "redraw", "editFirst"])
+            #expect(try await post("/api/pictures/use", ["way": "editFirst"]).status == 200 && images.editsFirst)
+            point = try await start()
+            #expect(point["use"] as? String == "editor changes this picture, then realPhoto_ponyV04 draws over the result" && point["way"] as? String == "editFirst")
+            engines.hold(.drawing)
+            #expect(try await post("/api/pictures/make", ["prompt": "the same harbor at night"]).status == 200)
+            try await place.until { engines.count("drawing editor") == 1 }
+            let during = try await get("/api/pictures").fields
+            let job = try #require(during["job"] as? [String: Any])
+            #expect((job["part"] as? String)?.hasPrefix("Picture 1 of 2") == true && job["model"] as? String == "editor")
+            engines.release(.drawing)
+            try await place.until { !images.isWorking }
+            #expect(images.lastError == nil && images.pictures.count == 3 && images.pictures.first?.modelName == "realPhoto_ponyV04")
+            #expect(try await post("/api/pictures/use", ["way": "keep"]).status == 200 && !images.editsFirst && images.startingPoint?.use == .keep)
+        }
+
         @Test func aPhoneAddsAPhotoToStartFrom() async throws {
             // A model that only changes pictures, which is the one that cannot do without.
             let editor = try place.addPainter("only-edits", family: .qwenImageEdit)
@@ -526,6 +642,18 @@ extension WorkflowCenterTests {
             try await untilScript(view, "document.getElementById('viewer').open + ' ' + document.getElementById('start').hidden", is: "false false")
             #expect(app.images.startingPoint?.pictureID == app.images.pictures.first?.id)
             try await shoot(view, "17-phone-images")
+
+            // The chat model rewrites what was typed there for the image model, and what was typed can be had back.
+            engines.setAnswer("Prompt: a harbor at night, lit windows, photograph")
+            try await untilScript(view, "document.getElementById('rewrite').hidden + ' ' + document.getElementById('rewrite').disabled", is: "false false")
+            _ = try await script(view, "(document.getElementById('prompt').value = 'a harbor at night', document.getElementById('rewrite').click(), 1)")
+            try await untilScript(view, "document.getElementById('prompt').value + '|' + document.getElementById('rewrite-back').hidden + '|' + document.getElementById('rewrite-text').textContent",
+                                  is: "a harbor at night, lit windows, photograph|false|Rewritten by writer.")
+            #expect(try await script(view, "document.getElementById('prompt').readOnly + ' ' + document.getElementById('rewrite').textContent") == "false Rewrite")
+            try await shoot(view, "17-phone-rewritten")
+            _ = try await script(view, "(document.getElementById('rewrite-back').click(), 1)")
+            #expect(try await script(view, "document.getElementById('prompt').value + '|' + document.getElementById('rewrite-note').hidden") == "a harbor at night|true")
+            _ = try await script(view, "(document.getElementById('prompt').value = '', 1)")
 
             // A photo chosen on the phone is made small there, sent, and started from. This one is drawn in the page, larger than is kept.
             _ = try await script(view, "(document.getElementById('close-viewer').click(), 1)")

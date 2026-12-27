@@ -684,3 +684,112 @@ struct ImageEditorLiveTests {
         await center.delete(model)
     }
 }
+
+/// Has one model edit a picture and another draw over the result, through the app's own state and the real engine,
+/// which loads the two models one after the other. It runs when `SPEEDRACER_HOME`, `SPEEDRACER_IMAGE_MODEL` (the
+/// model that finishes: SDXL or another that does not keep a person by itself), `SPEEDRACER_IMAGE_EDITOR` (a model
+/// made for editing) and `SPEEDRACER_IMAGE_BASE` (a PNG) are set:
+///
+///     SPEEDRACER_HOME=/tmp/sr-live SPEEDRACER_IMAGE_MODEL=/path/to/sdxl.safetensors \
+///         SPEEDRACER_IMAGE_EDITOR=/path/to/flux-2-klein-4b-Q8_0.gguf \
+///         SPEEDRACER_IMAGE_BASE=/path/to/picture.png scripts/test.sh --filter ImageEditFirstLive
+///
+/// The editing model's shared parts must be in the scratch folder's `Image Models/Parts`. `SPEEDRACER_IMAGE_ENGINE`
+/// names an `sd-server` to use, `SPEEDRACER_IMAGE_COPY` a folder to leave the pictures in, and
+/// `SPEEDRACER_IMAGE_BASE_PROMPT` says what the starting picture shows.
+@MainActor
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil
+    && ProcessInfo.processInfo.environment["SPEEDRACER_IMAGE_MODEL"] != nil
+    && ProcessInfo.processInfo.environment["SPEEDRACER_IMAGE_EDITOR"] != nil
+    && ProcessInfo.processInfo.environment["SPEEDRACER_IMAGE_BASE"] != nil), .serialized)
+struct ImageEditFirstLiveTests {
+    private func wait(upTo seconds: Double, until done: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    @Test func editsAPictureWithOneModelAndFinishesItWithAnother() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let state = AppState.shared
+        let center = state.images
+        defer { center.shutDown() }
+
+        if let custom = environment["SPEEDRACER_IMAGE_ENGINE"] {
+            state.settings.images.customEnginePath = custom
+            center.refreshEngineBinary(customPath: custom)
+        } else {
+            await center.installEngine()
+        }
+        #expect(center.engineBinary != nil)
+
+        let folder = AppPaths.imageModels.appendingPathComponent("By Hand", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func install(_ variable: String) throws -> InstalledImageModel {
+            let file = URL(fileURLWithPath: try #require(environment[variable]))
+            let target = folder.appendingPathComponent(file.lastPathComponent)
+            if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.copyItem(at: file, to: target) }
+            state.refreshLibrary()
+            return try #require(center.installed.first { $0.url.lastPathComponent == file.lastPathComponent })
+        }
+        let editor = try install("SPEEDRACER_IMAGE_EDITOR")
+        let model = try install("SPEEDRACER_IMAGE_MODEL")
+        #expect(editor.isReady, "the editing model's shared parts are not in the scratch folder")
+        #expect(editor.spec.family.keepsPersonAndScene && !model.spec.family.keepsPersonAndScene)
+        center.select(model)
+
+        // A picture made earlier, whose prompt says what it shows.
+        let png = try Data(contentsOf: URL(fileURLWithPath: try #require(environment["SPEEDRACER_IMAGE_BASE"])))
+        let size = try #require(ImageBasisPicture.size(of: png))
+        let shows = environment["SPEEDRACER_IMAGE_BASE_PROMPT"] ?? "photo of a woman sitting on a sofa in a living room"
+        let earlier = GeneratedImage(request: ImageRequest(prompt: shows, width: size.width, height: size.height, steps: 25, guidance: 5, seed: 1),
+                                     modelName: model.name, modelPath: model.id, seconds: 100)
+        try center.add(earlier, png: png)
+        center.startFrom(earlier)
+        #expect(center.canEditFirst(model))
+        center.editsFirst = true
+        #expect(center.editor(for: model) == editor)
+        #expect(center.batchSettings(for: model).contains(.finish))
+
+        // One edit, and two finishes of it that move from it by different amounts.
+        center.batchKind = .stepped
+        center.batchSetting = .finish
+        center.batchCount = 2
+        center.setBatchEnds(first: 0.3, last: 0.45, of: .finish)
+        state.settings.images.seed = 77
+        let typed = "the same woman, now standing by the window with one hand on the curtain"
+        let plan = center.plan(typed, for: model)
+        #expect(plan.map(\.model) == [editor, model, model])
+        #expect(plan.map(\.startsFromPlace) == [nil, 1, 1])
+
+        center.generate(typed)
+        #expect(center.job?.part?.label.hasPrefix("Picture 1 of 3") == true)
+        try await wait(upTo: 2400) { !center.isWorking }
+        #expect(center.lastError == nil)
+        #expect(center.pictures.count == 4)
+        let made = Array(center.pictures.prefix(3).reversed())
+        let edit = try #require(made.first)
+        #expect(edit.modelPath == editor.id && edit.request.prompt == typed)
+        #expect(edit.request.basis?.pictureID == earlier.id && edit.request.basis?.use == .keep)
+        for (finish, change) in zip(made.dropFirst(), [0.3, 0.45]) {
+            #expect(finish.modelPath == model.id)
+            #expect(finish.request.basis == ImageBasis(pictureID: edit.id, use: .redraw, change: change))
+            #expect(finish.request.prompt.contains(typed) && finish.request.prompt.contains(shows))
+            #expect((finish.request.width, finish.request.height) == (edit.request.width, edit.request.height))
+        }
+        let files = try made.map { try Data(contentsOf: $0.fileURL) }
+        #expect(Set(files).count == 3 && !files.contains(png))
+        if let copy = environment["SPEEDRACER_IMAGE_COPY"] {
+            let folder = URL(fileURLWithPath: copy, isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (file, name) in zip(files, ["1-edited.png", "2-finished-30.png", "3-finished-45.png"]) { try? file.write(to: folder.appendingPathComponent(name)) }
+        }
+        // What the finished picture shows is still known, for the next change to it.
+        #expect(center.description(of: try #require(made.last)) == shows)
+
+        // The copies are taken away by hand. Deleting the models as the app does would take the shared parts with them,
+        // which were put in the scratch folder for this and are wanted for the next run.
+        center.clearStartingPoint()
+        for copy in [model, editor] { try? FileManager.default.removeItem(at: copy.url) }
+        state.refreshLibrary()
+    }
+}

@@ -276,9 +276,13 @@ public struct WorkflowPictureOptions: Codable, Hashable, Sendable {
     public var use: ImageBasis.Use
     /// For drawing over a picture: how far the new one may move from it.
     public var change: Double
+    /// For a model that keeps a picture's look through its likeness files: how firmly it is held to it.
+    public var firmness: Double
 
     public init(shape: ImageShape? = nil, steps: Int? = nil, guidance: Double? = nil, negativePrompt: String = "", seed: Int? = nil,
-                addOns: [ImageAddOnUse] = [], use: ImageBasis.Use = .keep, change: Double = ImageBasis.usualChange) {
+                addOns: [ImageAddOnUse] = [], use: ImageBasis.Use = .keep, change: Double = ImageBasis.usualChange,
+                firmness: Double = ImageBasis.usualFirmness) {
+        self.firmness = firmness
         self.shape = shape
         self.steps = steps
         self.guidance = guidance
@@ -299,6 +303,7 @@ public struct WorkflowPictureOptions: Codable, Hashable, Sendable {
         addOns = try container.decodeIfPresent([ImageAddOnUse].self, forKey: .addOns) ?? []
         use = try container.decodeIfPresent(ImageBasis.Use.self, forKey: .use) ?? .keep
         change = try container.decodeIfPresent(Double.self, forKey: .change) ?? ImageBasis.usualChange
+        firmness = try container.decodeIfPresent(Double.self, forKey: .firmness) ?? ImageBasis.usualFirmness
     }
 
     /// These options in the form the Images window keeps its own in, which is what a request is built from.
@@ -383,20 +388,41 @@ extension WorkflowStep {
     }
 
     /// Whether an image model of this family can do the step.
-    public func suits(_ family: ImageFamily) -> Bool { purpose?.suits(family) ?? false }
+    public func suits(_ family: ImageFamily) -> Bool {
+        // A family that keeps a picture's look through helper files can do so once those are on this Mac.
+        if kind == .changePicture, picture.use == .keep, ImageHelper.likeness.isReady(for: family) { return true }
+        return purpose?.suits(family) ?? false
+    }
 
     /// Whether the picture that is changed is shown to the model, which keeps its person and scene, and not drawn over.
     public func keepsPicture(with family: ImageFamily?) -> Bool {
         guard kind == .changePicture else { return false }
         guard let family else { return picture.use == .keep }
-        return ImageBasis(pictureID: id, use: picture.use).resolved(for: family).use == .keep
+        return basis(from: id, for: family).use == .keep
+    }
+
+    /// Whether the model keeps the picture through its likeness files. It is then shown the picture for its look only,
+    /// and has to be told the whole of the new one, where a model made for editing is told what to change.
+    public func keepsLook(with family: ImageFamily?) -> Bool {
+        guard let family else { return false }
+        return keepsPicture(with: family) && !family.keepsPersonAndScene
+    }
+
+    /// How a picture is started from, as a model of a family on this Mac can do it.
+    func basis(from pictureID: UUID, for family: ImageFamily) -> ImageBasis {
+        ImageBasis(pictureID: pictureID, use: picture.use, change: picture.change, firmness: picture.firmness).resolvedForThisMac(family)
+    }
+
+    /// What the prompt for the step's picture is for, in the terms a chat model is told of it.
+    public func promptPurpose(with family: ImageFamily) -> ImagePromptWriter.Purpose {
+        ImagePromptWriter.purpose(basis: kind == .changePicture ? basis(from: id, for: family) : nil, family: family)
     }
 
     /// The picture the step asks a model for. `source` is the one it changes, for a step that changes one.
     ///
     /// Everything comes from the step's own options. What is set in the Images window has no part in it.
     public func pictureRequest(prompt: String, for model: InstalledImageModel, source: GeneratedImage? = nil, addOns: [ImageAddOnUse] = []) -> ImageRequest {
-        let basis = source.map { ImageBasis(pictureID: $0.id, use: picture.use, change: picture.change).resolved(for: model.spec.family) }
+        let basis = source.map { basis(from: $0.id, for: model.spec.family) }
         let same = source.map { ImageShape.nearest(toWidth: $0.request.width, height: $0.request.height) }
         // A picture drawn over another has to have its proportions. One that is only shown it can have any, and has the same unless told otherwise.
         let shape = (basis?.use == .redraw ? same : picture.shape ?? same) ?? .square

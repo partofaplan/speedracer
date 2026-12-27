@@ -111,4 +111,32 @@ import Testing
         #expect(Writer.prompt(from: "A fox, red, sits. A fox, red, sleeps.", style: .sentences, purpose: .drawing) == "A fox, red, sits. A fox, red, sleeps.")
         #expect(Writer.prompt(from: "Make it night, and keep the lamp, and keep the lamp.", style: .phrases, purpose: .changing) == "Make it night, and keep the lamp, and keep the lamp.")
     }
+
+    @Test func severalVersionsAreAskedForAndReadFromTheAnswer() {
+        let one = ImagePromptWriter.system(modelName: "m", family: .sdxl, style: .phrases, purpose: .drawing)
+        let three = ImagePromptWriter.system(modelName: "m", family: .sdxl, style: .phrases, purpose: .drawing, versions: 3)
+        #expect(one.contains("no second version") && !one.contains("versions of the prompt"))
+        #expect(three.contains("Write 3 versions of the prompt") && three.contains("Number them 1., 2., 3.") && !three.contains("no second version"))
+        // Everything else it is told is the same.
+        #expect(three.components(separatedBy: "\n\n").dropLast() == one.components(separatedBy: "\n\n").dropLast())
+
+        func read(_ answer: String, _ style: ImagePromptWriter.Style = .phrases) -> [String] {
+            ImagePromptWriter.prompts(from: answer, style: style, purpose: .drawing)
+        }
+        #expect(read("1. a harbor at dawn, calm sea, photograph\n2. a harbor at dusk, lit windows, photograph\n3. a harbor in fog, photograph")
+            == ["a harbor at dawn, calm sea, photograph", "a harbor at dusk, lit windows, photograph", "a harbor in fog, photograph"])
+        // Titles, marks and words to the reader around them are taken off, and a paragraph that runs over lines is kept whole.
+        #expect(read("<think>three, then</think>Sure, here are three versions:\n\n**Version 1:**\nA harbor at dawn.\nThe sea is calm.\n\n**Version 2:** \"A harbor at dusk.\"\n\n3) A harbor in fog.\n\nLet me know which you like!", .sentences)
+            == ["A harbor at dawn. The sea is calm.", "A harbor at dusk.", "A harbor in fog."])
+        // One said twice is offered once, and no more are taken than are ever asked for.
+        #expect(read("1. a harbor\n2. A Harbor\n3. a pier") == ["a harbor", "a pier"])
+        #expect(read((1...6).map { "\($0). harbor \($0)" }.joined(separator: "\n")).count == ImagePromptWriter.mostVersions)
+        // Tags that begin with a number are not taken for the start of a version.
+        #expect(read("1girl, red hair, window\n2girls would be wrong") == ["1girl, red hair, window 2girls would be wrong"])
+        #expect(read("a harbor at dawn, photograph") == ["a harbor at dawn, photograph"])
+        #expect(read("") == [])
+        // A Pony model's versions each begin with its tags.
+        #expect(read("1. 1girl, window\n2. score_9, score_8_up, score_7_up, 1girl, door", .ponyTags)
+            == ["score_9, score_8_up, score_7_up, 1girl, window", "score_9, score_8_up, score_7_up, 1girl, door"])
+    }
 }

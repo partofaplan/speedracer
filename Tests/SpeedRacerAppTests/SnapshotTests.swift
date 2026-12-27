@@ -10,8 +10,10 @@ import Testing
 /// Runs only when asked: `SPEEDRACER_SNAPSHOT_DIR=/some/folder scripts/test.sh`. Set
 /// `SPEEDRACER_HOME` too, to render a prepared data folder instead of your real one.
 /// The repository views fetch from the network, as they do in the app.
+///
+/// One at a time: they all show the app's one state, and side by side each would draw what another had set up.
 @MainActor
-@Suite(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_SNAPSHOT_DIR"] != nil))
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_SNAPSHOT_DIR"] != nil))
 struct SnapshotTests {
     private let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SPEEDRACER_SNAPSHOT_DIR"] ?? NSTemporaryDirectory())
 
@@ -662,6 +664,147 @@ struct SnapshotTests {
         (state.settings, center.engineBinary, center.startingPoint, center.selectedPictureID) = (before.settings, before.engine, before.start, before.selected)
     }
 
+    /// The Images window with a picture that one model edits before another draws over it, and with several pictures asked for at once.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderBatches() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared, center = state.images
+        let before = (settings: state.settings, engine: center.engineBinary, start: center.startingPoint, selected: center.selectedPictureID)
+        func placeholder(at url: URL, bytes: Int64) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(bytes))
+            try handle.close()
+        }
+        let painterSpec = ImageModelSpec(bytes: 6_940_000_000, family: .sdxl, precision: "fp16")
+        let painterPath = "A Batch Test - sdxl/realPhoto_ponyV04.safetensors"
+        let painterFile = AppPaths.imageModels.appendingPathComponent(painterPath)
+        try placeholder(at: painterFile, bytes: painterSpec.bytes)
+        ImageLibrary.record(ImageDownloadRecord(name: "realPhoto_ponyV04", source: "Hugging Face", spec: painterSpec), forRelativePath: painterPath)
+        let editorSpec = ImageModelSpec(bytes: 4_300_000_000, family: .flux2Klein4B, precision: "Q8_0")
+        let editorPath = "A Batch Test - klein/flux-2-klein-4b-Q8_0.gguf"
+        let editorFile = AppPaths.imageModels.appendingPathComponent(editorPath)
+        try placeholder(at: editorFile, bytes: editorSpec.bytes)
+        ImageLibrary.record(ImageDownloadRecord(name: "FLUX.2 klein 4B", source: "Hugging Face", spec: editorSpec), forRelativePath: editorPath)
+        let parts = ImageFamily.flux2Klein4B.companions
+        let hadParts = parts.filter(\.isOnDisk).map(\.id)
+        for part in parts where !part.isOnDisk { try placeholder(at: part.localURL, bytes: part.bytes) }
+        state.refreshLibrary()
+        func tidy() {
+            (center.editsFirst, center.batchKind, center.batchLines, center.batchSetting, center.draft) = (false, .one, "", .seed, "")
+            center.showJob(nil)
+        }
+        defer {
+            try? FileManager.default.removeItem(at: painterFile.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: editorFile.deletingLastPathComponent())
+            for part in parts where !hadParts.contains(part.id) { try? FileManager.default.removeItem(at: part.localURL) }
+            tidy()
+            state.refreshLibrary()
+        }
+        let painter = try #require(center.installed.first { $0.id == painterFile.path })
+        let editor = try #require(center.installed.first { $0.id == editorFile.path })
+        if center.engineBinary == nil { center.engineBinary = EngineBinary(url: URL(fileURLWithPath: "/usr/bin/true"), origin: .custom, version: nil) }
+        try seedPictures()
+        center.select(painter)
+        center.clearPose()
+        let person = try #require(center.pictures.first { !$0.isClip })
+        center.selectedPictureID = person.id
+        center.startFrom(person)
+
+        // Edited first by the model made for editing, then drawn over by the chosen one.
+        center.editsFirst = true
+        #expect(center.editor(for: painter)?.id == editor.id)
+        center.draft = "now standing by the window, one hand on the frame"
+        try await render(window(.images), width: 1120, height: 760, name: "65-edit-first")
+        try await render(window(.images), width: 1120, height: 760, name: "65-edit-first-dark", appearance: .darkAqua)
+        try await render(window(.images), width: 900, height: 600, name: "65-edit-first-small-window")
+
+        // Several at once: a list, and a setting moved in steps.
+        center.batchKind = .lines
+        center.batchLines = "standing by the window\nsitting on the floor with a book\nlying on the sofa\nreaching for the top shelf"
+        center.draft = "the same woman, now"
+        try await render(ImageBatchOptions(model: painter), width: 360, height: 400, name: "66-batch-lines")
+        try await render(window(.images), width: 1120, height: 760, name: "66-batch-window")
+        center.batchKind = .stepped
+        center.batchSetting = .finish
+        try await render(ImageBatchOptions(model: painter), width: 360, height: 400, name: "66-batch-stepped")
+        try await render(ImageBatchOptions(model: painter), width: 360, height: 400, name: "66-batch-stepped-dark", appearance: .darkAqua)
+        center.batchSetting = .seed
+        try await render(ImageBatchOptions(model: painter), width: 360, height: 300, name: "66-batch-tries")
+        center.batchKind = .one
+        try await render(ImageBatchOptions(model: painter), width: 360, height: 140, name: "66-batch-one")
+
+        // One of several on its way.
+        var request = center.request(prompt: "the same woman, now sitting on the floor with a book", for: editor)
+        request.basis = ImageBasis(pictureID: person.id, use: .keep)
+        center.showJob(ImageCenter.Job(request: request, modelName: editor.name, progress: ImageProgress(stage: .drawing(step: 3, of: 4)),
+                                       part: ImageCenter.Part(place: 2, count: 8, note: "\(editor.name) changes the picture")))
+        try await render(window(.images), width: 1120, height: 760, name: "66-batch-being-made")
+        tidy()
+
+        (state.settings, center.engineBinary, center.startingPoint, center.selectedPictureID) = (before.settings, before.engine, before.start, before.selected)
+    }
+
+    /// A pose put in words: the editor behind the Pose button, and the strip above the prompt once the figure is set.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderDescribedPose() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared, center = state.images
+        let before = (settings: state.settings, engine: center.engineBinary, start: center.startingPoint, selected: center.selectedPictureID, helpers: center.helperPartsHere)
+        let spec = ImageModelSpec(bytes: 6_940_000_000, family: .sdxl, precision: "fp16")
+        let relative = "A Pose Test - sdxl/realPhoto_ponyV04.safetensors"
+        let file = AppPaths.imageModels.appendingPathComponent(relative)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: file.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.truncate(atOffset: UInt64(spec.bytes))
+        try handle.close()
+        ImageLibrary.record(ImageDownloadRecord(name: "realPhoto_ponyV04", source: "Hugging Face", spec: spec), forRelativePath: relative)
+        state.refreshLibrary()
+        defer {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            center.clearPose()
+            center.poseError = nil
+            center.draft = ""
+            center.helperPartsHere = before.helpers
+            state.refreshLibrary()
+            (state.settings, center.engineBinary, center.startingPoint, center.selectedPictureID) = (before.settings, before.engine, before.start, before.selected)
+        }
+        let painter = try #require(center.installed.first { $0.id == file.path })
+        if center.engineBinary == nil { center.engineBinary = EngineBinary(url: URL(fileURLWithPath: "/usr/bin/true"), origin: .custom, version: nil) }
+        try seedPictures()
+        center.select(painter)
+        center.clearStartingPoint()
+        center.clearPose()
+        // The pose files count as here, so that the strip shows how firmly the pose is held.
+        for part in ImageHelper.pose.parts(for: .sdxl) { center.helperPartsHere.insert(part.id) }
+        state.settings.images.shape = .portrait
+
+        // Before anything is described: the figure stands, dimmed, with the menus to set it by hand.
+        try await render(PoseEditor(model: painter), width: 470, height: 400, name: "67-pose-editor-empty")
+        try await render(window(.images), width: 1120, height: 760, name: "67-pose-button")
+
+        // Set from words.
+        center.setPose(PoseDescription(body: .sitting, facing: .frontLeft, leftArm: .toFace, rightLeg: .crossed),
+                       words: "sitting on a chair, legs crossed, one hand at her chin")
+        center.draft = "photo of a woman in a grey suit sitting on a wooden chair, legs crossed, one hand at her chin, studio"
+        try await render(PoseEditor(model: painter), width: 470, height: 400, name: "67-pose-editor")
+        try await render(PoseEditor(model: painter), width: 470, height: 400, name: "67-pose-editor-dark", appearance: .darkAqua)
+        try await render(window(.images), width: 1120, height: 760, name: "67-pose-described")
+        try await render(window(.images), width: 900, height: 600, name: "67-pose-described-small-window")
+
+        // The chat model's answer had no pose in it.
+        center.poseError = "The pose was not set: Qwen3 4B did not answer with a pose. Try again, say it another way, or set the pose by hand."
+        try await render(PoseEditor(model: painter), width: 470, height: 420, name: "67-pose-editor-error")
+        center.poseError = nil
+
+        // Set by hand, lying down, in a wide picture.
+        state.settings.images.shape = .landscape
+        center.clearPose()
+        center.setPose(PoseDescription(body: .lyingSide, rightArm: .proppingHead, leftArm: .inLap, leftLeg: .bent))
+        try await render(PoseEditor(model: painter), width: 470, height: 400, name: "67-pose-editor-lying")
+        try await render(window(.images), width: 1120, height: 760, name: "67-pose-by-hand")
+    }
+
     /// The Images window while the chat model rewrites a prompt for the image model, and with the prompt it wrote.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderPromptRewrite() async throws {
         _ = NSApplication.shared
@@ -719,6 +862,24 @@ struct SnapshotTests {
         try await render(window(.images), width: 1120, height: 760, name: "63-prompt-rewritten")
         try await render(window(.images), width: 1120, height: 760, name: "63-prompt-rewritten-dark", appearance: .darkAqua)
         try await render(window(.images), width: 900, height: 600, name: "63-prompt-rewritten-small-window")
+        center.putBackDraft()
+
+        // Several versions to choose among: laid out above the prompt, with what was typed still in it.
+        center.scriptedPromptWriter = { _ in
+            """
+            1. 1girl, solo, long red hair, green turtleneck sweater, sitting on sofa, reading book, living room, evening, warm lamp light, photo, realistic
+            2. 1girl, solo, red hair, green turtleneck, curled up on sofa, open book, window behind, blue dusk light, lamp glow, close-up, photo, realistic
+            3. 1girl, solo, red hair in a bun, green turtleneck, lying on sofa, reading, blanket, bookshelf, evening, soft shadows, wide shot, photo, realistic
+            """
+        }
+        center.rewriteDraft(versions: ImageCenter.versionCount)
+        for _ in 0..<100 where center.rewrite != nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(center.offersVersions)
+        try await render(window(.images), width: 1120, height: 760, name: "64-prompt-versions")
+        try await render(window(.images), width: 1120, height: 760, name: "64-prompt-versions-dark", appearance: .darkAqua)
+        try await render(window(.images), width: 900, height: 600, name: "64-prompt-versions-small-window")
+        center.choose(version: 1)
+        try await render(window(.images), width: 1120, height: 760, name: "64-prompt-version-chosen")
         center.putBackDraft()
         center.draft = ""
 

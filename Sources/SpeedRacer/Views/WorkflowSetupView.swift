@@ -430,13 +430,36 @@ private struct StepPage: View {
                             .frame(width: 40, alignment: .trailing)
                     }
                 }
+            } else if keepsLook {
+                LabeledContent("Keep") {
+                    HStack {
+                        Slider(value: binding(\.picture.firmness), in: ImageBasis.firmnessRange, step: 0.05)
+                        Text("\(Int((step.picture.firmness * 100).rounded()))%")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 40, alignment: .trailing)
+                    }
+                }
             }
         } footer: {
-            Text(step.picture.use == .keep
-                ? "The model is shown the picture and draws a new one with the same person and place. Say what should be different. Only models made for editing can do this."
-                : "The new picture is drawn over the old one, whose layout and colors carry over. A person's face is not held, and little is left of the picture when the change is large. Most image models can do this.")
+            Text(useExplanation)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// True when the step's model keeps a picture's look through its likeness files, as an SDXL model does.
+    private var keepsLook: Bool {
+        step.keepsLook(with: state.workflows.imageModel(for: step)?.spec.family)
+    }
+
+    private var useExplanation: String {
+        if keepsLook {
+            return "\(state.workflows.imageModel(for: step)?.name ?? "The model") is shown the picture and draws a new one with its look: the person, the clothes and the place, "
+                + "alike and not identical. Describe the whole new picture. Keep sets how firmly it is held to the look."
+        }
+        return step.picture.use == .keep
+            ? "The model is shown the picture and draws a new one with the same person and place. Say what should be different. Models made for editing can do this, and SDXL models once their likeness files are on this Mac."
+            : "The new picture is drawn over the old one, whose layout and colors carry over. A person's face is not held, and little is left of the picture when the change is large. Most image models can do this."
     }
 
     private var lookSection: some View {
@@ -479,7 +502,7 @@ private struct StepPage: View {
         switch step.kind {
         case .writePrompt: return "What to tell the model"
         case .makePicture: return "Words to add to the prompt"
-        case .changePicture: return step.picture.use == .keep ? "What to change" : "What the picture should show now"
+        case .changePicture: return step.picture.use == .keep && !keepsLook ? "What to change" : "What the picture should show now"
         case .writeText: return "What to write"
         case .createPDF: return "How the page should look"
         }
@@ -489,7 +512,7 @@ private struct StepPage: View {
         switch step.kind {
         case .writePrompt: return "Turn the idea into one detailed picture prompt"
         case .makePicture: return step.texts.isEmpty ? "For example: a lighthouse at dusk, oil painting" : "Optional, for example: oil painting, soft light"
-        case .changePicture: return step.picture.use == .keep ? "For example: make it a rainy evening and add an umbrella" : "For example: the same street in winter, under snow"
+        case .changePicture: return step.picture.use == .keep && !keepsLook ? "For example: make it a rainy evening and add an umbrella" : "For example: the same street in winter, under snow"
         case .writeText: return "For example: a one-page handout for new volunteers, with a checklist at the end"
         case .createPDF: return "Optional, for example: a one-page flyer with a dark green header and two columns"
         }

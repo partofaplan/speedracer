@@ -278,6 +278,12 @@ private struct JobView: View {
                 Text(state.waiting[.picture]?.waiting ?? job.progress.label(isClip: job.request.isClip))
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
+                if let part = job.part {
+                    Text(part.label)
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 if let workflow = job.workflowName {
                     Label("For the workflow “\(workflow)”", systemImage: workflowSymbol)
                         .font(.callout)
@@ -507,6 +513,8 @@ private struct ImageComposer: View {
     @FocusState private var promptFocused: Bool
     @ViewState private var showsOptions = false
     @ViewState private var showsAddOns = false
+    @ViewState private var showsBatch = false
+    @ViewState private var showsPose = false
 
     var body: some View {
         @Bindable var state = state
@@ -515,8 +523,11 @@ private struct ImageComposer: View {
             if let model = state.selectedImageModel, let picture = center.startingPicture, let basis = center.basis(for: model) {
                 StartingPointStrip(picture: picture, basis: basis, model: model)
             }
-            if let guide = center.poseGuide, let picture = center.posePicture {
-                PoseStrip(picture: picture, pose: guide, model: state.selectedImageModel)
+            if let guide = center.poseGuide, guide.described != nil || center.posePicture != nil {
+                PoseStrip(picture: center.posePicture, pose: guide, model: state.selectedImageModel) { showsPose = true }
+            }
+            if center.offersVersions, let rewritten = center.rewritten {
+                PromptVersions(rewritten: rewritten)
             }
             if center.showsRewritten, let rewritten = center.rewritten {
                 HStack(spacing: 6) {
@@ -527,6 +538,13 @@ private struct ImageComposer: View {
                     Button("Put Back What I Typed", action: center.putBackDraft)
                         .buttonStyle(.link)
                         .help("“\(rewritten.typed.trimmingCharacters(in: .whitespacesAndNewlines))”")
+                    Button("Other Versions") {
+                        if rewritten.versions.count > 1 { center.showVersions() } else { center.rewriteDraft(versions: ImageCenter.versionCount) }
+                    }
+                    .buttonStyle(.link)
+                    .disabled(rewritten.versions.count < 2 && !center.canRewrite)
+                    .help(rewritten.versions.count > 1 ? "Choose among the versions that \(rewritten.writerName) wrote"
+                          : "Have \(rewritten.writerName) write \(ImageCenter.versionCount) versions of what you typed, to choose among (⇧⌘R)")
                     Spacer(minLength: 0)
                 }
                 .font(.caption)
@@ -565,16 +583,36 @@ private struct ImageComposer: View {
                     .help("Stop rewriting the prompt")
                     .accessibilityLabel("Stop Rewriting the Prompt")
                 } else {
-                    Button(action: center.rewriteDraft) {
-                        Image(systemName: "wand.and.stars").font(.system(size: 19))
+                    // A click rewrites the prompt. The arrow beside the wand has the other way: several versions to choose among.
+                    Menu {
+                        Button("Rewrite the Prompt") { center.rewriteDraft() }
+                        Button("Offer \(ImageCenter.versionCount) Versions to Choose Among") { center.rewriteDraft(versions: ImageCenter.versionCount) }
+                    } label: {
+                        Image(systemName: "wand.and.stars")
+                    } primaryAction: {
+                        center.rewriteDraft()
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(canRewrite ? AnyShapeStyle(.secondary) : AnyShapeStyle(.quaternary))
+                    .menuStyle(.borderlessButton)
+                    .controlSize(.large)
+                    .imageScale(.large)
+                    .fixedSize()
                     .disabled(!canRewrite)
                     .padding(.bottom, 6)
-                    .keyboardShortcut("r", modifiers: .command)
                     .help(rewriteHelp)
                     .accessibilityLabel("Rewrite the Prompt for This Model")
+                    // The keys work whether or not the menu has been opened.
+                    .background {
+                        Group {
+                            Button("Rewrite the Prompt") { center.rewriteDraft() }
+                                .keyboardShortcut("r", modifiers: .command)
+                            Button("Offer Versions of the Prompt") { center.rewriteDraft(versions: ImageCenter.versionCount) }
+                                .keyboardShortcut("r", modifiers: [.command, .shift])
+                        }
+                        .disabled(!canRewrite)
+                        .opacity(0)
+                        .frame(width: 0, height: 0)
+                        .accessibilityHidden(true)
+                    }
                 }
 
                 if center.shownJob != nil {
@@ -593,58 +631,25 @@ private struct ImageComposer: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(canGenerate ? Color.accentColor : Color.secondary.opacity(0.5))
                     .disabled(!canGenerate)
-                    .help("Make the \(product) (Return). Option-Return adds a line.")
+                    .help(pictureCount > 1 ? "Make the \(pictureCount) \(product)s, one after another (Return). Option-Return adds a line."
+                          : "Make the \(product) (Return). Option-Return adds a line.")
                 }
             }
-            HStack(spacing: 10) {
-                ImageModelPicker()
-
-                Picker("Shape", selection: lockedShape.map { Binding.constant($0) } ?? $state.settings.images.shape) {
-                    ForEach(ImageShape.allCases) { shape in
-                        Text(shapeLabel(shape)).tag(shape)
-                    }
+            // Side by side while there is room. Then the line of text goes under the buttons, and in a narrow window
+            // the buttons keep only their pictures, so that none of them is cut to "…".
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    tools(named: true)
+                    footer(cut: false)
                 }
-                .labelsHidden()
-                .fixedSize()
-                .disabled(lockedShape != nil)
-                .help(lockedShape == nil ? "The \(product)'s proportions" : "A \(product) that starts from a picture keeps that picture's proportions")
-
-                if makesClips {
-                    Picker("Length", selection: $state.settings.images.clipSeconds) {
-                        ForEach(ClipLength.choices, id: \.self) { seconds in
-                            Text(ClipLength.label(seconds: seconds)).tag(seconds)
-                        }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
-                    .help("How long the clip is. Each second takes about as long to make as the last, and a little more.")
+                VStack(alignment: .leading, spacing: 6) {
+                    tools(named: true).frame(maxWidth: .infinity, alignment: .leading)
+                    if footers.last?.isEmpty == false { footer(cut: false) }
                 }
-
-                Button {
-                    showsOptions.toggle()
-                } label: {
-                    Label(optionsLabel, systemImage: "slider.horizontal.3")
+                VStack(alignment: .leading, spacing: 6) {
+                    tools(named: false).frame(maxWidth: .infinity, alignment: .leading)
+                    if footers.last?.isEmpty == false { footer(cut: true) }
                 }
-                .popover(isPresented: $showsOptions, arrowEdge: .top) { ImageOptions() }
-                .help("Steps, guidance, seed, and what to leave out")
-
-                Button {
-                    showsAddOns.toggle()
-                } label: {
-                    Label(addOnsLabel, systemImage: "puzzlepiece.extension")
-                }
-                .popover(isPresented: $showsAddOns, arrowEdge: .top) {
-                    if let model = state.selectedImageModel { ImageAddOnsPopover(model: model) }
-                }
-                .disabled(state.selectedImageModel?.spec.family.hasAddOns != true)
-                .help(makesClips ? "There are no add-ons for the models that make clips" : "Styles and looks to draw with, from the add-ons that fit this model")
-
-                Text(footer)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .controlSize(.small)
         }
@@ -660,9 +665,114 @@ private struct ImageComposer: View {
         .onChange(of: center.rewrite == nil) { if center.rewrite == nil { promptFocused = true } }
     }
 
+    /// The model, the shape and the buttons under the prompt, at the width they need. Without names, a button shows
+    /// its picture and the count it carries, if any.
+    private func tools(named: Bool) -> some View {
+        @Bindable var state = state
+        return HStack(spacing: 10) {
+            ImageModelPicker()
+
+            Picker("Shape", selection: lockedShape.map { Binding.constant($0) } ?? $state.settings.images.shape) {
+                ForEach(ImageShape.allCases) { shape in
+                    Text(shapeLabel(shape)).tag(shape)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .disabled(lockedShape != nil)
+            .help(lockedShape == nil ? "The \(product)'s proportions" : "A \(product) that starts from a picture keeps that picture's proportions")
+
+            if makesClips {
+                Picker("Length", selection: $state.settings.images.clipSeconds) {
+                    ForEach(ClipLength.choices, id: \.self) { seconds in
+                        Text(ClipLength.label(seconds: seconds)).tag(seconds)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .help("How long the clip is. Each second takes about as long to make as the last, and a little more.")
+            }
+
+            Button {
+                showsOptions.toggle()
+            } label: {
+                toolLabel(optionsLabel, "slider.horizontal.3", named: named)
+            }
+            .popover(isPresented: $showsOptions, arrowEdge: .top) { ImageOptions() }
+            .help("Steps, guidance, seed, and what to leave out")
+
+            Button {
+                showsBatch.toggle()
+            } label: {
+                toolLabel(batchLabel, "square.stack", named: named)
+            }
+            .popover(isPresented: $showsBatch, arrowEdge: .top) {
+                if let model = state.selectedImageModel { ImageBatchOptions(model: model) }
+            }
+            .disabled(state.selectedImageModel == nil)
+            .help("Make several \(product)s at once: one for each line of a list, or the same one with a setting moved a step each time")
+
+            // Only for the models that can be held to a pose.
+            if let model = state.selectedImageModel, ImageHelper.pose.isOffered(for: model.spec.family) {
+                Button {
+                    showsPose.toggle()
+                } label: {
+                    toolLabel("Pose", "figure.stand", named: named)
+                }
+                .popover(isPresented: $showsPose, arrowEdge: .top) { PoseEditor(model: model) }
+                .help("Describe a pose in words and have the chat model set a figure to it, or set the figure by hand")
+            }
+
+            Button {
+                showsAddOns.toggle()
+            } label: {
+                toolLabel(addOnsLabel, "puzzlepiece.extension", named: named)
+            }
+            .popover(isPresented: $showsAddOns, arrowEdge: .top) {
+                if let model = state.selectedImageModel { ImageAddOnsPopover(model: model) }
+            }
+            .disabled(state.selectedImageModel?.spec.family.hasAddOns != true)
+            .help(makesClips ? "There are no add-ons for the models that make clips" : "Styles and looks to draw with, from the add-ons that fit this model")
+        }
+        .fixedSize()
+    }
+
+    @ViewBuilder private func toolLabel(_ title: String, _ image: String, named: Bool) -> some View {
+        if named {
+            Label(title, systemImage: image)
+        } else if let count = title.firstIndex(of: "(").map({ String(title[$0...]) }) {
+            Label(count, systemImage: image).accessibilityLabel(title)
+        } else {
+            Label(title, systemImage: image).labelStyle(.iconOnly)
+        }
+    }
+
+    /// The line of text beside or under the buttons: the longest way of saying it that fits. It asks for no more room
+    /// than the shortest takes; with `cut`, for none, and the shortest is cut in the middle when even it does not fit.
+    @ViewBuilder private func footer(cut: Bool) -> some View {
+        let longest = ViewThatFits(in: .horizontal) {
+            ForEach(Array(footers.dropLast().enumerated()), id: \.offset) { _, text in
+                Text(text).lineLimit(1).fixedSize()
+            }
+            Text(footers.last ?? "").lineLimit(1).truncationMode(.middle)
+        }
+        Group {
+            if cut {
+                longest.frame(maxWidth: .infinity, alignment: .trailing)
+            } else {
+                Text(footers.last ?? "").lineLimit(1).fixedSize().hidden()
+                    .frame(maxWidth: .infinity)
+                    .overlay(alignment: .trailing) { longest }
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
     private var placeholder: String {
         if state.images.engineBinary == nil { return "Install the image engine to start" }
         guard let model = state.selectedImageModel else { return "Choose an image model to start" }
+        if state.images.editor(for: model) != nil { return "Describe what should be different: “now standing by the window, evening light”" }
         switch state.images.basis(for: model)?.use {
         case .keep where !model.spec.family.keepsPersonAndScene: return "Describe the new picture: who it shows, where, and what they are doing now"
         case .keep: return "Describe what should be different: “now standing by the window, evening light”"
@@ -684,8 +794,23 @@ private struct ImageComposer: View {
     }
 
     private var canGenerate: Bool {
-        // A prompt that is being rewritten is about to be another.
-        state.images.canGenerate && state.images.rewrite == nil && !state.images.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // A prompt that is being rewritten is about to be another. A list of lines can do without one: each line is a prompt then.
+        let center = state.images
+        let hasPrompt = !center.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || center.batchKind == .lines && !ImageBatch.lines(of: center.batchLines).isEmpty
+        return center.canGenerate && center.rewrite == nil && hasPrompt
+    }
+
+    /// How many pictures Return makes now.
+    private var pictureCount: Int {
+        state.selectedImageModel.map { state.images.pictureCount(for: state.images.draft, with: $0) } ?? 1
+    }
+
+    /// Says when Return makes more than one picture, so that a batch left on is not forgotten.
+    private var batchLabel: String {
+        guard let model = state.selectedImageModel else { return "Several" }
+        let count = state.images.variations(of: state.images.draft, for: model).count
+        return count > 1 ? "Several (\(count))" : "Several"
     }
 
     private var canRewrite: Bool {
@@ -698,7 +823,7 @@ private struct ImageComposer: View {
             return "Choose a model in Chat first. It can then rewrite what you typed into a prompt that suits \(model.name)"
         }
         if state.engineBinary == nil { return "Install the engine in Chat first. \(writer.name) can then rewrite what you typed into a prompt that suits \(model.name)" }
-        return "Have \(writer.name) rewrite what you typed into a prompt that suits \(model.name) (⌘R)"
+        return "Have \(writer.name) rewrite what you typed into a prompt that suits \(model.name) (⌘R). The arrow offers \(ImageCenter.versionCount) versions to choose among (⇧⌘R)."
     }
 
     private func generate() {
@@ -731,32 +856,99 @@ private struct ImageComposer: View {
         return on == 0 ? "Add-ons" : "Add-ons (\(on) on)"
     }
 
-    private var footer: String {
-        guard let model = state.selectedImageModel else { return "" }
+    /// What the line under the prompt says, from the longest way of saying it to the shortest.
+    private var footers: [String] {
+        guard let model = state.selectedImageModel else { return [""] }
         if let rewrite = state.images.rewrite {
             // Short, so that what is going on is not cut out of the middle of it. Loading names the chat model.
-            return "Rewriting the prompt · \(rewrite.stage)"
+            return ["Rewriting the prompt · \(rewrite.stage)"]
         }
         if !model.isReady {
-            return "This model needs parts that are not on this Mac. Get them in Image Models."
+            return ["This model needs parts that are not on this Mac. Get them in Image Models."]
         }
         if let helper = state.images.missingHelpers(for: model).first {
-            return "Get the \(helper.label.lowercased()) files above first"
+            return ["Get the \(helper.label.lowercased()) files above first"]
         }
         if state.images.lacksStartingPicture(model) {
-            return state.images.pictures.isEmpty
+            return [state.images.pictures.isEmpty
                 ? "Needs a picture: add a photo with the button by the prompt"
-                : "Needs a picture: add a photo, or Use as Starting Point"
+                : "Needs a picture: add a photo, or Use as Starting Point"]
         }
         if state.images.job?.workflowName != nil {
-            return "A workflow is making a picture. Yours \(state.images.nextJob == nil ? "comes after it" : "is next")."
+            return ["A workflow is making a picture. Yours \(state.images.nextJob == nil ? "comes after it" : "is next")."]
+        }
+        let local = "runs entirely on this Mac"
+        // The ones asked for: a picture that is edited first counts once.
+        let asked = state.images.variations(of: state.images.draft, for: model).count
+        let several = asked > 1 ? ["\(asked) \(product)s"] : []
+        func line(_ parts: [String]) -> String { parts.joined(separator: " · ") }
+        if let editor = state.images.editor(for: model) {
+            let models = "\(editor.name), then \(model.name)"
+            return [line([models] + several + [local]), line([models] + several), line(["Two models"] + several)]
         }
         let request = state.images.request(prompt: "", for: model)
         let steps = "\(request.basis?.stepsDrawn(of: request.steps) ?? request.steps) steps"
-        let expected = state.images.expectedSeconds(request, with: model).map { ImageTimings.describe(seconds: $0) }
+        let expected = state.images.expectedSeconds(request, with: model).map { [ImageTimings.describe(seconds: $0)] } ?? []
         // A clip has one more thing to choose beside this line, which leaves it less room. The model's name is in its menu.
-        if let frames = request.frames { return ([steps, "\(frames) frames"] + (expected.map { [$0] } ?? [])).joined(separator: " · ") }
-        return ([model.name, steps] + (expected.map { [$0] } ?? []) + ["runs entirely on this Mac"]).joined(separator: " · ")
+        if let frames = request.frames { return [line([steps, "\(frames) frames"] + expected + several), line([steps] + expected + several)] }
+        return [line([model.name, steps] + expected + several + [local]), line([steps] + expected + several + [local]), line([steps] + expected + several)]
+    }
+}
+
+/// Shown above the prompt while the chat model's versions of it are waiting to be chosen among.
+struct PromptVersions: View {
+    @Environment(AppState.self) private var state
+    let rewritten: ImageCenter.Rewritten
+
+    var body: some View {
+        let center = state.images
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "wand.and.stars")
+                Text("\(rewritten.versions.count) versions for \(rewritten.modelName) by \(rewritten.writerName). Click one to use it.")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 8)
+                Button {
+                    center.putBackDraft()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.borderless)
+                .help("Keep what you typed, and put the versions away")
+                .accessibilityLabel("Put the versions away")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            ForEach(Array(rewritten.versions.enumerated()), id: \.offset) { index, version in
+                Button {
+                    center.choose(version: index)
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(index + 1)")
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Text(version)
+                            .font(.callout)
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                // In full, for one that is longer than its three lines.
+                .help(version)
+                .accessibilityLabel("Version \(index + 1): \(version)")
+            }
+        }
+        .padding(8)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
     }
 }
 
@@ -814,14 +1006,12 @@ struct StartingPointStrip: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
                         usePicker(canKeep: canKeep)
-                        if basis.use == .redraw { changeSlider }
-                        if basis.use == .keep, hasOtherKeepers { keeperMenu("With \(model.name)") }
+                        settings
                         Spacer(minLength: 0)
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         usePicker(canKeep: canKeep)
-                        if basis.use == .redraw { changeSlider }
-                        if basis.use == .keep, hasOtherKeepers { keeperMenu("With \(model.name)") }
+                        settings
                     }
                 }
                 Text(explanation(canKeep: canKeep))
@@ -831,10 +1021,10 @@ struct StartingPointStrip: View {
                     // In a narrow window there is room for less of it.
                     .help(explanation(canKeep: canKeep))
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if !canKeep, basis.use != .begin, ImageHelper.likeness.isOffered(for: model.spec.family) {
+                if !canKeep, editor == nil, basis.use != .begin, ImageHelper.likeness.isOffered(for: model.spec.family) {
                     ImageHelperAction(helper: .likeness, family: model.spec.family)
                 }
-                if !canKeep, basis.use != .begin, let other = center.modelsThatKeep.first {
+                if !canKeep, editor == nil, basis.use != .begin, let other = center.modelsThatKeep.first {
                     if center.modelsThatKeep.count == 1 {
                         Button("Use \(other.name) to Keep the Person and Scene") { center.keep(with: other) }
                             .help("\(other.name) can be shown a picture and asked for a new one with the same person and place")
@@ -889,16 +1079,41 @@ struct StartingPointStrip: View {
         .help("The models on this Mac that can be shown a picture and asked for a new one with the same person and place")
     }
 
+    /// The ways a starting picture can be used, the last of them with a second model's help.
+    private enum Way: Hashable {
+        case keep, redraw, editFirst
+
+        var label: String {
+            switch self {
+            case .keep: return ImageBasis.Use.keep.label
+            case .redraw: return ImageBasis.Use.redraw.label
+            case .editFirst: return "Edit It First"
+            }
+        }
+    }
+
+    /// The model that edits the picture first, when that is how it is used.
+    private var editor: InstalledImageModel? { state.images.editor(for: model) }
+
+    private var way: Binding<Way> {
+        Binding(get: { editor != nil ? .editFirst : basis.use == .keep ? .keep : .redraw }, set: { way in
+            state.images.editsFirst = way == .editFirst
+            if way == .keep { state.images.startingPoint?.use = .keep }
+            if way == .redraw { state.images.startingPoint?.use = .redraw }
+        })
+    }
+
     @ViewBuilder private func usePicker(canKeep: Bool) -> some View {
+        let ways: [Way] = (canKeep ? [.keep, .redraw] : [.redraw]) + (state.images.canEditFirst(model) ? [.editFirst] : [])
         if basis.use == .begin {
             EmptyView()
         } else if model.spec.family.needsStartingPicture {
             Text("Keeps the person and scene")
                 .font(.callout.weight(.medium))
                 .fixedSize()
-        } else if canKeep {
-            Picker("How it is used", selection: use) {
-                ForEach(ImageBasis.Use.forPictures) { Text($0.label).tag($0) }
+        } else if ways.count > 1 {
+            Picker("How it is used", selection: way) {
+                ForEach(ways, id: \.self) { Text($0.label).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -908,6 +1123,53 @@ struct StartingPointStrip: View {
                 .font(.callout.weight(.medium))
                 .fixedSize()
         }
+    }
+
+    /// What can be set for the way the picture is used.
+    @ViewBuilder private var settings: some View {
+        if editor != nil {
+            finishSlider
+            if state.images.editors.count > 1 { editorMenu }
+        } else {
+            if basis.use == .redraw { changeSlider }
+            if holdsLook { keepSlider }
+            if basis.use == .keep, hasOtherKeepers { keeperMenu("With \(model.name)") }
+        }
+    }
+
+    private var finishSlider: some View {
+        HStack(spacing: 8) {
+            Text("Finish")
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            Slider(value: Binding(get: { state.images.finishChange }, set: { state.images.finishChange = $0 }), in: ImageBatch.finishRange, step: 0.05)
+                .frame(width: 150)
+            Text("\(Int((state.images.finishChange * 100).rounded()))%")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 36, alignment: .trailing)
+        }
+        .help("How far \(model.name) may move from the edited picture. A little leaves the edit nearly as it is; more gives more of \(model.name)’s own look, and lets the face drift.")
+    }
+
+    /// The models here that can edit the picture first, to choose which one does.
+    private var editorMenu: some View {
+        Menu("Edited by \(editor?.name ?? "")") {
+            ForEach(state.images.editors) { other in
+                let name = "\(other.name) — \(other.spec.family.label)"
+                Button {
+                    state.images.editorPath = other.id
+                } label: {
+                    if other.id == editor?.id {
+                        Label(name, systemImage: "checkmark")
+                    } else {
+                        Text(name)
+                    }
+                }
+            }
+        }
+        .fixedSize()
+        .help("The models on this Mac that can change a picture and keep the person and place in it")
     }
 
     private var changeSlider: some View {
@@ -925,8 +1187,32 @@ struct StartingPointStrip: View {
         .help("How far the new picture may move from this one. A little keeps it nearly as it is; a lot keeps only the rough layout.")
     }
 
+    /// True for a model that is shown the picture through the likeness files, which can be held to its look more or less firmly.
+    private var holdsLook: Bool {
+        basis.use == .keep && !model.spec.family.keepsPersonAndScene
+    }
+
+    private var keepSlider: some View {
+        HStack(spacing: 8) {
+            Text("Keep")
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            Slider(value: firmness, in: ImageBasis.firmnessRange, step: 0.05)
+                .frame(width: 150)
+            Text("\(Int((basis.firmness * 100).rounded()))%")
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 36, alignment: .trailing)
+        }
+        .help("How firmly the new picture is held to this one's look. Higher keeps more of the room, the clothes and the person, and leaves less room for what the prompt changes. \(Int(ImageBasis.usualFirmness * 100))% is the usual.")
+    }
+
     private var use: Binding<ImageBasis.Use> {
         Binding(get: { basis.use }, set: { state.images.startingPoint?.use = $0 })
+    }
+
+    private var firmness: Binding<Double> {
+        Binding(get: { basis.firmness }, set: { state.images.startingPoint?.firmness = $0 })
     }
 
     private var change: Binding<Double> {
@@ -934,6 +1220,10 @@ struct StartingPointStrip: View {
     }
 
     private func explanation(canKeep: Bool) -> String {
+        if let editor {
+            return "\(editor.name) changes this picture as you describe and keeps the person and place. Then \(model.name) draws lightly over the result, "
+                + "to give it its own look. Say what should be different. Two models take turns, so this takes longer."
+        }
         switch basis.use {
         case .begin:
             return picture.isClip
@@ -961,13 +1251,16 @@ struct StartingPointStrip: View {
     }
 }
 
-/// Shown above the prompt while the next picture is held to a pose: whose pose, and how firmly.
+/// Shown above the prompt while the next picture is held to a pose: whose pose or which, and how firmly.
 struct PoseStrip: View {
     @Environment(AppState.self) private var state
-    let picture: GeneratedImage
+    /// The picture the pose was read from. `nil` for a pose that was described.
+    let picture: GeneratedImage?
     let pose: ImagePose
     /// The chosen model, when there is one.
     let model: InstalledImageModel?
+    /// Opens the editor of a described pose.
+    var edit: () -> Void = {}
 
     var body: some View {
         let center = state.images
@@ -975,12 +1268,12 @@ struct PoseStrip: View {
         let ready = model.map { center.isReady(.pose, for: $0) } ?? false
         HStack(alignment: .top, spacing: 10) {
             Button {
-                center.selectedPictureID = picture.id
+                if let picture { center.selectedPictureID = picture.id } else { edit() }
             } label: {
                 Color.black
                     .frame(width: 54, height: 54)
                     .overlay {
-                        if let sketch = center.poseSketch {
+                        if let sketch = center.poseSketch(for: model) {
                             Image(nsImage: sketch).resizable().scaledToFit()
                         } else {
                             ProgressView().controlSize(.small)
@@ -989,16 +1282,22 @@ struct PoseStrip: View {
                     .clipShape(RoundedRectangle(cornerRadius: 6))
             }
             .buttonStyle(.plain)
-            .help("The pose as it was read from the picture. Click to show the picture.")
+            .help(picture == nil ? "The figure, set to the pose that was described. Click to change it." : "The pose as it was read from the picture. Click to show the picture.")
             .accessibilityLabel("The pose to follow")
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Text("The next picture follows the pose in “\(picture.title)”")
+                    Text(title)
                         .font(.callout.weight(.medium))
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .help(pose.described?.summary ?? title)
                     Spacer(minLength: 8)
+                    if picture == nil, offered {
+                        Button("Change…", action: edit)
+                            .buttonStyle(.link)
+                            .help("Describe the pose again, or set the figure by hand")
+                    }
                     Button {
                         center.clearPose()
                     } label: {
@@ -1038,6 +1337,12 @@ struct PoseStrip: View {
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
     }
 
+    private var title: String {
+        if let picture { return "The next picture follows the pose in “\(picture.title)”" }
+        if let words = pose.words { return "The next picture follows the pose “\(words)”" }
+        return "The next picture follows a pose set by hand"
+    }
+
     private var strength: Binding<Double> {
         Binding(get: { pose.strength }, set: { state.images.poseGuide?.strength = $0 })
     }
@@ -1045,12 +1350,239 @@ struct PoseStrip: View {
     private func explanation(offered: Bool, ready: Bool) -> String {
         guard let model else { return "Choose an SDXL model to follow a pose." }
         if !offered { return "\(model.name) cannot follow a pose, so this is left out. SDXL models can." }
+        if center.editor(for: model) != nil { return "Left out while the picture is edited first: a model made for editing cannot be held to a pose. Say the pose in the prompt." }
         if !ready { return "\(model.name) needs one more file to follow a pose. It is shared by every SDXL model." }
-        return "Only the pose is taken: where the head, arms and legs are. Who is in the new picture and where comes from the prompt"
+        let what = pose.described.map { $0.summary + "." } ?? "Only the pose is taken: where the head, arms and legs are."
+        return what + " Who is in the new picture and where comes from the prompt"
             + (center.basis(for: model)?.use == .keep ? " and the starting picture." : ". Start from a picture too, to keep a person and place.")
     }
 
     private var center: ImageCenter { state.images }
+}
+
+/// Behind the Pose button: a pose put in words for the chat model to set a figure to, and the figure's parts to set by hand.
+struct PoseEditor: View {
+    @Environment(AppState.self) private var state
+    let model: InstalledImageModel
+    @ViewState private var words = ""
+    @FocusState private var wordsFocused: Bool
+
+    var body: some View {
+        let center = state.images
+        let described = center.poseGuide?.described
+        let shown = described ?? PoseDescription()
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Describe a pose")
+                .font(.headline)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                TextField("sitting on a chair, legs crossed, one hand at her chin", text: $words, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1...3)
+                    .focused($wordsFocused)
+                    .onSubmit(describe)
+                if center.poseWriting != nil {
+                    Button("Stop") { center.cancelPoseWriting() }
+                } else {
+                    Button("Set the Pose", action: describe)
+                        .disabled(!center.canDescribePose || words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .help(state.selectedModel.map { "\($0.name) reads the words and sets the figure" } ?? "Choose a chat model to have it set the figure")
+                }
+            }
+            Group {
+                if let writing = center.poseWriting {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("\(writing.writerName): \(writing.stage)…")
+                    }
+                } else if let error = center.poseError {
+                    Text(error).foregroundStyle(.orange)
+                } else if state.selectedModel == nil {
+                    Text("Choose a chat model in Chat to have it set the figure from your words. Without one, set the figure by hand below.")
+                } else {
+                    Text("\(state.selectedModel?.name ?? "The chat model") sets the figure below to what you describe. Change anything it got wrong by hand.")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            HStack(alignment: .top, spacing: 14) {
+                Color.black
+                    .frame(width: 150, height: 150)
+                    .overlay {
+                        if let sketch = center.sketch(of: shown, for: model) {
+                            Image(nsImage: sketch).resizable().scaledToFit()
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .opacity(described == nil ? 0.45 : 1)
+                    .accessibilityLabel("The figure: \(shown.summary)")
+                Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 5) {
+                    row("Body", \.body)
+                    row("Facing", \.facing)
+                    row("Shows", \.shot)
+                    row("Head", \.head)
+                    row("Right arm", \.rightArm)
+                    row("Left arm", \.leftArm)
+                    row("Right leg", \.rightLeg)
+                    row("Left leg", \.leftLeg)
+                }
+            }
+            HStack {
+                Text("Right and left are the person's own. Say the pose in the prompt as well.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 12)
+                if described == nil {
+                    Button("Use This Pose") { center.setPose(shown) }
+                        .help("Hold the next picture to the figure as it is set here")
+                } else {
+                    Button("Clear the Pose") { center.clearPose() }
+                }
+            }
+        }
+        .controlSize(.small)
+        .padding(14)
+        .frame(width: 470)
+        .onAppear {
+            words = center.poseGuide?.words ?? ""
+            wordsFocused = true
+        }
+    }
+
+    private func describe() {
+        state.images.describePose(words)
+    }
+
+    /// One part of the pose, to choose by hand. Choosing sets the pose.
+    private func row<Value: Hashable & CaseIterable & Identifiable & PoseLabeled>(_ title: String, _ path: WritableKeyPath<PoseDescription, Value>) -> some View
+    where Value.AllCases: RandomAccessCollection {
+        let center = state.images
+        return GridRow {
+            Text(title)
+                .foregroundStyle(.secondary)
+                .gridColumnAlignment(.trailing)
+            Picker(title, selection: Binding(get: { (center.poseGuide?.described ?? PoseDescription())[keyPath: path] }, set: { value in
+                var pose = center.poseGuide?.described ?? PoseDescription()
+                pose[keyPath: path] = value
+                center.setPose(pose)
+            })) {
+                ForEach(Value.allCases) { Text($0.label).tag($0) }
+            }
+            .labelsHidden()
+            .frame(width: 190, alignment: .leading)
+        }
+    }
+}
+
+/// The parts of a pose, each of which has a name to show.
+protocol PoseLabeled { var label: String { get } }
+extension PoseDescription.Body: PoseLabeled {}
+extension PoseDescription.Facing: PoseLabeled {}
+extension PoseDescription.Shot: PoseLabeled {}
+extension PoseDescription.Head: PoseLabeled {}
+extension PoseDescription.Arm: PoseLabeled {}
+extension PoseDescription.Leg: PoseLabeled {}
+
+/// Behind the Several button: whether Return makes one picture or several, and how those differ.
+struct ImageBatchOptions: View {
+    @Environment(AppState.self) private var state
+    let model: InstalledImageModel
+
+    var body: some View {
+        @Bindable var center = state.images
+        let product = model.spec.family.product
+        let settings = center.batchSettings(for: model)
+        let setting = settings.contains(center.batchSetting) ? center.batchSetting : .seed
+        let count = center.variations(of: center.draft, for: model).count
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Return makes", selection: $center.batchKind) {
+                Text("One \(product)").tag(ImageBatch.Kind.one)
+                Text("A \(product) for each line of a list").tag(ImageBatch.Kind.lines)
+                Text("The same \(product) several times, one thing changed").tag(ImageBatch.Kind.stepped)
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+
+            switch center.batchKind {
+            case .one:
+                EmptyView()
+            case .lines:
+                TextEditor(text: $center.batchLines)
+                    .font(.body)
+                    .frame(height: 120)
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+                    .accessibilityLabel("What differs from \(product) to \(product), one to a line")
+                Text("Each line is added to the prompt and makes one \(product): “standing by the window”, “sitting on the floor”. "
+                     + "With a starting picture, every one of them starts from it. With no prompt, each line is the whole prompt.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .stepped:
+                Picker("What changes", selection: Binding(get: { setting }, set: { center.batchSetting = $0 })) {
+                    ForEach(settings) { Text($0.label).tag($0) }
+                }
+                .fixedSize()
+                Stepper("\(center.batchCount) \(product)s", value: $center.batchCount, in: ImageBatch.countRange)
+                    .fixedSize()
+                if let range = setting.range {
+                    let ends = center.batchEnds(of: setting)
+                    end("From", value: ends.first, in: range, of: setting) { center.setBatchEnds(first: $0, last: ends.last, of: setting) }
+                    end("To", value: ends.last, in: range, of: setting) { center.setBatchEnds(first: ends.first, last: $0, of: setting) }
+                }
+                Text(explanation(of: setting, product: product))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if center.batchKind != .one {
+                Text(summary(count: count, product: product))
+                    .font(.callout.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+        .frame(width: 360)
+    }
+
+    private func end(_ title: String, value: Double, in range: ClosedRange<Double>, of setting: ImageBatch.Setting, set: @escaping (Double) -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .foregroundStyle(.secondary)
+                .frame(width: 40, alignment: .leading)
+            Slider(value: Binding(get: { value }, set: set), in: range, step: setting.step)
+            Text(setting.describe(value))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 40, alignment: .trailing)
+        }
+    }
+
+    private func explanation(of setting: ImageBatch.Setting, product: String) -> String {
+        switch setting {
+        case .seed: return "The same prompt and settings, from different random noise each time, to pick the best."
+        case .firmness: return "How firmly the starting picture’s look is kept, moved a step with each \(product). The rest is the same for all, the random noise included, so this is all that differs."
+        case .pose: return "How firmly the \(product) is held to the pose, moved a step with each one. The rest is the same for all, the random noise included."
+        case .change: return "How far the \(product) may move from the one it is drawn over, moved a step with each one. The rest is the same for all, the random noise included."
+        case .finish: return "How far \(model.name) may move from the edited picture, moved a step with each one. The picture is edited once, and all of them start from that edit."
+        case .guidance: return "How strictly the prompt is followed, moved a step with each \(product). The rest is the same for all, the random noise included."
+        }
+    }
+
+    /// What Return will do, and that it can be stopped.
+    private func summary(count: Int, product: String) -> String {
+        let center = state.images
+        if center.batchKind == .lines, ImageBatch.lines(of: center.batchLines).isEmpty { return "Write a line for each \(product)." }
+        let pictures = center.pictureCount(for: center.draft, with: model), edits = pictures - count
+        var made = "\(count) \(product)\(count == 1 ? "" : "s")"
+        if edits > 0, let editor = center.editor(for: model) {
+            made += ", and the \(edits == 1 ? "one" : "\(edits)") that \(editor.name) edits first: \(pictures) in all"
+        }
+        return "Return makes \(made), one after another. The stop button stops them all."
+    }
 }
 
 /// The settings behind the Options button.

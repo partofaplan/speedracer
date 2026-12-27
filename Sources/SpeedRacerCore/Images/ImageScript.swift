@@ -49,15 +49,22 @@ public struct ImageScript: Equatable, Sendable {
         !helpers(for: request, family: family).isEmpty
     }
 
-    /// How strongly the picture's look is pressed on the model, and until when.
+    /// How strongly the picture's look is pressed on the model, and the share of the noise below which it is let go of
+    /// (0 would hold on to the end), for a firmness from `ImageBasis.firmnessRange`.
     ///
     /// Tried with a photographic Pony SDXL model on an M3 Pro, at 25 steps and guidance 7, asking for the same woman in the
     /// same room in another pose. Held to the end, at 0.7 and at 0.5 alike, the room and the clothes came back but the picture
     /// turned harsh and the face into a rendering of one. Let go of for the last third of the noise, the model finishes the
-    /// picture in its own manner: the same room and clothes, and a face that is a photograph's again.
-    static let likenessStrength = 0.7
-    /// The share of the noise below which the look is let go of. 0 would hold on to the end.
+    /// picture in its own manner: the same room and clothes, and a face that is a photograph's again. That is the usual
+    /// firmness. A firmer hold presses harder and lets go later, and a looser one presses less.
+    static func likeness(at firmness: Double) -> (strength: Double, until: Double) {
+        let firmness = min(max(firmness, ImageBasis.firmnessRange.lowerBound), ImageBasis.firmnessRange.upperBound)
+        let above = max(0, firmness - ImageBasis.usualFirmness) / (ImageBasis.firmnessRange.upperBound - ImageBasis.usualFirmness)
+        return (firmness, likenessUntil - above * (likenessUntil - likenessUntilFirmest))
+    }
+
     static let likenessUntil = 0.3
+    static let likenessUntilFirmest = 0.1
 
     /// `basisPNG` is the picture that `request.basis` starts from: as it is for one whose look is kept, and already the
     /// size of the new picture for one that is drawn over. `posePNG` is the drawing of the pose, the size of the new picture.
@@ -103,6 +110,7 @@ public struct ImageScript: Equatable, Sendable {
             variables += [("picture_encoder_path", Self.literal(files.pictureEncoder.path)), ("likeness_path", Self.literal(files.likenessAdapter.path))]
             inputs["shown"] = .picture(basisPNG)
             parameters.append("shown")
+            let likeness = Self.likeness(at: basis?.firmness ?? ImageBasis.usualFirmness)
             lines += [
                 "picture_encoder = load_vision_encoder(picture_encoder_path)",
                 "likeness = ip_adapter::load(likeness_path, family = \"sdxl\")",
@@ -110,9 +118,9 @@ public struct ImageScript: Equatable, Sendable {
                 // This adapter reads the layer before the encoder's last, and is told of nothing by a blank picture.
                 "seen = ip_adapter::project(likeness, encode_vision(picture_encoder, shown_pixels, pooled = false, clip_skip = 2))",
                 "unseen = ip_adapter::project(likeness, encode_vision(picture_encoder, shown_pixels, pooled = false, clip_skip = 2, zero_input = true))",
-                "likeness_end = t_to_sigma(predictor(model, positive_text, prediction = \"auto\"), t = \(Self.number(Self.likenessUntil)))",
-                "positive_seen = ip_adapter::apply(\(positive), likeness, seen, strength = \(Self.number(Self.likenessStrength)), end_sigma = likeness_end)",
-                "negative_seen = ip_adapter::apply(\(negative), likeness, unseen, strength = \(Self.number(Self.likenessStrength)), end_sigma = likeness_end)",
+                "likeness_end = t_to_sigma(predictor(model, positive_text, prediction = \"auto\"), t = \(Self.number(likeness.until)))",
+                "positive_seen = ip_adapter::apply(\(positive), likeness, seen, strength = \(Self.number(likeness.strength)), end_sigma = likeness_end)",
+                "negative_seen = ip_adapter::apply(\(negative), likeness, unseen, strength = \(Self.number(likeness.strength)), end_sigma = likeness_end)",
             ]
             (positive, negative) = ("positive_seen", "negative_seen")
         }

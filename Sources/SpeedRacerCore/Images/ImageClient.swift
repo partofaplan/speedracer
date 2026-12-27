@@ -83,13 +83,17 @@ public struct ImageRequest: Codable, Hashable, Sendable {
     public static func randomSeed() -> Int { Int.random(in: ImageSettings.seedRange) }
 }
 
-/// A picture whose pose the next one is held to: the people in the new picture stand, sit or lie as the people in this one do.
-/// Nothing else of the picture is used. See `PoseSketch`.
+/// A pose the next picture is held to: the people in it stand, sit or lie as the people in an earlier picture do, or as a
+/// figure does that was set to a pose put in words. Nothing else of a picture is used. See `PoseSketch` and `PoseDescription`.
 public struct ImagePose: Codable, Hashable, Sendable {
-    /// The picture in the gallery the pose is taken from.
+    /// The picture in the gallery the pose is taken from. For a pose that was described, an id that no picture has.
     public var pictureID: UUID
     /// How firmly the model is held to it, from 0 to 1.
     public var strength: Double
+    /// The pose as it was described, when it is not taken from a picture.
+    public var described: PoseDescription?
+    /// The words a chat model set that pose from, when one did.
+    public var words: String?
 
     /// Firm enough that the pose is the one asked for, and loose enough that the prompt still has its say about the rest.
     public static let usualStrength = 0.8
@@ -101,10 +105,19 @@ public struct ImagePose: Codable, Hashable, Sendable {
         self.strength = min(max(strength, Self.strengthRange.lowerBound), Self.strengthRange.upperBound)
     }
 
+    /// A pose that was described, in words a chat model read or by hand.
+    public init(described: PoseDescription, words: String? = nil, strength: Double = ImagePose.usualStrength) {
+        self.init(pictureID: UUID(), strength: strength)
+        self.described = described
+        let words = words?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.words = words.isEmpty ? nil : words
+    }
+
     /// "held to the pose of an earlier picture", for the facts under a picture.
     public var summary: String {
-        strength == Self.usualStrength ? "held to the pose of an earlier picture"
-            : "held to the pose of an earlier picture, firmness \(String(format: "%g", (strength * 100).rounded() / 100))"
+        let pose = described.map { "held to a pose that was described (\($0.summary.prefix(1).lowercased() + $0.summary.dropFirst()))" }
+            ?? "held to the pose of an earlier picture"
+        return strength == Self.usualStrength ? pose : "\(pose), firmness \(String(format: "%g", (strength * 100).rounded() / 100))"
     }
 }
 

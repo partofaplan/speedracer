@@ -132,10 +132,17 @@ public enum ImagePromptWriter {
     /// What the chat model is told before it is given the words to turn into a prompt.
     ///
     /// `words` are those that add-ons in use need to find in the prompt, and `holdsPose` says that the pose is given to the
-    /// image model as a drawing.
-    public static func system(modelName: String, family: ImageFamily, style: Style, purpose: Purpose, holdsPose: Bool = false,
-                              keeping words: [String] = []) -> String {
-        var keep = [
+    /// image model as a drawing. With more than one of `versions`, it is asked for that many prompts to choose among.
+    ///
+    /// `forInstructions` is for a step of a workflow, which is given an instruction and material to write the prompt from,
+    /// where the wand is given the words a person typed for the picture itself.
+    public static func system(forInstructions: Bool = false, modelName: String, family: ImageFamily, style: Style, purpose: Purpose, holdsPose: Bool = false,
+                              keeping words: [String] = [], versions: Int = 1) -> String {
+        var keep = forInstructions ? [
+            "What the instruction and the material say is to be seen. Do not add people, things or happenings that they do not call for. "
+                + "Where they leave the look open, you may add what makes a good picture: light, framing, texture.",
+            "Names and unusual words, as they are written there.",
+        ] : [
             "Everything the person asked for. Do not add people, things or happenings that they did not ask for, and leave none out. "
                 + "Where they left the look open, you may add what makes a good picture: light, framing, texture.",
             "Names and unusual words, as the person wrote them.",
@@ -149,25 +156,34 @@ public enum ImagePromptWriter {
         func list(_ rules: [String]) -> String { rules.map { "- " + $0 }.joined(separator: "\n") }
         let reading = reading(family, style, purpose)
         return [
-            "You turn what a person typed into a prompt for one particular image model. Their words say what they want to see. "
-                + "Your prompt says the same in the way this model reads best.",
+            forInstructions
+                ? "You write a prompt for one particular image model, as one step of a larger job. Follow the instruction and use the material you are given. "
+                    + "Your prompt says what is to be seen in the way this model reads best."
+                : "You turn what a person typed into a prompt for one particular image model. Their words say what they want to see. "
+                    + "Your prompt says the same in the way this model reads best.",
             "The image model is “\(modelName)”, \(kind(family, style)). " + job(purpose),
             reading.isEmpty ? "" : "How this model reads a prompt:\n" + list(reading),
             "What to keep:\n" + list(keep),
-            "Write in English, whatever language the person wrote in. Answer with the prompt and nothing else: "
-                + "no title, no quotation marks around it, no second version, no list of things to avoid and no explanation.",
+            versions > 1
+                ? "Write in English, whatever language the person wrote in. Write \(versions) versions of the prompt for the person to choose among. "
+                    + "Each keeps everything they asked for. The versions differ in what they left open, such as the framing, the light, the time of day or the mood. "
+                    + "Number them \((1...versions).map { "\($0)." }.joined(separator: ", ")), each on a line of its own, and write nothing else: "
+                    + "no titles, no quotation marks, no list of things to avoid and no explanation."
+                : "Write in English, whatever language \(forInstructions ? "you are asked in" : "the person wrote in"). Answer with the prompt and nothing else: "
+                    + "no title, no quotation marks around it, no second version, no list of things to avoid and no explanation.",
         ].filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
     /// What the chat model is sent. `earlierPrompt` is what the starting picture was made from, when that is known: a model
     /// that needs the whole picture described is otherwise left guessing at what the person did not say again.
     public static func turns(typed: String, modelName: String, family: ImageFamily, style: Style, purpose: Purpose, holdsPose: Bool = false,
-                             keeping words: [String] = [], earlierPrompt: String? = nil) -> [ChatClient.Turn] {
+                             keeping words: [String] = [], earlierPrompt: String? = nil, versions: Int = 1) -> [ChatClient.Turn] {
         var materials = [WorkflowPrompts.Material(label: "What the person typed:", text: typed)]
         if let earlierPrompt, purpose == .likeness || purpose == .drawingOver {
             materials.append(WorkflowPrompts.Material(label: "What the picture it starts from was made from, for what the person did not say again:", text: earlierPrompt))
         }
-        return [ChatClient.Turn(role: "system", content: system(modelName: modelName, family: family, style: style, purpose: purpose, holdsPose: holdsPose, keeping: words)),
+        return [ChatClient.Turn(role: "system", content: system(modelName: modelName, family: family, style: style, purpose: purpose, holdsPose: holdsPose, keeping: words,
+                                                                versions: versions)),
                 ChatClient.Turn(role: "user", content: WorkflowPrompts.message(instruction: "", materials: materials))]
     }
 
@@ -202,5 +218,35 @@ public enum ImagePromptWriter {
             prompt = ponyOpening + ", " + prompt
         }
         return prompt
+    }
+
+    /// The most versions of a prompt that are asked for at once, and taken from an answer.
+    public static let mostVersions = 4
+
+    /// Where a version begins: "2.", "2)", "**2.**", or "Version 2:" with or without the prompt after it on the line.
+    private static let versionStart = try! NSRegularExpression(
+        pattern: "(?i)^[\\s*_#>]*(?:(?:\\d{1,2}[.)])|(?:(?:version|option|prompt|variation)\\s*#?\\d{1,2}\\s*[:.)–—-]?))[*_]*(?:\\s+|$)")
+
+    /// The prompts in an answer that was asked for several, each cleaned as `prompt(from:style:purpose:)` cleans one, with
+    /// none said twice. An answer that numbers nothing is taken for one prompt.
+    public static func prompts(from answer: String, style: Style, purpose: Purpose) -> [String] {
+        let lines = WorkflowText.unfenced(WorkflowText.withoutThinking(answer)).components(separatedBy: "\n")
+        var items: [String] = []
+        for line in lines {
+            let range = NSRange(line.startIndex..., in: line)
+            if let match = versionStart.firstMatch(in: line, range: range), let end = Range(match.range, in: line)?.upperBound {
+                items.append(String(line[end...]))
+            } else if !items.isEmpty {
+                // What comes before the first number is said to the reader. What comes after one belongs to it.
+                items[items.count - 1] += "\n" + line
+            }
+        }
+        guard items.count > 1 else { return [prompt(from: answer, style: style, purpose: purpose)].filter { !$0.isEmpty } }
+        var seen: Set<String> = [], prompts: [String] = []
+        for item in items {
+            let prompt = prompt(from: item, style: style, purpose: purpose)
+            if !prompt.isEmpty, seen.insert(prompt.lowercased()).inserted { prompts.append(prompt) }
+        }
+        return Array(prompts.prefix(mostVersions))
     }
 }

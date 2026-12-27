@@ -120,6 +120,44 @@ private func size(_ data: Data) throws -> [Int] {
         #expect(script.inputs == ["prompt": .text(request.prompt), "negative_prompt": .text("blurry"), "shown": .picture(picture)])
     }
 
+    @Test func aLookIsHeldMoreOrLessFirmly() throws {
+        // The usual firmness is what was first tried and found good; firmer presses harder and lets go later.
+        #expect(ImageScript.likeness(at: ImageBasis.usualFirmness) == (0.7, 0.3))
+        let firmest = ImageScript.likeness(at: 1), loosest = ImageScript.likeness(at: 0.3)
+        #expect(firmest.strength == 1 && abs(firmest.until - ImageScript.likenessUntilFirmest) < 0.0001)
+        #expect(loosest.strength == 0.3 && loosest.until == 0.3)
+        let firmer = ImageScript.likeness(at: 0.85)
+        #expect(firmer.strength == 0.85 && firmer.until < 0.3 && firmer.until > firmest.until)
+        // Out of range is brought into it.
+        #expect(ImageScript.likeness(at: 4) == firmest && ImageScript.likeness(at: -1) == loosest)
+
+        var request = self.request
+        request.basis = ImageBasis(pictureID: UUID(), use: .keep, firmness: 1)
+        let source = try ImageScript(request: request, family: .sdxl, files: files, basisPNG: picture).source
+        #expect(source.contains("t = \(ImageScript.number(firmest.until)))"))
+        #expect(source.contains("positive_seen = ip_adapter::apply(positive_text, likeness, seen, strength = 1.0, end_sigma = likeness_end)"))
+        #expect(source.contains("negative_seen = ip_adapter::apply(negative_text, likeness, unseen, strength = 1.0, end_sigma = likeness_end)"))
+    }
+
+    @Test func firmnessIsRememberedWithAPictureAndOnlyForModelsThatAreShownIt() throws {
+        let id = UUID()
+        // A picture made before there was a firmness was held at the usual.
+        let old = try JSONDecoder().decode(ImageBasis.self, from: Data(#"{"pictureID":"\#(id.uuidString)","use":"keep","change":0.6}"#.utf8))
+        #expect(old == ImageBasis(pictureID: id, use: .keep) && old.firmness == ImageBasis.usualFirmness && old.hasUsualFirmness)
+        #expect(old.summary == "kept the person and scene of an earlier picture")
+
+        let firm = ImageBasis(pictureID: id, use: .keep, firmness: 0.9)
+        #expect(try JSONDecoder().decode(ImageBasis.self, from: JSONEncoder().encode(firm)) == firm)
+        #expect(firm.summary == "kept the person and scene of an earlier picture, firmness 0.9")
+        #expect(ImageBasis(pictureID: id, use: .keep, firmness: 7).firmness == 1 && ImageBasis(pictureID: id, use: .keep, firmness: 0).firmness == 0.3)
+
+        // An SDXL model with its files is held as firmly as asked. A model made for editing takes no such number,
+        // and neither does a picture that is drawn over.
+        #expect(firm.resolved(for: .sdxl, likeness: true).firmness == 0.9)
+        #expect(firm.resolved(for: .flux2Klein4B) == ImageBasis(pictureID: id, use: .keep))
+        #expect(firm.resolved(for: .sdxl) == ImageBasis(pictureID: id, use: .redraw))
+    }
+
     @Test func aPoseSteersEveryStepOnTopOfThePicturesLook() throws {
         var posed = keeping()
         posed.pose = ImagePose(pictureID: UUID(), strength: 0.65)

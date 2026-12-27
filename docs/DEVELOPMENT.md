@@ -83,6 +83,8 @@ SPEEDRACER_HOME=/tmp/speedracer-scratch scripts/test.sh
 # scratch folder with sample automations and pictures; SPEEDRACER_SNAPSHOT_PICTURES can name a folder
 # of PNG files to use for the pictures. The repository views fetch from the network. Use a scratch
 # folder of its own, since the automation tests expect to start without the sample automations.
+# Keep the filter: the other tests use the same app state and would draw into these pictures. The
+# renders themselves run one at a time (the suite is `.serialized`), which takes about six minutes.
 SPEEDRACER_HOME=/tmp/speedracer-shots-home SPEEDRACER_SNAPSHOT_DIR=/tmp/speedracer-shots \
     scripts/test.sh --filter SnapshotTests
 
@@ -114,6 +116,14 @@ SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/model.sa
 # comes in parts: its shared parts must be in the scratch folder's Image Models/Parts.
 SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/qwen-image-edit.gguf \
     SPEEDRACER_IMAGE_BASE=/path/to/picture.png scripts/test.sh --filter ImageEditorLive
+
+# Two models on one picture, end to end: a model made for editing changes a picture (any PNG), then
+# another, such as an SDXL model, draws over the result at two strengths. The editing model's shared
+# parts must be in the scratch folder's Image Models/Parts. SPEEDRACER_IMAGE_COPY names a folder to
+# leave the three pictures in.
+SPEEDRACER_HOME=/tmp/speedracer-scratch SPEEDRACER_IMAGE_MODEL=/path/to/sdxl-model.safetensors \
+    SPEEDRACER_IMAGE_EDITOR=/path/to/flux-2-klein-4b-Q8_0.gguf \
+    SPEEDRACER_IMAGE_BASE=/path/to/picture.png scripts/test.sh --filter ImageEditFirstLive
 
 # Workflows with real models: a prompt, a picture and a change of it; then a text, a picture and a PDF
 # of both. The scratch folder needs both engines, a chat model and an image model that keeps a
@@ -190,7 +200,16 @@ swift run srcheck image /path/to/sd-server /path/to/model.safetensors "the same 
 swift run srcheck pose dancer.jpg dancer-pose.png --shape tall
 swift run srcheck image /path/to/sd-server /path/to/sdxl-model.safetensors \
     "photo of the same woman in the same room, standing, one arm raised" \
-    --from woman.png --pose dancer.jpg --pose-strength 0.8 --out posed.png
+    --from woman.png --keep 0.85 --pose dancer.jpg --pose-strength 0.8 --out posed.png
+
+# A pose put in words: the figure that a description gives, from the JSON a chat model answers with;
+# the same with a chat model setting it from plain words; and a picture held to such a figure.
+swift run srcheck pose-set '{"body":"sitting","facing":"front_left","right_leg":"crossed","left_arm":"to_face"}' figure.png --shape portrait
+swift run srcheck pose-words /path/to/llama-server /path/to/chat-model.gguf \
+    "sitting on a chair, legs crossed, one hand at her chin" figure.png
+swift run srcheck image /path/to/sd-server /path/to/sdxl-model.safetensors \
+    "photo of a man in a grey suit sitting on a wooden chair, legs crossed, one hand at his chin" \
+    --pose-set '{"body":"sitting","facing":"front_left","right_leg":"crossed","left_arm":"to_face"}' --out seated.png
 
 # A prompt rewritten by a chat model for an image model, as the wand in Images does it. The image
 # model is only named: its family and name decide what the chat model is told. --show prints that.
@@ -564,14 +583,81 @@ SDXL model shares, fetched the first time it is asked for and kept with the shar
   was followed limb for limb. A plain picture took 107 s, one that kept the look 98 to 103 s, and
   one that also followed a pose 139 s. The engine held 6.6 GB with the model alone, 9.8 GB with the
   likeness files and 12.9 GB with both helpers, which the estimate counts at the files' sizes.
+- **How firmly the look is held.** *Keep* in the strip is `ImageBasis.firmness`, from 0.3 to 1.
+  `ImageScript.likeness(at:)` turns it into the two numbers the adapter takes: its strength, which
+  is the firmness itself, and how long it presses. Up to 0.7 it lets go for the last 30 percent of
+  the noise, as before; from there to 1 it holds on longer, down to the last 10 percent. Tried with
+  RealVisXL V4.0 on the M3 Pro (1152 × 896, 25 steps, a woman sitting on a sofa, asked for
+  standing): at 0.4 the prompt was followed and the room was only alike; at 0.7 much more of the
+  room came back and the pose was pulled half way to the old one; at 0.85 and 1 the room was nearly
+  the same and she sat again, the picture still a photograph. With a pose to hold it, 1 gave the
+  pose asked for in a room close to the old one. So a high *Keep* wants a pose beside it.
+- **A pose from words.** The **Pose** button has the chat model set the figure
+  (`ImageCenter.describePose`). A chat model is poor at saying where the points of a body lie:
+  asked for the direction of each limb as an hour on a clock face, Qwen3 4B left nearly every limb
+  hanging straight down. It is good at choosing among words. So it is given eight things to choose
+  (`PoseWriter.system`): how the body is placed, which way it faces, how much of it shows, the
+  head, and what each arm and leg does, as one small JSON object. `PoseDescription.figure` builds
+  the body from that in three dimensions, with fixed proportions and a table of directions for
+  each word, turns it the way it faces, looks at it from 15 degrees above (so that the thighs of
+  someone sitting toward the viewer still show), fits it into the picture's shape and leaves out
+  what is not seen: the face of someone turned away, the legs of someone shown from the waist up.
+  A hand on the knee reaches for where the knee is. The same menus set it by hand, which is also
+  how it is used without a chat model. A described pose is kept in `ImagePose.described` with the
+  picture, under an id that no picture has, and is drawn at the picture's size when it is made.
+  Tried with Qwen3 4B on fifteen descriptions: it chose sensibly for plain poses, and was wrong
+  the way small models are: words it was not offered (“folded” for arms, which is read as
+  crossed; see `PoseWriter.otherWords`), a handstand taken for lying down, hands behind the back
+  taken for hands behind the head. Through `srcheck pose-words` it first left “one hand at her
+  chin” out and took “walking to the left” for half turned; the instructions now say what to do
+  with one hand that is not named right or left, and that walking to a side is seen from the
+  side, with a second example. Of ten descriptions it then set seven as said, and was near on the
+  others (typing at a counter came out as a hand on the hip). Both legs “crossed” on the floor is
+  read as cross-legged. Four pictures were made from described figures with RealVisXL:
+  a man on a chair half turned with a hand raised, a woman cross-legged on the floor, a man
+  walking seen from the side, a woman lying on her side with a knee bent. Each followed its
+  figure, at about 140 seconds a picture. Larger chat models and a Pony model were not tried.
 - **What the engine writes into such a picture.** The whole program, with the paths of the model
   and helper files, as text in the PNG. Its switch against that made no difference to a program's
   picture, so the app takes the text out of every picture it is handed (`ImageClient.withoutNotes`).
 - **Not done.** Face swapping and face-only likeness (they need a face model the engine does not
   have), holding the scene by its depth or outlines (the engine has no way to work those out from a
-  picture; only edges), hands and expressions in the pose, the same for other families, and either
-  helper in workflows or on the phone page. The times above are not learned from: a picture held to
-  a pose is left out of the timings.
+  picture; only edges), hands and expressions in the pose, more than one person in a described
+  pose, the same for other families, and a pose in workflows or on the phone page. The times above
+  are not learned from: a picture held to a pose is left out of the timings.
+
+**Two models on one picture.** *Edit It First* in the strip (`ImageCenter.editsFirst`) is for a
+model that cannot keep a person by itself, while a model made for editing is installed with its
+parts. `ImageCenter.plan` turns one prompt into two requests: the editing model's, with its own
+steps and guidance and what was typed as its instruction, and the chosen model's, drawn over the
+result at *Finish* (`finishChange`, 0.2 to 0.6, 0.35 as it comes). The second is told what was
+typed and then what the starting picture shows (`finishPrompt`, `description(of:)`, which walks
+back through pictures that were made from an instruction to the prompt that described them). A
+pose is left out of both.
+
+- **What was tried**, with FLUX.2 klein 4B (Q8_0) editing and RealVisXL V4.0 finishing, on the M3
+  Pro: “the same woman, now standing by the window with one hand on the curtain”. The edit kept the
+  room almost exactly and took 98 seconds with the model's loading; the finish took 49 seconds at
+  0.35. Told only the instruction, the second model let the hair go from red to brown and the
+  sweater from green to teal; told the description as well, it kept both. At 0.45 a patterned
+  pillow came out plain, and at 0.5 with the instruction alone a plant was gone. A change of
+  clothes held only with the change said first and the old description after it, which is the
+  order used. The face is the second model's own at every strength. Through the app's own path
+  (`ImageEditFirstLive`), one edit and two finishes took 3½ minutes.
+- **Not done.** A pose for the second model to hold the edit to, a third pass, and anything for a
+  photo that was added beyond the instruction: it has no description to say again.
+
+**Several pictures at once.** The **Several** button sets what one Return makes
+(`ImageBatch`, `ImageCenter.variations`): a picture for each line of a list, each line added to
+the prompt, or the same picture several times with one setting moved in even steps between two
+ends: *Keep*, *Hold*, *Change*, *Finish*, guidance, or nothing but the seed. `plan` lays them out
+as requests, and `generate` makes them one after another, each begun when the one before is done,
+so there is still one job at a time and a workflow's picture can come between. A picture that is
+edited first is two requests; when only the finish differs, as with *Finish* stepped, the edit is
+made once and every finish starts from it. Stopping, or a picture that fails, ends the rest, and
+the error says which picture it was and how many were not begun. A list is read at most 24 lines
+long, and a setting takes two to eight steps.
+
 
 **A prompt rewritten for the model.** The wand beside the prompt in Images has the model chosen for
 chat rewrite what was typed (`ImageCenter.rewriteDraft`). What the chat model is told is put
@@ -604,9 +690,18 @@ point as that model can use it.
   wrong is what a small model gets wrong: it took a knight to be a woman, once left out "standing",
   and once repeated phrases until it was stopped, which is what the cut is for. The pictures such
   prompts make were not compared with those from the words as typed.
-- **Not done.** Rewriting on the phone page, a list of things to leave out, and saying by hand how a
-  model reads when its name does not. Workflows have their own step that writes a prompt, which is
-  told the family but not the model.
+- **Several versions.** Asked for three (`rewriteDraft(versions:)`), the chat model is told to
+  number them and to vary only what was left open. `ImagePromptWriter.prompts` splits the answer
+  at the numbers, tidies each as it would a single prompt, and drops repeats; an answer without
+  numbers is one prompt. The words that were typed stay in the prompt until a version is chosen,
+  and asking again rewrites those words, not the version in their place. This was tried with the
+  stand-in only, not with a real chat model.
+- **Elsewhere.** The phone page asks for a rewrite through `ImageCenter.rewritten(_:)`, which
+  leaves the window's own prompt alone. A workflow's step that writes a prompt is told the same
+  things about the model that reads it (`ImagePromptWriter.system(forInstructions:)`), and its
+  answer is tidied the same way.
+- **Not done.** A list of things to leave out, and saying by hand how a model reads when its name
+  does not.
 
 **Add-ons.** An add-on (a LoRA file) is made for one family of models and does nothing useful with
 another, and a hub does not sort them that way. So the app reads the start of each file in a
@@ -688,11 +783,21 @@ makes a picture. What is set in Images has no part in a workflow.
 that fails ends the run. *Redo from Here* makes a new run that takes over what the earlier steps
 made, and does again whatever is no longer there, such as a picture that has been deleted.
 
-**What models are told and what is made of their answers.** A step that writes a prompt is told what
-the prompt is for (`WorkflowPrompts`): at most 45 words, in short phrases, for Stable Diffusion,
-whose reader stops after about 75 tokens; a paragraph for the newer families; only the change for a
-model that is shown the picture; the whole picture for one that draws over it. Prompts are asked for
-in English. Models say more than they are asked for all the same, so what a step passes on is
+**What models are told and what is made of their answers.** A step that writes a prompt is told
+which image model reads it, when the picture step it feeds has one (`WorkflowCenter.imageReader`):
+the model's name, how models of its kind read a prompt, what the prompt is for, and the words its
+add-ons need, in the same terms as the wand in Images (`ImagePromptWriter`). Its answer is then
+tidied as the wand's is, so a Pony model's prompt begins with its three tags. Without a picture
+step to go by, it is told what the prompt is for in general (`WorkflowPrompts`): at most 45 words,
+in short phrases, for Stable Diffusion, whose reader stops after about 75 tokens; a paragraph for
+the newer families; only the change for a model that is shown the picture; the whole picture for
+one that draws over it. Prompts are asked for in English.
+
+A step that changes a picture and keeps its person and scene can be given an SDXL model once the
+likeness files are on this Mac (`WorkflowStep.suits`, `keepsLook`). Such a model has to be told the
+whole new picture, so the step's prompt is what the picture showed followed by the step's own
+words, and its *Keep* is `WorkflowPictureOptions.firmness`. This was tried with the stand-in
+engines only. Models say more than they are asked for all the same, so what a step passes on is
 cleaned first (`WorkflowText`): thinking, introductions, labels, quotation marks, code fences,
 second versions, lists of things to avoid and closing remarks are taken off. A heading over a prompt
 stays unless it speaks of the prompt itself, since it may be all that says what to draw or change.
@@ -775,6 +880,11 @@ find out whether the idea holds up.
   phone that was locked for a minute only has to ask again. `GET /api/pictures` gives the image
   models, the job and the newest 90 pictures; `POST /api/pictures/make` calls
   `ImageCenter.generate`, so a picture from the phone waits its turn like one from the window.
+  `POST /api/pictures/rewrite` has the chat model rewrite the prompt for the image model in use. It
+  answers at once with a number, since loading a chat model can take longer than a phone waits for
+  one answer; the prompt, or why there is none, comes under that number with a later
+  `GET /api/pictures`. `POST /api/pictures/use` chooses among the ways the starting picture can be
+  used with the chosen model (`ImageCenter.startingWays`): keep, draw over, or edit first.
   `/picture?id=` serves a gallery picture by its id, never by a path, and `size=small` a 512-pixel
   JPEG for the grid. `/clip?id=` serves a clip's MP4 the same way, whole or in the part a `Range`
   header asks for (`WebResponse.keptFile`), since a phone's player asks for a video in parts and
@@ -847,12 +957,23 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
   since PDFs give the signs of some other scripts back as look-alikes.
 - A picture starts from one picture at a time: one in the gallery, or a photo added to it. There
   is no painting over part of a picture (inpainting) and no upscaling.
-- Keeping a look and following a pose with an SDXL model was tried with one model, a photographic
-  Pony model, and one pair of pictures. The likeness is of hair, clothes and place more than of a
-  face. See [Images](#images), *A look and a pose*.
+- Keeping a look and following a pose with an SDXL model was tried with two models, a photographic
+  Pony model and RealVisXL V4.0, and a few pictures. The likeness is of hair, clothes and place
+  more than of a face. See [Images](#images), *A look and a pose*.
+- A pose from words is one person in the positions the menus offer, and as good as the chat
+  model's choice among them: it was tried with one small chat model, Qwen3 4B, which misses on
+  unusual poses. Four pictures were made from such figures, with one SDXL model.
+- Two models on one picture was tried with one pair, FLUX.2 klein 4B and RealVisXL V4.0, and a
+  handful of changes to one picture. The second model draws the face its own way.
+- Several pictures at once are made one after another, with one model for all of them. There is
+  no queue of different prompts with different models, and the pictures of a batch are not laid
+  side by side to compare.
 - Having the chat model rewrite a prompt was tried with one small chat model, Qwen3 4B, and not by
-  comparing pictures. Which kind of SDXL model it writes for goes by the model's name alone. See
-  [Images](#images), *A prompt rewritten for the model*.
+  comparing pictures. Offering several versions was tried with the stand-in engine only. Which kind
+  of SDXL model it writes for goes by the model's name alone. See [Images](#images), *A prompt
+  rewritten for the model*.
+- On the phone page, the rewrite and the choice of how a starting picture is used were tried in
+  tests against the stand-in engines, not on a phone.
 - Clips are made by one model, FastWan 2.2 TI2V 5B, at about 832 × 480 and for at most five
   seconds, without sound. It was tried on one Mac, an M3 Pro with 36 GB; on a Mac with less memory
   the ratings are worked out, not measured. See [Images](#images), *Clips*, for what else was tried.

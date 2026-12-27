@@ -23,6 +23,24 @@ public enum WorkflowPrompts {
         case drawingOver(ImageFamily?)
     }
 
+    /// The image model that reads the prompt a step writes, when it is known which: its name, how it reads, what the prompt
+    /// is for, and the words that the add-ons of its step need to find in the prompt.
+    public struct ImageReader: Equatable, Sendable {
+        public var modelName: String
+        public var family: ImageFamily
+        public var style: ImagePromptWriter.Style
+        public var purpose: ImagePromptWriter.Purpose
+        public var words: [String]
+
+        public init(modelName: String, family: ImageFamily, style: ImagePromptWriter.Style, purpose: ImagePromptWriter.Purpose, words: [String] = []) {
+            self.modelName = modelName
+            self.family = family
+            self.style = style
+            self.purpose = purpose
+            self.words = words
+        }
+    }
+
     /// What the prompt that a step writes is for, going by the picture step that uses it. `family` says which family of model a step has.
     public static func reader(ofPromptFrom stepID: UUID, in workflow: Workflow, family: (WorkflowStep) -> ImageFamily?) -> Reader {
         guard let step = workflow.reader(ofPromptFrom: stepID) else { return .drawing(nil) }
@@ -42,9 +60,14 @@ public enum WorkflowPrompts {
         }
     }
 
-    static func system(for step: WorkflowStep, reader: Reader = .drawing(nil), isForDocument: Bool = false) -> String {
+    static func system(for step: WorkflowStep, reader: Reader = .drawing(nil), isForDocument: Bool = false, imageReader: ImageReader? = nil) -> String {
         switch step.kind {
         case .writePrompt:
+            // The model that reads the prompt is known: the chat model is told which it is and how it reads, as the wand in Images tells it.
+            if let imageReader {
+                return ImagePromptWriter.system(forInstructions: true, modelName: imageReader.modelName, family: imageReader.family, style: imageReader.style,
+                                                purpose: imageReader.purpose, keeping: imageReader.words)
+            }
             let job: String
             switch reader {
             case .drawing(let family):
@@ -72,8 +95,8 @@ public enum WorkflowPrompts {
 
     /// What a step that writes sends to its model.
     public static func turns(for step: WorkflowStep, instruction: String, materials: [Material], reader: Reader = .drawing(nil),
-                             isForDocument: Bool = false) -> [ChatClient.Turn] {
-        [ChatClient.Turn(role: "system", content: system(for: step, reader: reader, isForDocument: isForDocument)),
+                             isForDocument: Bool = false, imageReader: ImageReader? = nil) -> [ChatClient.Turn] {
+        [ChatClient.Turn(role: "system", content: system(for: step, reader: reader, isForDocument: isForDocument, imageReader: imageReader)),
          ChatClient.Turn(role: "user", content: message(instruction: instruction, materials: materials))]
     }
 

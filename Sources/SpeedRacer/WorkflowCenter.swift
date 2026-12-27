@@ -374,7 +374,9 @@ final class WorkflowCenter {
             guard step.suits(model.spec.family) else {
                 return Problem(stepID: step.id, text: step.kind == .makePicture
                     ? "\(model.name) only changes pictures. Choose a model that draws them."
-                    : "\(model.name) cannot \(step.picture.use == .keep ? "keep the person and scene of a picture" : "draw over a picture"). Choose another model.")
+                    : step.picture.use == .keep && ImageHelper.likeness.isOffered(for: model.spec.family)
+                        ? "\(model.name) needs its likeness files to keep the look of a picture. Get them in Images, above the prompt, or choose another model."
+                        : "\(model.name) cannot \(step.picture.use == .keep ? "keep the person and scene of a picture" : "draw over a picture"). Choose another model.")
             }
             guard model.isReady else {
                 let bytes = model.missingParts.reduce(0) { $0 + $1.bytes }
@@ -395,7 +397,8 @@ final class WorkflowCenter {
     func exampleRequest(for step: WorkflowStep, with model: InstalledImageModel) -> ImageRequest {
         var request = step.pictureRequest(prompt: "", for: model, addOns: step.picture.addOns)
         if step.kind == .changePicture {
-            request.basis = ImageBasis(pictureID: step.id, use: step.picture.use, change: step.picture.change).resolved(for: model.spec.family)
+            request.basis = ImageBasis(pictureID: step.id, use: step.picture.use, change: step.picture.change, firmness: step.picture.firmness)
+                .resolvedForThisMac(model.spec.family)
         }
         return request
     }
@@ -672,10 +675,11 @@ final class WorkflowCenter {
 
     private func write(_ step: WorkflowStep, of workflow: Workflow, in run: WorkflowRun, into result: inout WorkflowStepResult) async throws {
         let isPrompt = step.kind == .writePrompt
+        let imageReader = isPrompt ? imageReader(ofPromptFrom: step, in: workflow) : nil
         let turns = WorkflowPrompts.turns(
             for: step, instruction: result.instruction, materials: try materials(for: step, of: workflow, in: run),
             reader: WorkflowPrompts.reader(ofPromptFrom: step.id, in: workflow) { imageModel(for: $0)?.spec.family },
-            isForDocument: workflow.steps.contains { $0.kind == .createPDF && $0.texts.first == .step(step.id) })
+            isForDocument: workflow.steps.contains { $0.kind == .createPDF && $0.texts.first == .step(step.id) }, imageReader: imageReader)
         // Words are chosen the way Settings has it for chat. Whether to think first is the step's own choice.
         var options = AppState.shared.settings.generation
         options.allowsThinking = step.thinksFirst
@@ -684,7 +688,9 @@ final class WorkflowCenter {
         // A text that is translated or put in other words comes out about as long as it went in.
         let room = isPrompt ? Room.prompt : max(Room.text, WorkflowPrompts.roughTokens(turns) * 3 / 2)
         let answer = try await ask(turns, of: step, room: room + (step.thinksFirst ? Room.thinking : 0), options: options)
-        let text = isPrompt ? WorkflowText.prompt(from: answer.text) : WorkflowText.text(from: answer.text)
+        // A prompt for a model that is known is tidied as the wand's is: a Pony Diffusion model's begins with the tags it draws well with.
+        let text = imageReader.map { ImagePromptWriter.prompt(from: answer.text, style: $0.style, purpose: $0.purpose) }
+            ?? (isPrompt ? WorkflowText.prompt(from: answer.text) : WorkflowText.text(from: answer.text))
         // What there is of a text that was cut off is kept, to be read. The steps after it are not given half a text.
         if !text.isEmpty { result.text = text }
         if answer.wasCutOff {
@@ -693,6 +699,16 @@ final class WorkflowCenter {
                 : "The text was cut off, because it reached the most this model can hold at once. Ask for a shorter one, or give it less to work with.")
         }
         guard !text.isEmpty else { throw EngineError("The model gave an empty answer. Try again, or choose another model.") }
+    }
+
+    /// The image model that reads the prompt a step writes: that of the picture step the prompt goes to, when it has one.
+    /// The chat model is then told which model it writes for and how that model reads, without being asked to.
+    func imageReader(ofPromptFrom step: WorkflowStep, in workflow: Workflow) -> WorkflowPrompts.ImageReader? {
+        guard let reader = workflow.reader(ofPromptFrom: step.id), let model = imageModel(for: reader) else { return nil }
+        let images = AppState.shared.images
+        let words = reader.picture.addOns.flatMap { use in images.addOns.first { $0.path == use.path }?.triggerWords ?? [] }
+        return WorkflowPrompts.ImageReader(modelName: model.name, family: model.spec.family, style: ImageCenter.promptStyle(of: model),
+                                           purpose: reader.promptPurpose(with: model.spec.family), words: words)
     }
 
     /// Has a step's text model answer. `room` is what is left for the answer, in tokens.
@@ -763,7 +779,9 @@ final class WorkflowCenter {
         }
         let prompt = WorkflowPrompts.picturePrompt(
             texts: try materials(for: step, of: workflow, in: run).map(\.text), instruction: result.instruction,
-            earlierPrompt: step.keepsPicture(with: model.spec.family) ? nil : source.map(description))
+            // A model made for editing is told what to change. Any other has to be told the whole picture: one that draws over
+            // it, and one that is shown it for its look.
+            earlierPrompt: model.spec.family.keepsPersonAndScene && step.keepsPicture(with: model.spec.family) ? nil : source.map(description))
         guard !prompt.isEmpty else { throw EngineError("There is no prompt to draw from.") }
 
         let here = Set(images.addOns(for: model).map(\.path))

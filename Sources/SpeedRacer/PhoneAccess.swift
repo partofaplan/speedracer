@@ -210,6 +210,15 @@ final class PhoneAccess {
             app.images.startFrom(picture)
             return .json(["ok": true])
         case ("POST", "/api/pictures/add"): return await add(request)
+        case ("POST", "/api/pictures/use"):
+            guard let way = (fields["way"] as? String).flatMap(ImageCenter.StartingWay.init(rawValue:)), let model = app.selectedImageModel,
+                  app.images.startingWays(for: model).contains(way) else { return .problem(400, "The picture cannot be used that way with this model.") }
+            app.images.setStartingWay(way)
+            return .json(["ok": true])
+        case ("POST", "/api/pictures/rewrite"): return rewrite(fields)
+        case ("POST", "/api/pictures/rewrite/stop"):
+            app.images.cancelRewrite()
+            return .json(["ok": true])
         case ("GET", "/picture"): return pictureFile(request)
         case ("GET", "/clip"):
             guard let clip = picture(request.query["id"])?.clipURL else { return .problem(404, "That clip is no longer in the gallery.") }
@@ -331,6 +340,10 @@ final class PhoneAccess {
         return AppState.shared.images.pictures.first { $0.id == id }
     }
 
+    /// What became of the last prompt the page asked to have rewritten: the request's number, with the prompt, or with why
+    /// there is none, or alone when it was stopped.
+    @ObservationIgnored private var lastRewrite: [String: Any]?
+
     /// The most pictures of the gallery the page is told of, newest first.
     static let galleryLimit = 90
 
@@ -358,21 +371,38 @@ final class PhoneAccess {
                 // Changes with each new look at the picture, so the page knows when to fetch it again.
                 "preview": (isWaiting ? nil : current.preview.map { "\($0.count)-\(current.progress.label.hashValue)" }) ?? NSNull(),
                 "workflow": current.workflowName ?? NSNull(),
+                // Which of several pictures it is, when more than one is made at a time.
+                "part": current.part?.label ?? NSNull(),
             ] as [String: Any]
         }
         var start: Any = NSNull()
         if let model, let basis = images.basis(for: model) {
             let isClip = picture(basis.pictureID.uuidString)?.isClip == true
-            let use: String
-            switch (basis.use, isClip) {
-            case (.begin, true): use = "The clip carries on from the end of this one"
-            case (.begin, false): use = "The clip begins with this picture"
-            case (.keep, true): use = "Keeps the person and scene of this clip's last frame"
-            case (.keep, false): use = "Keeps the person and scene of this picture"
-            case (.redraw, true): use = "Draws over this clip's last frame"
-            case (.redraw, false): use = "Draws over this picture"
+            let what = isClip ? "this clip's last frame" : "this picture"
+            // A model that is shown the picture through its likeness files keeps its look, less exactly than one made for editing.
+            let keepsLook = basis.use == .keep && !model.spec.family.keepsPersonAndScene
+            var use: String, note: String?
+            if let editor = images.editor(for: model) {
+                use = "\(editor.name) changes \(what), then \(model.name) draws over the result"
+                note = "Say what should be different. Two models take turns, so this takes longer."
+            } else {
+                switch (basis.use, isClip) {
+                case (.begin, true): use = "The clip carries on from the end of this one"
+                case (.begin, false): use = "The clip begins with this picture"
+                case (.keep, _): use = keepsLook ? "Keeps the look of \(what)" : "Keeps the person and scene of \(what)"
+                case (.redraw, _): use = "Draws over \(what)"
+                }
+                if keepsLook {
+                    note = "Describe the whole new picture. The person, the clothes and the place come out alike, not identical."
+                } else if basis.use == .redraw, !images.canKeep(model), ImageHelper.likeness.isOffered(for: model.spec.family) {
+                    note = "To keep the picture's look with \(model.name), get its likeness files in SpeedRacer on the Mac, above the prompt in Images."
+                }
             }
-            start = ["id": basis.pictureID.uuidString, "use": use]
+            start = [
+                "id": basis.pictureID.uuidString, "use": use, "note": note ?? NSNull(),
+                "ways": images.startingWays(for: model).map { ["id": $0.rawValue, "label": $0.label] },
+                "way": images.startingWay(for: model)?.rawValue ?? NSNull(),
+            ] as [String: Any]
         } else if let point = images.startingPicture {
             start = ["id": point.id.uuidString, "use": point.isClip ? "Starts from this clip's last frame" : "Starts from this picture"]
         }
@@ -388,6 +418,12 @@ final class PhoneAccess {
             "length": app.settings.images.clipSeconds,
             "problem": pictureProblem() ?? NSNull(),
             "canMake": images.canGenerate,
+            // The chat model that can rewrite the prompt for the image model, when both are chosen, and whether it is at it.
+            "writer": (model == nil ? nil : app.selectedModel?.name) ?? NSNull(),
+            "canRewrite": images.canRewrite,
+            "rewriting": images.rewrite?.stage ?? NSNull(),
+            // The last prompt that the page asked to have rewritten, by the number its request was given.
+            "rewrite": lastRewrite ?? NSNull(),
             "error": images.lastError ?? NSNull(),
             "job": job,
             "start": start,
@@ -411,6 +447,26 @@ final class PhoneAccess {
         guard images.canGenerate else { return .problem(409, "Something is already being made. Ask for this when it is finished.") }
         images.generate(prompt)
         return .json(["ok": true])
+    }
+
+    /// Has the chat model rewrite the words typed on the page for the image model in use. The answer is the request's
+    /// number: loading a chat model can take longer than a phone waits for an answer, so the prompt is handed over with
+    /// the next look at the pictures, under that number.
+    private func rewrite(_ fields: [String: Any]) -> WebResponse {
+        let images = AppState.shared.images
+        let typed = (fields["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return .problem(400, "Type what you want to see first.") }
+        guard images.canRewrite else { return .problem(409, "The prompt cannot be rewritten right now. Choose a chat model, or wait for it to finish another.") }
+        let id = UUID().uuidString
+        Task {
+            do {
+                lastRewrite = ["id": id, "prompt": try await images.rewritten(typed)]
+            } catch {
+                // Stopping it, on the page or on the Mac, is not a fault to report.
+                lastRewrite = ImageCenter.isStop(error) ? ["id": id] : ["id": id, "error": "The prompt was not rewritten: \(error.localizedDescription)"]
+            }
+        }
+        return .json(["id": id])
     }
 
     /// Adds a photo from the phone to the gallery and makes it the one the next picture starts from. The body is the picture's file.

@@ -105,6 +105,67 @@ extension WorkflowCenterTests {
             #expect(asked.count == 3 && asked.last?[1].content == "What the person typed:\n\"\"\"\nat night\n\"\"\"")
         }
 
+        @Test func severalVersionsAreOfferedToChooseAmong() async throws {
+            defer { tidy() }
+            app.settings.selectedModelPath = try place.addWriter("chat").id
+            images.select(try place.addPainter("realPhoto_ponyV04", family: .sdxl))
+            var asked: [[ChatClient.Turn]] = []
+            var answer = "Here are three:\n1. 1girl, red hair, window, morning light, photo\n2. 1girl, red hair, window, dusk, photo.\n3. **1girl, red hair, window, rain outside, photo**"
+            images.scriptedPromptWriter = { turns in asked.append(turns); return answer }
+
+            images.draft = "a red-haired woman by a window"
+            images.rewriteDraft(versions: ImageCenter.versionCount)
+            try await place.until { images.rewrite == nil }
+            #expect(asked.last?[0].content.contains("Write 3 versions of the prompt for the person to choose among.") == true)
+            #expect(asked.last?[0].content.contains("Number them 1., 2., 3., each on a line of its own") == true)
+            // What was typed stays until one is chosen. Each version is cleaned as a single prompt is.
+            #expect(images.lastError == nil && images.draft == "a red-haired woman by a window" && images.offersVersions && !images.showsRewritten)
+            #expect(images.rewritten?.versions == [
+                "score_9, score_8_up, score_7_up, 1girl, red hair, window, morning light, photo",
+                "score_9, score_8_up, score_7_up, 1girl, red hair, window, dusk, photo",
+                "score_9, score_8_up, score_7_up, 1girl, red hair, window, rain outside, photo",
+            ])
+
+            images.choose(version: 1)
+            #expect(images.draft == "score_9, score_8_up, score_7_up, 1girl, red hair, window, dusk, photo" && images.showsRewritten && !images.offersVersions)
+            // The others can be looked at again, and another taken.
+            images.showVersions()
+            #expect(images.draft == "a red-haired woman by a window" && images.offersVersions)
+            images.choose(version: 2)
+            #expect(images.draft.hasSuffix("rain outside, photo") && images.showsRewritten)
+            images.choose(version: 7)
+            #expect(images.draft.hasSuffix("rain outside, photo"))
+
+            // Asking again rewrites what was typed, not the version that stands in its place.
+            images.rewriteDraft()
+            try await place.until { images.rewrite == nil }
+            #expect(asked.last?[1].content == "What the person typed:\n\"\"\"\na red-haired woman by a window\n\"\"\"")
+            #expect(asked.last?[0].content.contains("Answer with the prompt and nothing else") == true)
+
+            // Putting the versions away leaves what was typed.
+            images.putBackDraft()
+            images.rewriteDraft(versions: 3)
+            try await place.until { images.rewrite == nil }
+            #expect(images.offersVersions)
+            images.putBackDraft()
+            #expect(images.draft == "a red-haired woman by a window" && images.rewritten == nil && !images.offersVersions)
+
+            // Typing over what was typed puts them out of reach, since they are no longer versions of it.
+            images.rewriteDraft(versions: 3)
+            try await place.until { images.rewrite == nil }
+            images.draft = "a lighthouse"
+            #expect(!images.offersVersions && !images.showsRewritten)
+            images.choose(version: 0)
+            #expect(images.draft == "a lighthouse")
+
+            // A model that answers with one prompt where several were asked for has it put in the prompt.
+            answer = "1girl, red hair, window, photo"
+            images.draft = "a red-haired woman by a window"
+            images.rewriteDraft(versions: 3)
+            try await place.until { images.rewrite == nil }
+            #expect(images.showsRewritten && !images.offersVersions && images.draft == "score_9, score_8_up, score_7_up, 1girl, red hair, window, photo")
+        }
+
         @Test func aRewriteThatIsStoppedOrFailsLeavesWhatWasTyped() async throws {
             defer {
                 engines.release(.writing)

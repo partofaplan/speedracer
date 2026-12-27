@@ -41,7 +41,9 @@ usage: srcheck <command>
       --from <picture>             start from a picture or a photo: keep its person and scene (a model made for editing),
                                    draw over it, or begin a clip with it. It is made ready as the app does one that is added
       --redraw <0.2-0.9>           with --from, draw over the picture, changing it this much (the only way for most models)
+      --keep <0.3-1>               with --from and an SDXL model, how firmly its look is kept (default: 0.7)
       --pose <picture>             hold the people in the new picture to the pose of those in this one (SDXL, with the pose files)
+      --pose-set <json>            hold the person to a pose put in words instead; see pose-set
       --pose-strength <0.4-1>      how firmly (default: 0.8)
   prompt <llama-server> <model.gguf> <image model's name> <what was typed> [options]
                                    have a chat model rewrite a prompt for an image model, as the wand in Images does
@@ -53,6 +55,9 @@ usage: srcheck <command>
       --pose                       the pose is given to the image model as a drawing
       --show                       print what the chat model is sent as well
   pose <picture> <out.png>         draw the pose of the people in a picture as the stick figures a model can be made to follow
+  pose-set <json> <out.png>        draw the figure for a pose put in words: {"body":"sitting","right_arm":"on_hip"} [--shape <shape>]
+  pose-words <llama-server> <model.gguf> <words> <out.png>
+                                   have a chat model set the figure to a pose described in words, and draw it [--shape <shape>]
       --shape <square|portrait|landscape|tall|wide>   the shape of the picture it is for (default: the picture's own)
   addon-search <family> [query]    add-ons on Hugging Face for a family: sd1, sd2, sdxl, zImage, flux1, flux2Klein4B,
                                    flux2Klein9B, flux3Klein, flux1Kontext or qwenImageEdit
@@ -354,6 +359,47 @@ func run() async -> Int32 {
             try PoseSketch.sketch(of: picture, width: size.width, height: size.height).write(to: URL(fileURLWithPath: words[1]))
             print("\(figures.count) \(figures.count == 1 ? "person" : "people"), drawn at \(size.width) × \(size.height)")
 
+        case "pose-set" where arguments.count >= 3:
+            // The figure a described pose gives, from the JSON a chat model answers with.
+            let (words, shapeName) = taking("--shape", from: Array(arguments.dropFirst()))
+            guard words.count >= 2 else { throw EngineError("pose-set needs the pose as JSON and a file to save the drawing to") }
+            guard let pose = PoseWriter.description(from: words[0]) else { throw EngineError("There is no pose in that.") }
+            let size = (shapeName.flatMap(ImageShape.init(rawValue:)) ?? .square).size(for: .sdxl)
+            let figure = pose.figure(aspect: Double(size.width) / Double(size.height))
+            guard let png = PoseSketch.png(of: [figure], pictureSize: CGSize(width: size.width, height: size.height), width: size.width, height: size.height) else {
+                throw EngineError("The pose could not be drawn.")
+            }
+            try png.write(to: URL(fileURLWithPath: words[1]))
+            print("\(pose.summary)\n\(figure.found) of \(PoseSketch.Joint.allCases.count) points, drawn at \(size.width) × \(size.height)")
+
+        case "pose-words" where arguments.count >= 5:
+            // Has a chat model set the figure to a pose put in words, as the app does.
+            let (words, shapeName) = taking("--shape", from: Array(arguments.dropFirst()))
+            guard words.count >= 4 else { throw EngineError("pose-words needs llama-server, a chat model, the pose in words and a file to save the drawing to") }
+            let turns = PoseWriter.turns(words: words[2])
+            let engine = EngineServer(name: "srcheck-engine")
+            try await engine.start(binary: EngineBinary(url: URL(fileURLWithPath: words[0]), origin: .custom, version: nil),
+                                   model: URL(fileURLWithPath: words[1]), contextSize: 4096, options: LoadOptions())
+            guard let endpoint = engine.endpoint else { throw EngineError("no endpoint") }
+            var options = GenerationOptions()
+            options.allowsThinking = false
+            options.maxTokens = 300
+            let started = Date()
+            var answer = ""
+            for try await event in ChatClient.stream(endpoint: endpoint, turns: turns, options: options) {
+                if case .content(let text) = event { answer += text }
+            }
+            await engine.stop()
+            print("answer (\(String(format: "%.1f", Date().timeIntervalSince(started)))s): \(answer.trimmingCharacters(in: .whitespacesAndNewlines))")
+            guard let pose = PoseWriter.description(from: answer) else { throw EngineError("There is no pose in that answer.") }
+            let size = (shapeName.flatMap(ImageShape.init(rawValue:)) ?? .square).size(for: .sdxl)
+            let figure = pose.figure(aspect: Double(size.width) / Double(size.height))
+            guard let png = PoseSketch.png(of: [figure], pictureSize: CGSize(width: size.width, height: size.height), width: size.width, height: size.height) else {
+                throw EngineError("The pose could not be drawn.")
+            }
+            try png.write(to: URL(fileURLWithPath: words[3]))
+            print("\(pose.summary)\n\(figure.found) of \(PoseSketch.Joint.allCases.count) points, drawn at \(size.width) × \(size.height)")
+
         case "image" where arguments.count >= 4:
             func value(_ flag: String) -> String? {
                 arguments.indices.first { arguments[$0] == flag && $0 + 1 < arguments.count }.map { arguments[$0 + 1] }
@@ -389,7 +435,8 @@ func run() async -> Int32 {
                 let ready = try ImageBasisPicture.prepared(try Data(contentsOf: URL(fileURLWithPath: from)))
                 let data = ready.png, fromSize = (width: ready.width, height: ready.height)
                 let asked = ImageBasis(pictureID: UUID(), use: value("--redraw") == nil ? .keep : .redraw,
-                                       change: value("--redraw").flatMap(Double.init) ?? ImageBasis.usualChange)
+                                       change: value("--redraw").flatMap(Double.init) ?? ImageBasis.usualChange,
+                                       firmness: value("--keep").flatMap(Double.init) ?? ImageBasis.usualFirmness)
                 let basis = asked.resolvedForThisMac(spec.family)
                 if basis.use != asked.use, basis.use != .begin {
                     let lacking = ImageHelper.likeness.missingParts(for: spec.family)
@@ -418,6 +465,13 @@ func run() async -> Int32 {
                 guard ImageHelper.pose.isOffered(for: spec.family) else { throw EngineError("\(spec.family.label) models cannot follow a pose. Only SDXL models can.") }
                 request.pose = ImagePose(pictureID: UUID(), strength: value("--pose-strength").flatMap(Double.init) ?? ImagePose.usualStrength)
                 posePNG = try PoseSketch.sketch(of: try Data(contentsOf: URL(fileURLWithPath: from)), width: request.width, height: request.height)
+            }
+            if let json = value("--pose-set") {
+                guard ImageHelper.pose.isOffered(for: spec.family) else { throw EngineError("\(spec.family.label) models cannot follow a pose. Only SDXL models can.") }
+                guard let described = PoseWriter.description(from: json) else { throw EngineError("There is no pose in what --pose-set was given.") }
+                request.pose = ImagePose(described: described, strength: value("--pose-strength").flatMap(Double.init) ?? ImagePose.usualStrength)
+                posePNG = described.png(width: request.width, height: request.height)
+                print("pose: \(described.summary)")
             }
             let helpers = ImageScript.helpers(for: request, family: spec.family)
             let missing = (spec.family.companions + helpers.flatMap { $0.parts(for: spec.family) }).filter { !$0.isOnDisk }
