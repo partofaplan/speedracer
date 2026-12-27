@@ -7,8 +7,8 @@ cd "$(dirname "$0")/.."
 CONFIG="${1:-release}"
 APP="build/SpeedRacer.app"
 # The version people see in About SpeedRacer and in the disk image's name. Raise it for each release.
-VERSION="1.5.0"
-BUILD="6"
+VERSION="1.6.0"
+BUILD="7"
 
 swift build -c "$CONFIG" --product SpeedRacer
 BIN="$(swift build -c "$CONFIG" --show-bin-path)/SpeedRacer"
