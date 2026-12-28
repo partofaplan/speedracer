@@ -422,16 +422,9 @@ private struct StepResultView: View {
         if let working = center.working, working.runID == run.id, working.stepID == result.id {
             if let job = state.images.job, result.kind.output == .picture, job.workflowName != nil {
                 HStack(alignment: .top, spacing: 14) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6))
-                        if let data = job.preview, let image = NSImage(data: data) {
-                            Image(nsImage: image).resizable().clipShape(RoundedRectangle(cornerRadius: 8))
-                        } else {
-                            ProgressView()
-                        }
-                    }
-                    .aspectRatio(CGFloat(job.request.width) / CGFloat(job.request.height), contentMode: .fit)
-                    .frame(maxWidth: 220, maxHeight: 220)
+                    PicturePreview(data: job.preview, look: state.settings.images.previewLook)
+                        .aspectRatio(CGFloat(job.request.width) / CGFloat(job.request.height), contentMode: .fit)
+                        .frame(maxWidth: 220, maxHeight: 220)
                     VStack(alignment: .leading, spacing: 6) {
                         if let fraction = job.progress.fraction { ProgressView(value: fraction) } else { ProgressView().progressViewStyle(.linear) }
                         Text(job.progress.label)

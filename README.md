@@ -54,8 +54,11 @@ up by hand. Your chats and pictures stay on your Mac.
   folder every day, using only the folders and websites you give it. By default it lists the changes
   it wants to make to your files and waits for your OK.
 - **Use it from your phone.** Turn on a page that your phone opens over your home Wi-Fi, and chat
-  or make pictures from the sofa with the models on your Mac. The chat model rewrites your prompt
-  there too.
+  or make pictures from the sofa with the models on your Mac. Everything Images can set is there
+  too, you can save a picture to the phone or delete it from the Mac, and you can find a model and
+  have the Mac download it.
+- **Run it in the background.** SpeedRacer can leave the Dock and sit in the menu bar, there for
+  your phone and your automations without a window, from the moment you log in.
 - **Tune the answers**: a system prompt, a style from precise to creative, a cap on reply length,
   and more.
 
@@ -72,6 +75,7 @@ up by hand. Your chats and pictures stay on your Mac.
 - [Workflows](#workflows): [set one up](#set-up-a-workflow), [PDFs](#pdfs), [test data](#make-test-data), [combine files](#combine-files), [summarize a PDF](#summarize-a-pdf)
 - [Automations](#automations)
 - [Use it from your phone](#use-it-from-your-phone)
+- [Run it in the background](#run-it-in-the-background)
 - [Privacy and your data](#privacy-and-your-data)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [Good to know](#good-to-know)
@@ -287,6 +291,10 @@ model menu opens this list.
 
 Open SpeedRacer → **Settings…** (⌘,).
 
+**General** holds how SpeedRacer is there when its window is not: **Run in the background**,
+**Start without opening the window** and **Open SpeedRacer at login**. See
+[Run it in the background](#run-it-in-the-background).
+
 **Chat** holds what you tell the model and how much it says back:
 
 - **System prompt**: instructions the model gets before every conversation.
@@ -374,6 +382,10 @@ offers **Get Parts**.
 ### Make a picture
 
 - A rough view of the picture appears as it is drawn. Stop it with the stop button or ⌘.
+- **To keep that view to yourself**, click the eye in its corner and choose **Blur It** or
+  **Hide It**. Blurred, only its colors show; hidden, nothing does until the picture is finished.
+  **Show It** brings it back. The same choice is in Settings → Images, under **While a picture is
+  made**, and it holds for clips and for pictures a workflow makes.
 - The pop-up under the prompt sets the shape: **Square**, **Portrait**, **Landscape**, **Tall** or
   **Wide**. Each keeps about the number of pixels the model was trained on, which is where it draws
   best.
@@ -649,7 +661,7 @@ there while an SDXL model is chosen.
 - Add-ons work as usual. A picture made this way says so in its details, and **Use Its Prompt and
   Settings** brings the pose back. The pose is cleared when you quit, or delete its picture.
 - **Elsewhere.** On [the page for your phone](#use-it-from-your-phone) an SDXL model keeps a
-  picture's look as it does here; the pose stays on the Mac. In a [workflow](#the-steps), a step
+  picture's look and follows a pose as it does here. In a [workflow](#the-steps), a step
   that changes a picture can keep its look with an SDXL model, with a **Keep** slider of its own;
   workflows have no pose.
 - The files come from Hugging Face (`h94/IP-Adapter` and `xinsir/controlnet-union-sdxl-1.0`, both
@@ -1001,7 +1013,9 @@ for it in each automation that may use it.
 Automations run while SpeedRacer is open. Closing its window leaves it running, and while any
 automation is on, a bolt in the menu bar shows what is happening, any runs waiting for your OK, and
 recent runs. Quitting stops automations. To have them running after a restart, turn on **Open
-SpeedRacer at login** in Settings → Automations. A file that arrives, or a scheduled time that
+SpeedRacer at login** in Settings → General; with
+[**Run in the background**](#run-it-in-the-background) SpeedRacer does that without a window or a
+place in the Dock. A file that arrives, or a scheduled time that
 passes, while SpeedRacer isn't running is not made up later. One run happens at a time; others wait
 their turn. A scheduled run is skipped, though, if the same automation is still running or waiting
 its turn when the time comes.
@@ -1019,9 +1033,9 @@ with several parts. Larger models, or thinking turned on, do better.
 
 ## Use it from your phone
 
-SpeedRacer can serve a page that your phone opens in its browser, to chat and make pictures with the
-models on your Mac. Nothing is installed on the phone and nothing leaves your network: the phone is
-one more screen for the app, and the Mac does the work.
+SpeedRacer can serve a page that your phone opens in its browser, to chat, make pictures and get
+models with your Mac. Nothing is installed on the phone and nothing leaves your network: the phone
+is one more screen for the app, and the Mac does the work.
 
 **To turn it on:**
 
@@ -1036,37 +1050,63 @@ one more screen for the app, and the Mac does the work.
 - **Chat.** Pick a chat model, write a message and watch the answer arrive. **Chats** lists your
   conversations, the same ones as on the Mac, so you can carry one on from either.
 - **Images.** Pick an image model and a shape, describe the picture and tap **Make Picture**. You
-  see it take shape, and it lands in the gallery on the Mac too. Tap a picture to see it whole, to
-  **Start From This** or to use its prompt again. Touch and hold a picture to save it to
-  the phone.
-- **Have the prompt rewritten.** With a chat model chosen, **Rewrite** has it turn what you typed
-  into a prompt for the image model in use, as [the wand](#make-a-picture) does on the Mac.
-  **Put Back What I Typed** undoes it. If the chat model has to be loaded first, this takes a
-  little while; the page says what is going on.
-- **Choose how a starting picture is used.** Under the picture you start from, a menu offers what
-  the chosen model can do with it: **Keep the Person and Scene**, **Draw Over It**, or
-  [**Edit It First**](#have-two-models-work-on-one-picture) with a second model. An SDXL model
-  keeps the picture's look once its likeness files are on the Mac; the page tells you when they
-  are missing.
+  see it take shape, and it lands in the gallery on the Mac too. Everything
+  [Images](#make-pictures) can set on the Mac can be set here:
+  - **Options**: steps, guidance, **Make the same picture again** with its seed, and **Leave out**.
+  - **Several**: a picture for each line of a list, or the same picture several times with one
+    setting moved in steps. The button then says how many it makes.
+  - **Pose**, with an SDXL model: describe the pose for the chat model to set, or set the figure
+    part by part. **Hold** says how firmly the picture is held to it.
+  - **Add-ons**: turn the ones on the Mac on or off, set their strength, and add the words an
+    add-on answers to. **Find Add-ons** looks for more.
+  - **Have the prompt rewritten.** With a chat model chosen, **Rewrite** has it turn what you typed
+    into a prompt for the image model in use, as [the wand](#make-a-picture) does on the Mac, and
+    **3 Versions** has it write three to choose among. **Put Back What I Typed** undoes it. If the
+    chat model has to be loaded first, this takes a little while; the page says what is going on.
+  - **The starting picture.** Under the picture you start from, choose what the chosen model does
+    with it (**Keep the Person and Scene**, **Draw Over It**, or
+    [**Edit It First**](#have-two-models-work-on-one-picture) with a second model), how far the new
+    picture may move from it, and whether each new picture becomes the next one's start. When a
+    model needs files to keep a look or follow a pose, a button there has the Mac get them.
+
+  What you set is what the Mac has set: the two show the same model, options and starting picture.
+  Only the prompt you are typing is the phone's own.
+- **A picture, opened.** Tap a picture to see it whole, with everything it was made with.
+  **Save to This Phone** downloads the file; to put a picture straight into Photos, touch and
+  hold it and choose the browser's own save. **Start From This**, **Use Its Pose**, **Use Its
+  Prompt** and **Use Its Prompt and Settings** carry it into the next picture. **Delete** asks once
+  more (**Delete From the Mac?**), then takes the picture out of the gallery on the Mac for good and
+  shows the next one.
+- **While a picture is made**, the menu under it chooses **Show the preview**, **Blur the preview**
+  or **Hide the preview**. Hidden, the phone does not fetch the unfinished picture at all. The
+  phone remembers its own choice; until you make one it does what the Mac is set to.
 - **Photos.** Tap **Start From a Photo** to choose one from the phone's library, or to take one.
   The phone makes it smaller and sends it to the Mac, where it goes in the gallery and becomes the
   starting point for the next picture or clip. See
   [Start from a photo of your own](#start-from-a-photo-of-your-own).
 - **Clips.** With a model that makes clips chosen, the page offers a length and the button reads
   **Make Clip**. A clip in the gallery is marked with its length; tap it to play it, and
-  **Save Clip** to keep it on the phone.
+  **Save to This Phone** to keep it there.
+- **Models.** **On the Mac** lists the chat and image models you have, each with how it runs on
+  the Mac, and lets you choose which one Chat and Images use. **Find** searches the places you get
+  models from (chat models, image models, and add-ons for your image model); tap a model to see
+  its versions, each rated for the Mac, and tap **Download to the Mac**. **Downloads** shows how
+  far each has got, with **Stop** and **Try Again**. The files go to the Mac, never to the phone,
+  and a download carries on when you close the page.
 
 The page shows what the app has: the model you choose there is the model chosen on the Mac, and one
-answer or picture is made at a time, whoever asked for it. Downloading models, add-ons, workflows,
-automations and settings stay on the Mac.
+answer or picture is made at a time, whoever asked for it. Deleting models, adding places to get
+models, workflows, automations and settings stay on the Mac.
 
 **Good to know:**
 
-- **SpeedRacer has to be open and the Mac awake.** Its window can be closed. **Keep this Mac awake
+- **SpeedRacer has to be open and the Mac awake.** Its window can be closed, and with
+  [**Run in the background**](#run-it-in-the-background) it need not show at all. **Keep this Mac awake
   while this is on** stops the Mac from going to sleep when idle; a laptop with its lid shut sleeps
   anyway.
-- **The code holds a key.** Whoever has the link can use your models and see your chats and
-  pictures, so share it only with your own devices. **Make a New Key** disconnects every phone
+- **The code holds a key.** Whoever has the link can use your models, see your chats and
+  pictures, delete pictures and start downloads to your Mac, so share it only with your own
+  devices. **Make a New Key** disconnects every phone
   until it scans the new code.
 - **The connection is not encrypted.** Someone else on the same network could listen in, so use this
   on a network you trust and turn it off on public Wi-Fi. It works away from home only over a
@@ -1083,6 +1123,30 @@ automations and settings stay on the Mac.
 - **Port** is the number at the end of the address. Change it only if SpeedRacer says another
   program is using it.
 
+## Run it in the background
+
+SpeedRacer keeps working when you close its window: the page for your phone stays on, automations
+and workflows run, and downloads carry on. Ordinarily it stays in the Dock while it does. Settings →
+**General** lets it step out of the way:
+
+- **Run in the background.** When you close the last SpeedRacer window, it leaves the Dock and the
+  app switcher, and stays in the menu bar as a bolt. The bolt is filled while something is being
+  made, written or downloaded. Its menu says what is going on (whether phones can connect, an
+  answer or picture in progress, downloads), lists your automations as before, and has **Open
+  SpeedRacer**, **Settings…** and **Quit SpeedRacer**.
+- **Start without opening the window.** SpeedRacer starts straight into the menu bar. This needs
+  **Run in the background**, since the menu bar is then the way in.
+- **Open SpeedRacer at login.** With all three on, SpeedRacer is there after a restart without
+  showing itself.
+
+To get the window back, choose **Open SpeedRacer** from the bolt's menu, or open the app as you
+open any other (from Launchpad, Spotlight or the Finder). It returns to the Dock while a window is
+open. Quit from the bolt's menu; while a window is open, ⌘Q works as always.
+
+Models are loaded and unloaded as they are with the window open (see
+[Sharing memory](#sharing-memory)). Without **Run in the background**, nothing changes: SpeedRacer
+stays in the Dock, and the bolt shows only while an automation is on.
+
 ## Privacy and your data
 
 - Your chats, pictures, workflows, automations and models are kept on your Mac, in
@@ -1092,7 +1156,8 @@ automations and settings stay on the Mac.
 - The engines run on your Mac and accept connections only from it.
 - Nothing on your Mac can be reached from another device unless you turn on
   [the page for your phone](#use-it-from-your-phone). While that is on, a device on your network
-  that has the key can read your chats and pictures and use your models. The key is kept in the
+  that has the key can read your chats and pictures, delete pictures, use your models and have the
+  Mac download more. The key is kept in the
   settings file.
 - SpeedRacer goes online only to download the engines (from GitHub), to browse and download models
   (from Hugging Face, the Ollama Library and repositories you add), and to reach the websites you

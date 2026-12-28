@@ -778,6 +778,32 @@ final class AppState {
     /// How many downloads stopped with a problem and wait to be tried again.
     var failedDownloads: Int { downloads.values.count { !$0.isRunning } }
 
+    // MARK: In the background
+
+    /// Whether something is being made, written or fetched, for the menu bar item to show.
+    var isBusyInBackground: Bool {
+        automations.working != nil || generatingConversationID != nil || images.isWorking
+            || workflows.runs.contains { $0.status == .running } || runningDownloads > 0
+    }
+
+    /// What the app is doing, a line for each thing, for the menu bar item's menu while there is no window to show it.
+    var backgroundStatus: [String] {
+        var lines: [String] = []
+        switch phone.status {
+        case .on: lines.append("Phones can connect")
+        case .failed: lines.append("The page for phones could not be turned on")
+        case .starting: lines.append("Turning on the page for phones…")
+        case .off: break
+        }
+        if generatingConversationID != nil { lines.append("Writing an answer…") }
+        if let job = images.nextJob ?? images.job { lines.append("Making a \(job.request.isClip ? "clip" : "picture")…") }
+        if workflows.runs.contains(where: { $0.status == .running }) { lines.append("Running a workflow…") }
+        let fetching = runningDownloads
+        if fetching > 0 { lines.append(fetching == 1 ? "1 download under way" : "\(fetching) downloads under way") }
+        if failedDownloads > 0 { lines.append(failedDownloads == 1 ? "1 download stopped" : "\(failedDownloads) downloads stopped") }
+        return lines.isEmpty ? ["Nothing is being made"] : lines
+    }
+
     func presentError(_ title: String, _ detail: String) {
         let alert = NSAlert()
         alert.messageText = title

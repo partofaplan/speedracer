@@ -11,10 +11,10 @@ import WebKit
 extension WorkflowCenterTests {
     @MainActor
     @Suite struct Phone {
-        private let place: WorkflowPlace
-        private var app: AppState { place.app }
-        private var engines: StandInEngines { place.engines }
-        private let key = WebKey.make()
+        let place: WorkflowPlace
+        var app: AppState { place.app }
+        var engines: StandInEngines { place.engines }
+        let key = WebKey.make()
 
         init() async throws {
             place = try await WorkflowPlace()
@@ -22,7 +22,7 @@ extension WorkflowCenterTests {
             app.settings.phone.key = key
         }
 
-        private struct Answer {
+        struct Answer {
             var response: WebResponse
             var status: Int { response.status }
             var fields: [String: Any] { ((try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]) ?? [:] }
@@ -31,7 +31,7 @@ extension WorkflowCenterTests {
         }
 
         /// Asks as a browser would, with the request written out and read back in.
-        private func ask(_ method: String, _ target: String, _ body: [String: Any]? = nil, cookie: String?, fromPage: Bool = true,
+        func ask(_ method: String, _ target: String, _ body: [String: Any]? = nil, cookie: String?, fromPage: Bool = true,
                          headers: [String: String] = [:], file: Data? = nil) async throws -> Answer {
             let data = try file ?? body.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data()
             var head = "\(method) \(target) HTTP/1.1\r\nHost: mac.local\r\n"
@@ -43,8 +43,8 @@ extension WorkflowCenterTests {
             return Answer(response: await app.phone.answer(request))
         }
 
-        private func get(_ target: String) async throws -> Answer { try await ask("GET", target, cookie: key) }
-        private func post(_ target: String, _ body: [String: Any] = [:]) async throws -> Answer { try await ask("POST", target, body, cookie: key) }
+        func get(_ target: String) async throws -> Answer { try await ask("GET", target, cookie: key) }
+        func post(_ target: String, _ body: [String: Any] = [:]) async throws -> Answer { try await ask("POST", target, body, cookie: key) }
 
         @Test func onlyAPhoneWithTheKeyIsLetIn() async throws {
             let picture = try place.addPicture("A harbor")
@@ -483,7 +483,7 @@ extension WorkflowCenterTests {
             let length = Double(try await script(view, "document.getElementById('viewer-clip').duration")) ?? 0
             #expect(abs(length - Double(StandInEngines.clipFrames) / Double(StandInEngines.clipRate)) < 0.1)
             #expect(try await script(view, "document.getElementById('viewer-save').hidden + ' ' + document.getElementById('viewer-save').download") == "false A fox runs through snow.mp4")
-            #expect(try await script(view, "document.getElementById('viewer-facts').textContent").contains("2 s long"))
+            #expect(try await script(view, "document.getElementById('viewer-facts').textContent").contains("2 s at"))
             try await shoot(view, "18-phone-clip")
 
             // Asked for there, a clip of the length chosen there is made here.
@@ -511,7 +511,7 @@ extension WorkflowCenterTests {
 
         // MARK: In a browser
 
-        private func script(_ view: WKWebView, _ source: String) async throws -> String {
+        func script(_ view: WKWebView, _ source: String) async throws -> String {
             try await withCheckedThrowingContinuation { continuation in
                 view.evaluateJavaScript("String(\(source))") { value, error in
                     if let error { continuation.resume(throwing: error) } else { continuation.resume(returning: value as? String ?? "") }
@@ -519,7 +519,7 @@ extension WorkflowCenterTests {
             }
         }
 
-        private func untilScript(_ view: WKWebView, _ source: String, is wanted: String) async throws {
+        func untilScript(_ view: WKWebView, _ source: String, is wanted: String) async throws {
             var last = ""
             for _ in 0..<600 {
                 last = (try? await script(view, source)) ?? ""
@@ -530,17 +530,17 @@ extension WorkflowCenterTests {
             throw CancellationError()
         }
 
-        private var shots: URL? {
+        var shots: URL? {
             ProcessInfo.processInfo.environment["SPEEDRACER_SNAPSHOT_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
         }
 
-        private func save(_ image: NSImage?, _ name: String) throws {
+        func save(_ image: NSImage?, _ name: String) throws {
             guard let shots, let tiff = image?.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
             try FileManager.default.createDirectory(at: shots, withIntermediateDirectories: true)
             try png.write(to: shots.appendingPathComponent("\(name).png"))
         }
 
-        private func shoot(_ view: WKWebView, _ name: String) async throws {
+        func shoot(_ view: WKWebView, _ name: String) async throws {
             guard shots != nil else { return }
             try await Task.sleep(for: .milliseconds(400))
             let image: NSImage? = await withCheckedContinuation { continuation in
@@ -676,8 +676,8 @@ extension WorkflowCenterTests {
             try await shoot(view, "17-phone-photo")
             // In the viewer it is told apart from the pictures made here, and has no prompt to use again.
             _ = try await script(view, "(document.querySelector('#gallery button').click(), 1)")
-            try await untilScript(view, "document.getElementById('viewer').open + ' ' + document.getElementById('viewer-prompt-again').hidden + ' ' + document.getElementById('viewer-facts').textContent",
-                                  is: "true true A picture of your own · 1168 × 880")
+            try await untilScript(view, "document.getElementById('viewer').open + ' ' + document.getElementById('viewer-prompt-again').hidden + ' ' + document.getElementById('viewer-facts').textContent.startsWith('A picture of your own · 1168 × 880 · added ')",
+                                  is: "true true true")
             _ = try await script(view, "(document.getElementById('close-viewer').click(), 1)")
 
             // The tab in Settings, with the code that a phone scans, and as it is when the firewall is in the way.

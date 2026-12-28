@@ -254,20 +254,10 @@ private struct JobView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.6))
-                if let data = job.preview, let image = NSImage(data: data) {
-                    // The preview is a small, rough reading of the unfinished picture, so it is shown soft.
-                    Image(nsImage: image)
-                        .resizable()
-                        .interpolation(.medium)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                } else {
-                    ProgressView().controlSize(.large)
-                }
-            }
-            .aspectRatio(CGFloat(job.request.width) / CGFloat(job.request.height), contentMode: .fit)
-            .frame(maxWidth: CGFloat(job.request.width), maxHeight: CGFloat(job.request.height))
+            PicturePreview(data: job.preview, look: state.settings.images.previewLook)
+                .aspectRatio(CGFloat(job.request.width) / CGFloat(job.request.height), contentMode: .fit)
+                .frame(maxWidth: CGFloat(job.request.width), maxHeight: CGFloat(job.request.height))
+                .overlay(alignment: .topTrailing) { PreviewLookMenu().padding(8) }
 
             VStack(spacing: 6) {
                 if let fraction = job.progress.fraction {
@@ -300,6 +290,80 @@ private struct JobView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// The rough look at a picture that is being made, as Settings has it shown: as it comes, blurred, or not at all.
+struct PicturePreview: View {
+    /// The look so far, as a PNG. `nil` before there is one.
+    let data: Data?
+    let look: ImagePreviewLook
+    var corner: CGFloat = 8
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: corner).fill(.quaternary.opacity(0.6))
+            if look == .hidden {
+                VStack(spacing: 8) {
+                    Image(systemName: "eye.slash")
+                        .font(.title2)
+                    Text("Hidden while it is made")
+                        .font(.callout)
+                }
+                .foregroundStyle(.secondary)
+                .padding(8)
+            } else if look == .blurred, let data, let image = Self.smudge(data) {
+                // A handful of pixels stretched over the frame and blurred: the colors are left, and nothing of what is in it.
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .blur(radius: 24, opaque: true)
+                    .clipShape(RoundedRectangle(cornerRadius: corner))
+                    .accessibilityHidden(true)
+            } else if let data, let image = NSImage(data: data) {
+                // The preview is a small, rough reading of the unfinished picture, so it is shown soft.
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.medium)
+                    .clipShape(RoundedRectangle(cornerRadius: corner))
+            } else {
+                ProgressView().controlSize(.large)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: corner))
+    }
+
+    /// The picture at a handful of pixels: enough for its colors, too few for what is in it.
+    static func smudge(_ data: Data) -> NSImage? {
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 12]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return NSImage(cgImage: small, size: NSSize(width: small.width, height: small.height))
+    }
+}
+
+/// The small menu on the picture that is being made, for how it is shown meanwhile.
+struct PreviewLookMenu: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        @Bindable var state = state
+        Menu {
+            Picker("While a picture is made", selection: $state.settings.images.previewLook) {
+                ForEach(ImagePreviewLook.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: state.settings.images.previewLook == .shown ? "eye" : "eye.slash")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(.regularMaterial, in: Capsule())
+        .help("Show the picture while it is made, blur it, or hide it until it is finished")
+        .accessibilityLabel("How the picture is shown while it is made")
     }
 }
 
@@ -339,7 +403,7 @@ private struct FinishedPictureView: View {
                     .textSelection(.enabled)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(facts)
+                Text(PictureText.facts(picture))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -411,8 +475,12 @@ private struct FinishedPictureView: View {
         guard let basis = picture.request.basis else { return nil }
         return state.images.pictures.first { $0.id == basis.pictureID }
     }
+}
 
-    private var facts: String {
+/// Wording about pictures that the window and the page for a phone share.
+enum PictureText {
+    /// What a picture was made with, for the line under it.
+    static func facts(_ picture: GeneratedImage) -> String {
         let request = picture.request
         if picture.isAdded {
             return "A picture of your own · \(request.width) × \(request.height) · added \(picture.date.formatted(date: .abbreviated, time: .omitted))"
@@ -427,6 +495,109 @@ private struct FinishedPictureView: View {
         if let pose = request.pose { parts.append(pose.summary) }
         if !request.negativePrompt.isEmpty { parts.append("without: \(request.negativePrompt)") }
         return parts.joined(separator: " · ")
+    }
+
+    /// Which pose the next picture is held to. `picture` is the one it was read from, when it was read from one.
+    static func poseTitle(_ pose: ImagePose, from picture: GeneratedImage?) -> String {
+        if let picture { return "The next picture follows the pose in “\(picture.title)”" }
+        if let words = pose.words { return "The next picture follows the pose “\(words)”" }
+        return "The next picture follows a pose set by hand"
+    }
+
+    /// What holding the next picture to a pose does with the chosen model, or why it is left out.
+    @MainActor static func poseExplanation(_ pose: ImagePose, with model: InstalledImageModel?, in center: ImageCenter) -> String {
+        guard let model else { return "Choose an SDXL model to follow a pose." }
+        if !ImageHelper.pose.isOffered(for: model.spec.family) { return "\(model.name) cannot follow a pose, so this is left out. SDXL models can." }
+        if center.editor(for: model) != nil { return "Left out while the picture is edited first: a model made for editing cannot be held to a pose. Say the pose in the prompt." }
+        if !center.isReady(.pose, for: model) { return "\(model.name) needs one more file to follow a pose. It is shared by every SDXL model." }
+        let what = pose.described.map { $0.summary + "." } ?? "Only the pose is taken: where the head, arms and legs are."
+        return what + " Who is in the new picture and where comes from the prompt"
+            + (center.basis(for: model)?.use == .keep ? " and the starting picture." : ". Start from a picture too, to keep a person and place.")
+    }
+
+    /// What moving a setting a step with each picture does, for where several are asked for at once.
+    static func batchExplanation(of setting: ImageBatch.Setting, product: String, modelName: String) -> String {
+        switch setting {
+        case .seed: return "The same prompt and settings, from different random noise each time, to pick the best."
+        case .firmness: return "How firmly the starting picture’s look is kept, moved a step with each \(product). The rest is the same for all, the random noise included, so this is all that differs."
+        case .pose: return "How firmly the \(product) is held to the pose, moved a step with each one. The rest is the same for all, the random noise included."
+        case .change: return "How far the \(product) may move from the one it is drawn over, moved a step with each one. The rest is the same for all, the random noise included."
+        case .finish: return "How far \(modelName) may move from the edited picture, moved a step with each one. The picture is edited once, and all of them start from that edit."
+        case .guidance: return "How strictly the prompt is followed, moved a step with each \(product). The rest is the same for all, the random noise included."
+        }
+    }
+
+    /// What asking for several pictures will make, as things stand, with `prompt` as the prompt. `ask` is what sets them
+    /// going where this is shown: “Return” in the window.
+    @MainActor static func batchSummary(_ center: ImageCenter, prompt: String, for model: InstalledImageModel, ask: String = "Return") -> String {
+        let product = model.spec.family.product
+        if center.batchKind == .lines, ImageBatch.lines(of: center.batchLines).isEmpty { return "Write a line for each \(product)." }
+        let count = center.variations(of: prompt, for: model).count
+        let pictures = center.pictureCount(for: prompt, with: model), edits = pictures - count
+        var made = "\(count) \(product)\(count == 1 ? "" : "s")"
+        if edits > 0, let editor = center.editor(for: model) {
+            made += ", and the \(edits == 1 ? "one" : "\(edits)") that \(editor.name) edits first: \(pictures) in all"
+        }
+        return "\(ask) makes \(made), one after another. The stop button stops them all."
+    }
+
+    /// What the steps and guidance of a model are, for under the sliders that set them.
+    static func recipeNote(_ recipe: ImageRecipe, isFewStep: Bool) -> String {
+        if recipe.guidanceKind == .fixed { return "A few-step model, made for \(recipe.steps) steps. More steps rarely help it." }
+        let own = "\(recipe.steps) steps, guidance \(String(format: "%g", recipe.guidance))"
+        return isFewStep ? "A few-step model, made for \(own). More steps rarely help it."
+                         : "More steps take longer and add detail up to a point. Guidance is how strictly the prompt is followed. This model suits \(own)."
+    }
+
+    /// How many of the settings behind Options are set away from what the model would choose.
+    static func optionsSet(_ settings: ImageSettings, for model: InstalledImageModel?) -> Int {
+        // Settings the chosen model has no use for are not sent to it, so they are not counted either.
+        let kind = model?.recipe.guidanceKind ?? .prompt
+        var changed = 0
+        if settings.steps != nil { changed += 1 }
+        if settings.guidance != nil, kind != .fixed { changed += 1 }
+        if settings.seed != nil { changed += 1 }
+        if kind == .prompt, !settings.negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { changed += 1 }
+        return changed
+    }
+
+    /// What the line under the prompt says about the next picture, from the longest way of saying it to the shortest.
+    @MainActor static func footers(_ state: AppState, prompt: String) -> [String] {
+        guard let model = state.selectedImageModel else { return [""] }
+        let product = model.spec.family.product
+        if let rewrite = state.images.rewrite {
+            // Short, so that what is going on is not cut out of the middle of it. Loading names the chat model.
+            return ["Rewriting the prompt · \(rewrite.stage)"]
+        }
+        if !model.isReady {
+            return ["This model needs parts that are not on this Mac. Get them in Image Models."]
+        }
+        if let helper = state.images.missingHelpers(for: model).first {
+            return ["Get the \(helper.label.lowercased()) files above first"]
+        }
+        if state.images.lacksStartingPicture(model) {
+            return [state.images.pictures.isEmpty
+                ? "Needs a picture: add a photo with the button by the prompt"
+                : "Needs a picture: add a photo, or Use as Starting Point"]
+        }
+        if state.images.job?.workflowName != nil {
+            return ["A workflow is making a picture. Yours \(state.images.nextJob == nil ? "comes after it" : "is next")."]
+        }
+        let local = "runs entirely on this Mac"
+        // The ones asked for: a picture that is edited first counts once.
+        let asked = state.images.variations(of: prompt, for: model).count
+        let several = asked > 1 ? ["\(asked) \(product)s"] : []
+        func line(_ parts: [String]) -> String { parts.joined(separator: " · ") }
+        if let editor = state.images.editor(for: model) {
+            let models = "\(editor.name), then \(model.name)"
+            return [line([models] + several + [local]), line([models] + several), line(["Two models"] + several)]
+        }
+        let request = state.images.request(prompt: "", for: model)
+        let steps = "\(request.basis?.stepsDrawn(of: request.steps) ?? request.steps) steps"
+        let expected = state.images.expectedSeconds(request, with: model).map { [ImageTimings.describe(seconds: $0)] } ?? []
+        // A clip has one more thing to choose beside this line, which leaves it less room. The model's name is in its menu.
+        if let frames = request.frames { return [line([steps, "\(frames) frames"] + expected + several), line([steps] + expected + several)] }
+        return [line([model.name, steps] + expected + several + [local]), line([steps] + expected + several + [local]), line([steps] + expected + several)]
     }
 }
 
@@ -839,14 +1010,7 @@ private struct ImageComposer: View {
 
     /// Says when something is set away from what the model would choose, so it is not forgotten.
     private var optionsLabel: String {
-        let settings = state.settings.images
-        // Settings the chosen model has no use for are not sent to it, so they are not counted either.
-        let kind = state.selectedImageModel?.recipe.guidanceKind ?? .prompt
-        var changed = 0
-        if settings.steps != nil { changed += 1 }
-        if settings.guidance != nil, kind != .fixed { changed += 1 }
-        if settings.seed != nil { changed += 1 }
-        if kind == .prompt, !settings.negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { changed += 1 }
+        let changed = PictureText.optionsSet(state.settings.images, for: state.selectedImageModel)
         return changed == 0 ? "Options" : "Options (\(changed) set)"
     }
 
@@ -857,42 +1021,7 @@ private struct ImageComposer: View {
     }
 
     /// What the line under the prompt says, from the longest way of saying it to the shortest.
-    private var footers: [String] {
-        guard let model = state.selectedImageModel else { return [""] }
-        if let rewrite = state.images.rewrite {
-            // Short, so that what is going on is not cut out of the middle of it. Loading names the chat model.
-            return ["Rewriting the prompt · \(rewrite.stage)"]
-        }
-        if !model.isReady {
-            return ["This model needs parts that are not on this Mac. Get them in Image Models."]
-        }
-        if let helper = state.images.missingHelpers(for: model).first {
-            return ["Get the \(helper.label.lowercased()) files above first"]
-        }
-        if state.images.lacksStartingPicture(model) {
-            return [state.images.pictures.isEmpty
-                ? "Needs a picture: add a photo with the button by the prompt"
-                : "Needs a picture: add a photo, or Use as Starting Point"]
-        }
-        if state.images.job?.workflowName != nil {
-            return ["A workflow is making a picture. Yours \(state.images.nextJob == nil ? "comes after it" : "is next")."]
-        }
-        let local = "runs entirely on this Mac"
-        // The ones asked for: a picture that is edited first counts once.
-        let asked = state.images.variations(of: state.images.draft, for: model).count
-        let several = asked > 1 ? ["\(asked) \(product)s"] : []
-        func line(_ parts: [String]) -> String { parts.joined(separator: " · ") }
-        if let editor = state.images.editor(for: model) {
-            let models = "\(editor.name), then \(model.name)"
-            return [line([models] + several + [local]), line([models] + several), line(["Two models"] + several)]
-        }
-        let request = state.images.request(prompt: "", for: model)
-        let steps = "\(request.basis?.stepsDrawn(of: request.steps) ?? request.steps) steps"
-        let expected = state.images.expectedSeconds(request, with: model).map { [ImageTimings.describe(seconds: $0)] } ?? []
-        // A clip has one more thing to choose beside this line, which leaves it less room. The model's name is in its menu.
-        if let frames = request.frames { return [line([steps, "\(frames) frames"] + expected + several), line([steps] + expected + several)] }
-        return [line([model.name, steps] + expected + several + [local]), line([steps] + expected + several + [local]), line([steps] + expected + several)]
-    }
+    private var footers: [String] { PictureText.footers(state, prompt: state.images.draft) }
 }
 
 /// Shown above the prompt while the chat model's versions of it are waiting to be chosen among.
@@ -1337,24 +1466,14 @@ struct PoseStrip: View {
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 9))
     }
 
-    private var title: String {
-        if let picture { return "The next picture follows the pose in “\(picture.title)”" }
-        if let words = pose.words { return "The next picture follows the pose “\(words)”" }
-        return "The next picture follows a pose set by hand"
-    }
+    private var title: String { PictureText.poseTitle(pose, from: picture) }
 
     private var strength: Binding<Double> {
         Binding(get: { pose.strength }, set: { state.images.poseGuide?.strength = $0 })
     }
 
     private func explanation(offered: Bool, ready: Bool) -> String {
-        guard let model else { return "Choose an SDXL model to follow a pose." }
-        if !offered { return "\(model.name) cannot follow a pose, so this is left out. SDXL models can." }
-        if center.editor(for: model) != nil { return "Left out while the picture is edited first: a model made for editing cannot be held to a pose. Say the pose in the prompt." }
-        if !ready { return "\(model.name) needs one more file to follow a pose. It is shared by every SDXL model." }
-        let what = pose.described.map { $0.summary + "." } ?? "Only the pose is taken: where the head, arms and legs are."
-        return what + " Who is in the new picture and where comes from the prompt"
-            + (center.basis(for: model)?.use == .keep ? " and the starting picture." : ". Start from a picture too, to keep a person and place.")
+        PictureText.poseExplanation(pose, with: model, in: center)
     }
 
     private var center: ImageCenter { state.images }
@@ -1497,7 +1616,6 @@ struct ImageBatchOptions: View {
         let product = model.spec.family.product
         let settings = center.batchSettings(for: model)
         let setting = settings.contains(center.batchSetting) ? center.batchSetting : .seed
-        let count = center.variations(of: center.draft, for: model).count
         VStack(alignment: .leading, spacing: 12) {
             Picker("Return makes", selection: $center.batchKind) {
                 Text("One \(product)").tag(ImageBatch.Kind.one)
@@ -1533,13 +1651,13 @@ struct ImageBatchOptions: View {
                     end("From", value: ends.first, in: range, of: setting) { center.setBatchEnds(first: $0, last: ends.last, of: setting) }
                     end("To", value: ends.last, in: range, of: setting) { center.setBatchEnds(first: ends.first, last: $0, of: setting) }
                 }
-                Text(explanation(of: setting, product: product))
+                Text(PictureText.batchExplanation(of: setting, product: product, modelName: model.name))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if center.batchKind != .one {
-                Text(summary(count: count, product: product))
+                Text(PictureText.batchSummary(center, prompt: center.draft, for: model))
                     .font(.callout.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1559,29 +1677,6 @@ struct ImageBatchOptions: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 40, alignment: .trailing)
         }
-    }
-
-    private func explanation(of setting: ImageBatch.Setting, product: String) -> String {
-        switch setting {
-        case .seed: return "The same prompt and settings, from different random noise each time, to pick the best."
-        case .firmness: return "How firmly the starting picture’s look is kept, moved a step with each \(product). The rest is the same for all, the random noise included, so this is all that differs."
-        case .pose: return "How firmly the \(product) is held to the pose, moved a step with each one. The rest is the same for all, the random noise included."
-        case .change: return "How far the \(product) may move from the one it is drawn over, moved a step with each one. The rest is the same for all, the random noise included."
-        case .finish: return "How far \(model.name) may move from the edited picture, moved a step with each one. The picture is edited once, and all of them start from that edit."
-        case .guidance: return "How strictly the prompt is followed, moved a step with each \(product). The rest is the same for all, the random noise included."
-        }
-    }
-
-    /// What Return will do, and that it can be stopped.
-    private func summary(count: Int, product: String) -> String {
-        let center = state.images
-        if center.batchKind == .lines, ImageBatch.lines(of: center.batchLines).isEmpty { return "Write a line for each \(product)." }
-        let pictures = center.pictureCount(for: center.draft, with: model), edits = pictures - count
-        var made = "\(count) \(product)\(count == 1 ? "" : "s")"
-        if edits > 0, let editor = center.editor(for: model) {
-            made += ", and the \(edits == 1 ? "one" : "\(edits)") that \(editor.name) edits first: \(pictures) in all"
-        }
-        return "Return makes \(made), one after another. The stop button stops them all."
     }
 }
 
@@ -1615,7 +1710,7 @@ struct ImageOptions: View {
                     }
                 }
                 HStack {
-                    Text(modelNote(recipe))
+                    Text(PictureText.recipeNote(recipe, isFewStep: state.selectedImageModel?.spec.isFewStep == true))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1666,14 +1761,6 @@ struct ImageOptions: View {
         }
         .padding(16)
         .frame(width: 380)
-    }
-
-    private func modelNote(_ recipe: ImageRecipe) -> String {
-        let fewStep = state.selectedImageModel?.spec.isFewStep == true
-        if recipe.guidanceKind == .fixed { return "A few-step model, made for \(recipe.steps) steps. More steps rarely help it." }
-        let own = "\(recipe.steps) steps, guidance \(String(format: "%g", recipe.guidance))"
-        return fewStep ? "A few-step model, made for \(own). More steps rarely help it."
-                       : "More steps take longer and add detail up to a point. Guidance is how strictly the prompt is followed. This model suits \(own)."
     }
 
     private func steps(default fallback: Int) -> Binding<Double> {

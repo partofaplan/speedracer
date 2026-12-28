@@ -35,7 +35,13 @@ final class PhoneAccess {
     /// Goes up each time the server is started or stopped, so that a start that was overtaken changes nothing.
     @ObservationIgnored private var round = 0
     @ObservationIgnored private var awake: NSObjectProtocol?
-    @ObservationIgnored private let smallPictures = NSCache<NSString, NSData>()
+    /// The pictures of the gallery at the size of the page's grid.
+    @ObservationIgnored let smallPictures = NSCache<NSString, NSData>()
+    /// What became of the last prompt the page asked to have rewritten: the request's number, with the prompt, or with why
+    /// there is none, or alone when it was stopped.
+    @ObservationIgnored var lastRewrite: [String: Any]?
+    /// What the page is shown of the models on hubs, and what it may have downloaded from them.
+    @ObservationIgnored let models = PhoneModelShelf()
 
     /// The cookie a phone keeps the key in.
     static let cookie = "speedracer_key"
@@ -184,51 +190,10 @@ final class PhoneAccess {
             guard let model = app.chatModels.first(where: { $0.id == fields["id"] as? String }) else { return .problem(404, "That model is no longer on the Mac.") }
             app.select(model)
             return .json(["ok": true])
-        case ("GET", "/api/pictures"): return .json(pictures())
-        case ("POST", "/api/pictures/make"): return make(fields)
-        case ("POST", "/api/pictures/stop"):
-            app.images.cancel()
-            return .json(["ok": true])
-        case ("POST", "/api/pictures/model"):
-            guard let model = app.images.installed.first(where: { $0.id == fields["id"] as? String }) else { return .problem(404, "That model is no longer on the Mac.") }
-            app.images.select(model)
-            return .json(["ok": true])
-        case ("POST", "/api/pictures/shape"):
-            guard let shape = (fields["shape"] as? String).flatMap(ImageShape.init(rawValue:)) else { return .problem(400, "There is no such shape.") }
-            app.settings.images.shape = shape
-            return .json(["ok": true])
-        case ("POST", "/api/pictures/length"):
-            guard let seconds = fields["seconds"] as? Int, ClipLength.choices.contains(seconds) else { return .problem(400, "There is no such length.") }
-            app.settings.images.clipSeconds = seconds
-            return .json(["ok": true])
-        case ("POST", "/api/pictures/start"):
-            guard let text = fields["id"] as? String else {
-                app.images.clearStartingPoint()
-                return .json(["ok": true])
-            }
-            guard let picture = picture(text) else { return .problem(404, "That picture is no longer in the gallery.") }
-            app.images.startFrom(picture)
-            return .json(["ok": true])
-        case ("POST", "/api/pictures/add"): return await add(request)
-        case ("POST", "/api/pictures/use"):
-            guard let way = (fields["way"] as? String).flatMap(ImageCenter.StartingWay.init(rawValue:)), let model = app.selectedImageModel,
-                  app.images.startingWays(for: model).contains(way) else { return .problem(400, "The picture cannot be used that way with this model.") }
-            app.images.setStartingWay(way)
-            return .json(["ok": true])
-        case ("POST", "/api/pictures/rewrite"): return rewrite(fields)
-        case ("POST", "/api/pictures/rewrite/stop"):
-            app.images.cancelRewrite()
-            return .json(["ok": true])
-        case ("GET", "/picture"): return pictureFile(request)
-        case ("GET", "/clip"):
-            guard let clip = picture(request.query["id"])?.clipURL else { return .problem(404, "That clip is no longer in the gallery.") }
-            return WebResponse.keptFile(clip, type: "video/mp4", range: request.headers["range"]) ?? .problem(404, "That clip could not be read.")
-        case ("GET", "/picture/preview"):
-            guard let preview = (app.images.nextJob ?? app.images.job)?.preview else { return .problem(404, "There is no picture on its way.") }
-            return WebResponse(type: "image/png", body: preview)
-        default:
-            return .problem(404, "There is nothing at that address.")
+        default: break
         }
+        if request.path.hasPrefix("/api/models") { return await models.answer(request) }
+        return await pictureAnswer(request)
     }
 
     // MARK: Chat
@@ -331,182 +296,5 @@ final class PhoneAccess {
         guard app.generatingConversationID == nil else { return .problem(409, "The model is writing another answer. Send this when it has finished.") }
         guard app.send(text, in: conversation.id) else { return .problem(409, "The Mac has no model ready to answer.") }
         return .json(["ok": true])
-    }
-
-    // MARK: Pictures
-
-    private func picture(_ text: String?) -> GeneratedImage? {
-        guard let id = text.flatMap(UUID.init(uuidString:)) else { return nil }
-        return AppState.shared.images.pictures.first { $0.id == id }
-    }
-
-    /// What became of the last prompt the page asked to have rewritten: the request's number, with the prompt, or with why
-    /// there is none, or alone when it was stopped.
-    @ObservationIgnored private var lastRewrite: [String: Any]?
-
-    /// The most pictures of the gallery the page is told of, newest first.
-    static let galleryLimit = 90
-
-    /// Why a picture cannot be asked for right now. `nil` when one can.
-    private func pictureProblem() -> String? {
-        let app = AppState.shared, images = app.images
-        if images.engineBinary == nil { return "The image engine is not installed yet. Install it on the Mac in Settings → Images." }
-        if images.installed.isEmpty { return "There is no image model on the Mac yet. Download one in SpeedRacer under Models." }
-        guard let model = app.selectedImageModel else { return "Choose a model above." }
-        if !model.isReady { return "\(model.name) needs shared parts that are not on the Mac. Get them in SpeedRacer under Models." }
-        if images.lacksStartingPicture(model) { return "\(model.name) changes a picture. Add a photo, or open a picture below and choose Start From This." }
-        return nil
-    }
-
-    private func pictures() -> [String: Any] {
-        let app = AppState.shared, images = app.images
-        let model = app.selectedImageModel
-        var job: Any = NSNull()
-        if let current = images.nextJob ?? images.job {
-            let isWaiting = images.nextJob != nil
-            job = [
-                "prompt": current.request.prompt, "model": current.modelName,
-                "label": app.waiting[.picture]?.waiting ?? (isWaiting ? "Waiting: a workflow is running" : current.progress.label),
-                "fraction": (isWaiting ? nil : current.progress.fraction) ?? NSNull(),
-                // Changes with each new look at the picture, so the page knows when to fetch it again.
-                "preview": (isWaiting ? nil : current.preview.map { "\($0.count)-\(current.progress.label.hashValue)" }) ?? NSNull(),
-                "workflow": current.workflowName ?? NSNull(),
-                // Which of several pictures it is, when more than one is made at a time.
-                "part": current.part?.label ?? NSNull(),
-            ] as [String: Any]
-        }
-        var start: Any = NSNull()
-        if let model, let basis = images.basis(for: model) {
-            let isClip = picture(basis.pictureID.uuidString)?.isClip == true
-            let what = isClip ? "this clip's last frame" : "this picture"
-            // A model that is shown the picture through its likeness files keeps its look, less exactly than one made for editing.
-            let keepsLook = basis.use == .keep && !model.spec.family.keepsPersonAndScene
-            var use: String, note: String?
-            if let editor = images.editor(for: model) {
-                use = "\(editor.name) changes \(what), then \(model.name) draws over the result"
-                note = "Say what should be different. Two models take turns, so this takes longer."
-            } else {
-                switch (basis.use, isClip) {
-                case (.begin, true): use = "The clip carries on from the end of this one"
-                case (.begin, false): use = "The clip begins with this picture"
-                case (.keep, _): use = keepsLook ? "Keeps the look of \(what)" : "Keeps the person and scene of \(what)"
-                case (.redraw, _): use = "Draws over \(what)"
-                }
-                if keepsLook {
-                    note = "Describe the whole new picture. The person, the clothes and the place come out alike, not identical."
-                } else if basis.use == .redraw, !images.canKeep(model), ImageHelper.likeness.isOffered(for: model.spec.family) {
-                    note = "To keep the picture's look with \(model.name), get its likeness files in SpeedRacer on the Mac, above the prompt in Images."
-                }
-            }
-            start = [
-                "id": basis.pictureID.uuidString, "use": use, "note": note ?? NSNull(),
-                "ways": images.startingWays(for: model).map { ["id": $0.rawValue, "label": $0.label] },
-                "way": images.startingWay(for: model)?.rawValue ?? NSNull(),
-            ] as [String: Any]
-        } else if let point = images.startingPicture {
-            start = ["id": point.id.uuidString, "use": point.isClip ? "Starts from this clip's last frame" : "Starts from this picture"]
-        }
-        let makesClips = model?.spec.family.makesVideo == true
-        return [
-            "models": images.installed.map { ["id": $0.id, "name": $0.name] },
-            "model": model?.id ?? NSNull(),
-            "shapes": ImageShape.allCases.map { ["id": $0.rawValue, "label": $0.label] },
-            "shape": (model.flatMap { images.lockedShape(for: $0) } ?? app.settings.images.shape).rawValue,
-            "shapeLocked": model.flatMap { images.lockedShape(for: $0) } != nil,
-            "makesClips": makesClips,
-            "lengths": ClipLength.choices.map { ["id": $0, "label": ClipLength.label(seconds: $0)] as [String: Any] },
-            "length": app.settings.images.clipSeconds,
-            "problem": pictureProblem() ?? NSNull(),
-            "canMake": images.canGenerate,
-            // The chat model that can rewrite the prompt for the image model, when both are chosen, and whether it is at it.
-            "writer": (model == nil ? nil : app.selectedModel?.name) ?? NSNull(),
-            "canRewrite": images.canRewrite,
-            "rewriting": images.rewrite?.stage ?? NSNull(),
-            // The last prompt that the page asked to have rewritten, by the number its request was given.
-            "rewrite": lastRewrite ?? NSNull(),
-            "error": images.lastError ?? NSNull(),
-            "job": job,
-            "start": start,
-            "total": images.pictures.count,
-            "pictures": images.pictures.prefix(Self.galleryLimit).map { picture -> [String: Any] in
-                ["id": picture.id.uuidString, "prompt": picture.title, "model": picture.modelName,
-                 // One of the user's own, which has no prompt to use again.
-                 "added": picture.isAdded,
-                 "seconds": picture.seconds ?? NSNull(), "width": picture.request.width, "height": picture.request.height,
-                 // How long a clip plays. A picture has none.
-                 "clip": picture.request.clipSeconds ?? NSNull(), "name": picture.suggestedFileName]
-            },
-        ]
-    }
-
-    private func make(_ fields: [String: Any]) -> WebResponse {
-        let images = AppState.shared.images
-        let prompt = (fields["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty else { return .problem(400, "Describe what to make first.") }
-        if let problem = pictureProblem() { return .problem(409, problem) }
-        guard images.canGenerate else { return .problem(409, "Something is already being made. Ask for this when it is finished.") }
-        images.generate(prompt)
-        return .json(["ok": true])
-    }
-
-    /// Has the chat model rewrite the words typed on the page for the image model in use. The answer is the request's
-    /// number: loading a chat model can take longer than a phone waits for an answer, so the prompt is handed over with
-    /// the next look at the pictures, under that number.
-    private func rewrite(_ fields: [String: Any]) -> WebResponse {
-        let images = AppState.shared.images
-        let typed = (fields["prompt"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !typed.isEmpty else { return .problem(400, "Type what you want to see first.") }
-        guard images.canRewrite else { return .problem(409, "The prompt cannot be rewritten right now. Choose a chat model, or wait for it to finish another.") }
-        let id = UUID().uuidString
-        Task {
-            do {
-                lastRewrite = ["id": id, "prompt": try await images.rewritten(typed)]
-            } catch {
-                // Stopping it, on the page or on the Mac, is not a fault to report.
-                lastRewrite = ImageCenter.isStop(error) ? ["id": id] : ["id": id, "error": "The prompt was not rewritten: \(error.localizedDescription)"]
-            }
-        }
-        return .json(["id": id])
-    }
-
-    /// Adds a photo from the phone to the gallery and makes it the one the next picture starts from. The body is the picture's file.
-    private func add(_ request: WebRequest) async -> WebResponse {
-        guard !request.body.isEmpty else { return .problem(400, "No picture arrived.") }
-        do {
-            let picture = try await AppState.shared.images.addPicture(request.body, named: request.query["name"] ?? "")
-            return .json(["id": picture.id.uuidString])
-        } catch {
-            return .problem(400, error.localizedDescription)
-        }
-    }
-
-    /// A picture of the gallery: the file itself, or a small one for the grid.
-    private func pictureFile(_ request: WebRequest) -> WebResponse {
-        guard let picture = picture(request.query["id"]) else { return .problem(404, "That picture is no longer in the gallery.") }
-        if request.query["size"] == "small" {
-            guard let small = small(picture) else { return .problem(404, "That picture could not be read.") }
-            return .kept(small, type: "image/jpeg")
-        }
-        guard let data = try? Data(contentsOf: picture.fileURL) else { return .problem(404, "That picture could not be read.") }
-        return .kept(data, type: "image/png")
-    }
-
-    /// A picture at the size of the page's grid, which saves a phone from fetching every picture whole.
-    private func small(_ picture: GeneratedImage) -> Data? {
-        let key = picture.id.uuidString as NSString
-        if let cached = smallPictures.object(forKey: key) { return cached as Data }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 512,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-        ]
-        guard let source = CGImageSourceCreateWithURL(picture.fileURL as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { return nil }
-        smallPictures.setObject(data, forKey: key)
-        return data as Data
     }
 }

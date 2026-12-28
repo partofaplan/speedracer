@@ -266,6 +266,33 @@ back. `AppState.show(_:)` turns the window to a view from anywhere in the app, a
 opening its window used to do. Nothing else is in the toolbar beside the buttons, so that they are
 never crowded into its overflow menu: the model menus are under the message box and the prompt.
 
+**In the background.** `AppSettings.background` (`BackgroundSettings`: `isOn`, `startsHidden`) lets
+the app go on without a place in the Dock. The app never ended when its window closed; what the
+setting changes is the activation policy. `DockPresence` (in `SpeedRacerApp.swift`) makes the app
+`.accessory` when the setting is on and none of its own windows is open, and `.regular` otherwise.
+The app's delegate asks it to settle whenever a window becomes key or main or is about to close; a
+window that is about to close still counts as open when asked, so it is passed along and left out.
+Panels and the menu bar item's own window do not count, and a minimized window does. The menu bar
+item is inserted while an automation is on or the setting is; its menu (`AutomationMenu`) then
+begins with `AppState.backgroundStatus` and has a Settings link, since an accessory app has no app
+menu. Three things had to be found out by trying:
+- *Starting without a window.* On macOS 15 and later the main `Window` is told not to open at
+  launch (`defaultLaunchBehavior(.suppressed)`, behind `Scene.opensAtLaunch`). On macOS 14 SwiftUI
+  opens it regardless, so for the first second the delegate closes any window as it is first
+  brought up to date (`NSWindow.didUpdateNotification`), which is before it is seen. The policy is
+  set to `.accessory` in `applicationWillFinishLaunching`, so the Dock icon never shows.
+- *Opening again.* SwiftUI does not reopen the window when an accessory app is opened again, so
+  `applicationShouldHandleReopen` does: it makes the app regular, activates it and calls
+  `MainWindow.open`, an `openWindow` action that the View menu's commands put there when the menus
+  are built at launch.
+- *Coming back to the Dock.* An app that has just been made regular is not in front and its menus
+  are not up until it is activated, so `DockPresence` activates it.
+
+Tried by starting a debug build with a scratch `SPEEDRACER_HOME` and asking the system, from
+outside, for the process's activation policy and on-screen windows, with a reopen Apple event sent
+to it: start hidden, reopen, close, reopen, with the setting on, off and absent. Not tried: a start
+from a login item, and macOS 14.
+
 **Downloads.** Every download goes through `AppState.download(id:bytes:name:kind:makeJob:)`, which
 keeps one `DownloadState` per download in `AppState.downloads`, under the id of what is fetched (a
 version's id, or `image-parts:…` and `image-helper:…` for files models share). A state carries the
@@ -467,7 +494,8 @@ several times slower.
 
 **Running in the background.** Automations run while SpeedRacer is open. Closing its window leaves
 it running, with a menu bar item while any automation is on; quitting stops them. Settings →
-Automations can open the app at login. A file that arrives, or a scheduled time that passes, while
+General can open the app at login, and take it out of the Dock (see *In the background* under
+[The window](#the-window)). A file that arrives, or a scheduled time that passes, while
 the app is not running is not made up later.
 
 ### Images
@@ -643,7 +671,7 @@ SDXL model shares, fetched the first time it is asked for and kept with the shar
 - **Not done.** Face swapping and face-only likeness (they need a face model the engine does not
   have), holding the scene by its depth or outlines (the engine has no way to work those out from a
   picture; only edges), hands and expressions in the pose, more than one person in a described
-  pose, the same for other families, and a pose in workflows or on the phone page. The times above
+  pose, the same for other families, and a pose in workflows. The times above
   are not learned from: a picture held to a pose is left out of the timings.
 
 **Two models on one picture.** *Edit It First* in the strip (`ImageCenter.editsFirst`) is for a
@@ -716,8 +744,8 @@ point as that model can use it.
   numbers is one prompt. The words that were typed stay in the prompt until a version is chosen,
   and asking again rewrites those words, not the version in their place. This was tried with the
   stand-in only, not with a real chat model.
-- **Elsewhere.** The phone page asks for a rewrite through `ImageCenter.rewritten(_:)`, which
-  leaves the window's own prompt alone. A workflow's step that writes a prompt is told the same
+- **Elsewhere.** The phone page asks for a rewrite through `ImageCenter.rewritten(_:versions:)`,
+  one prompt or several to choose among, which leaves the window's own prompt alone. A workflow's step that writes a prompt is told the same
   things about the model that reads it (`ImagePromptWriter.system(forInstructions:)`), and its
   answer is tidied the same way.
 - **Not done.** A list of things to leave out, and saying by hand how a model reads when its name
@@ -896,9 +924,9 @@ without blank pages or what macOS notes about who printed them.
 
 ### The phone page
 
-Settings → Phone turns on a web server in the app, so that a phone on the same network can chat and
-make pictures. It is off until then. This is a first version on the `phone-access` branch, built to
-find out whether the idea holds up.
+Settings → Phone turns on a web server in the app, so that a phone on the same network can chat,
+make pictures with everything the Images window can set, and have the Mac download models. It is off
+until then.
 
 - **The server** (`Phone/WebServer.swift` in the core) is written on Network.framework, with no
   dependencies. It reads one HTTP/1.1 request per connection and closes it: at most 16 KB of
@@ -913,9 +941,17 @@ find out whether the idea holds up.
   the cookie, compared in constant time. A request that changes something also needs the header
   `X-SpeedRacer`, which another site cannot add without a preflight that is never granted. A new key
   shuts out every phone. There is no TLS: the key and everything else cross the network in the clear.
-- **The page** (`PhonePage.swift`) is plain HTML, CSS and JavaScript held in Swift strings, so the
-  app bundle needs no resources. What a model writes is put on the page with `textContent`, never as
-  markup. Code between lines of three backticks is the only formatting.
+- **The page** (`PhonePage.swift` for the markup and styles, `PhonePageScript.swift` for the
+  script) is plain HTML, CSS and JavaScript held in Swift strings, so the app bundle needs no
+  resources. What a model, a hub or the Mac says is put on the page with `textContent`, never as
+  markup. Code between lines of three backticks is the only formatting. The content security policy
+  rules out inline scripts and `style` attributes, so the markup uses classes and the script sets
+  styles through the element. The page asks how things stand every few seconds (faster while
+  something is made, written or downloaded) and draws that. Three habits keep that from fighting
+  the person: a list is rebuilt only when what it shows has changed (`rows`), so a button is not
+  replaced under a finger; a slider, switch or field that was just touched is left alone for a
+  moment (`hold`), and a text field is left alone while it has the cursor; and a download's bar is
+  moved in place (`move`). A slider sends its value when it is let go, not while it moves.
 - **The requests** (`PhoneAccess.swift`) are answered on the main actor, from the same `AppState`
   the window shows. `GET /api/state` gives the chat models, the conversations and what is being
   answered; `GET /api/chat?id=` a whole conversation. `POST /api/chat/send` calls
@@ -931,11 +967,42 @@ find out whether the idea holds up.
   one answer; the prompt, or why there is none, comes under that number with a later
   `GET /api/pictures`. `POST /api/pictures/use` chooses among the ways the starting picture can be
   used with the chosen model (`ImageCenter.startingWays`): keep, draw over, or edit first.
+  The rest of the Images tab is in `PhonePictures.swift`, an extension of `PhoneAccess`. The page
+  keeps only the prompt being typed; the model, the starting picture, the pose, the options, the
+  batch and the add-ons are the app's own, so the window and the page stay in step.
+  `GET /api/pictures` carries all of it, worded by `PictureText` (in `ImagesView.swift`), which the
+  window's views use too, so the two say the same things. `POST /api/pictures/options`, `/several`,
+  `/pose`, `/addon`, `/start/set`, `/keep`, `/helper` and `/unload` set what the window's controls
+  set; a number out of range is refused or held to the range, as each control would. `/reuse` takes
+  a picture's settings for the next one and hands its prompt back for the page to keep.
+  `/delete` removes a picture from the gallery, as Delete does in the window. `GET
+  /api/pictures/choices` gives what never changes (the parts of a pose, the preview looks), once.
+  `GET /pose/sketch` is the drawing of the pose as a PNG.
   `/picture?id=` serves a gallery picture by its id, never by a path, and `size=small` a 512-pixel
-  JPEG for the grid. `/clip?id=` serves a clip's MP4 the same way, whole or in the part a `Range`
+  JPEG for the grid. With `save`, the picture or clip comes with `Content-Disposition: attachment`
+  and its name, so that the page's **Save to This Phone** link downloads it: the page is served
+  over plain HTTP, where a browser offers no sharing sheet (`navigator.share` needs HTTPS). `/clip?id=` serves a clip's MP4 the same way, whole or in the part a `Range`
   header asks for (`WebResponse.keptFile`), since a phone's player asks for a video in parts and
   Safari on an iPhone is known not to play one from a server that cannot give them. A test plays a
   clip from the server in WebKit on the Mac; it was not tried on a phone.
+- **The preview.** `ImageSettings.previewLook` (`shown`, `blurred`, `hidden`) is the Mac's choice,
+  set from the eye on the preview (`PreviewLookMenu`) or in Settings → Images, and drawn by
+  `PicturePreview`, which the Images window and a workflow's running step share. Blurred, the
+  preview is first reduced to a dozen pixels (`PicturePreview.smudge`) and then blurred, so nothing
+  of it is left whatever the size and however the blur is drawn. The page keeps its own choice in
+  `localStorage` and falls back to the Mac's; hidden, it does not ask for `/picture/preview`, and
+  blurred it blurs in CSS.
+- **Models** (`PhoneModels.swift`, `PhoneModelShelf`). `GET /api/models` lists what is on the Mac,
+  each model rated as the Models window rates it, the downloads under way and done, and the hubs.
+  `GET /api/models/search?hub=&kind=chat|image|addon&q=` has the Mac ask a hub, and
+  `GET /api/models/detail?hub=&kind=&id=` lists a model's versions, each rated for the Mac with
+  what can be done about it now (`here`, `coming`, `stopped`, `there`, `tooLarge`). What a hub said
+  about a model is kept for ten minutes, since the page asks again each second while a download
+  runs. `POST /api/models/download` takes the id of a version the phone was shown in a detail
+  (kept in `offers`), never a URL, and starts the same `AppState.download` the window does;
+  `/cancel`, `/retry` and `/parts` are the window's buttons. A hub's access token is used by the
+  Mac and never sent to the phone. `AppState.presentError` puts up a window on the Mac, where
+  nobody may be looking, so the routes check for a hub themselves and answer the phone instead.
 - **Addresses.** The code uses the Mac's Bonjour name (`<name>.local`), which survives a change of
   IP address. The IPv4 addresses of its interfaces can be chosen instead.
 - **The firewall.** With the macOS firewall on, connections to an ad-hoc signed app are dropped
@@ -950,12 +1017,21 @@ find out whether the idea holds up.
 The tests ask `PhoneAccess.answer` directly for most things. `thePageWorksInABrowser` opens the
 server on a free port and drives the real page in an off-screen `WKWebView` against the stand-in
 engines: the key hand-over, a message and its answer, a model's markup shown as text, and a picture
-from prompt to gallery. With `SPEEDRACER_SNAPSHOT_DIR` set it saves pictures of the page
-(`17-phone-*.png`) and of the settings tab.
+from prompt to gallery. `PhoneParityTests.swift` adds to the same suite: the routes for saving,
+deleting and everything the Images window sets; the models routes against `StandInHub`, a hub on
+this Mac with one model in two versions whose downloads can be held back or refused; and three
+tests in the browser view that move the sliders, set a pose, choose among prompt versions, hide the
+preview, delete with two touches, and find, download and stop a model. With
+`SPEEDRACER_SNAPSHOT_DIR` set they save pictures of the page (`17-phone-*.png` to
+`20-phone-*.png`) and of the settings tab, and `renderPreviewLooks` saves the Images window with
+the preview shown, blurred and hidden (`26-images-preview-*.png`).
 
-Not done, and worth knowing before this goes further: nothing has been tried on a real phone, only
-in WebKit on the Mac at a phone's size. There is no TLS, no list of connected phones (one key for
-all), no upload of a picture from the phone, and no formatting of answers beyond code blocks.
+Not done, and worth knowing: nothing has been tried on a real phone, only in WebKit on the Mac at a
+phone's size. In particular, how Safari on an iPhone treats the **Save to This Phone** download,
+above all from a page added to the home screen, is untested. A pose taken from a picture was tried
+only with a stand-in picture that has no person in it. There is no TLS, no list of connected phones
+(one key for all), and no formatting of answers beyond code blocks. Whoever has the key can delete
+pictures and start downloads, as they could already read chats and use models.
 
 ### Where things are kept
 
@@ -1021,8 +1097,8 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
   comparing pictures. Offering several versions was tried with the stand-in engine only. Which kind
   of SDXL model it writes for goes by the model's name alone. See [Images](#images), *A prompt
   rewritten for the model*.
-- On the phone page, the rewrite and the choice of how a starting picture is used were tried in
-  tests against the stand-in engines, not on a phone.
+- On the phone page, everything was tried in tests against the stand-in engines and a stand-in
+  hub, in WebKit on the Mac, and not on a phone. See [The phone page](#the-phone-page).
 - Clips are made by one model, FastWan 2.2 TI2V 5B, at about 832 × 480 and for at most five
   seconds, without sound. It was tried on one Mac, an M3 Pro with 36 GB; on a Mac with less memory
   the ratings are worked out, not measured. See [Images](#images), *Clips*, for what else was tried.

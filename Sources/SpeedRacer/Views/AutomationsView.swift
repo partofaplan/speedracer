@@ -851,6 +851,11 @@ struct AutomationMenu: View {
 
     var body: some View {
         let center = state.automations
+        // What the app is doing with no window to show it: only said while it runs in the background.
+        if state.settings.background.isOn {
+            ForEach(state.backgroundStatus, id: \.self) { Text($0) }
+            Divider()
+        }
         if let working = center.working, let automation = center.automation(working.automationID) {
             Text("Running “\(automation.name)”")
         } else {
@@ -874,6 +879,10 @@ struct AutomationMenu: View {
         Button("Open SpeedRacer") {
             openWindow(id: "main")
             NSApp.activate(ignoringOtherApps: true)
+        }
+        if state.settings.background.isOn {
+            // Out of the Dock there is no app menu, so Settings is reached from here.
+            SettingsLink { Text("Settings…") }
         }
         Divider()
         Button("Quit SpeedRacer") { NSApp.terminate(nil) }

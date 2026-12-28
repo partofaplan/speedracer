@@ -69,6 +69,28 @@ public enum JSONFile {
     }
 }
 
+/// Running in the background: with no window open, the app leaves the Dock and stays in the menu bar, where it goes on
+/// answering phones, running automations and downloading.
+public struct BackgroundSettings: Codable, Equatable, Sendable {
+    public var isOn = false
+    /// The app starts without opening its window. Counts only while `isOn`.
+    public var startsHidden = false
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        isOn = try container.decodeIfPresent(Bool.self, forKey: .isOn) ?? false
+        startsHidden = try container.decodeIfPresent(Bool.self, forKey: .startsHidden) ?? false
+    }
+
+    /// Whether the app has a place in the Dock, given whether one of its windows is open.
+    public func showsInDock(hasWindow: Bool) -> Bool { !isOn || hasWindow }
+
+    /// Whether the app starts without a window and out of the Dock.
+    public var startsWithoutWindow: Bool { isOn && startsHidden }
+}
+
 public struct AppSettings: Codable, Equatable, Sendable {
     public var systemPrompt: String = ""
     /// How the model writes its replies: word choice, length, thinking.
@@ -87,6 +109,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var images = ImageSettings()
     /// The web page a phone can use the app through.
     public var phone = PhoneSettings()
+    /// Whether the app goes on without its window, out of the Dock.
+    public var background = BackgroundSettings()
 
     public init() {}
 
@@ -107,6 +131,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         automationIdleMinutes = try container.decodeIfPresent(Int.self, forKey: .automationIdleMinutes) ?? fallback.automationIdleMinutes
         images = try container.decodeIfPresent(ImageSettings.self, forKey: .images) ?? fallback.images
         phone = try container.decodeIfPresent(PhoneSettings.self, forKey: .phone) ?? fallback.phone
+        background = (try? container.decodeIfPresent(BackgroundSettings.self, forKey: .background)) ?? fallback.background
     }
 
     /// Settings files written before there were other word-choice settings kept the temperature at the top level.

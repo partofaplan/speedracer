@@ -302,6 +302,8 @@ final class ImageCenter {
     /// The pose as it was read from that picture: the drawing the model is held to, small, to show beside the prompt.
     private(set) var poseSketch: NSImage?
     private var poseSketchID: UUID?
+    /// The same drawing as a PNG file, for the page a phone shows.
+    @ObservationIgnored private var poseSketchPNG: Data?
 
     /// Holds the next picture to the pose of the people in this one, keeping how firmly the last pose was held.
     /// The pose is read at once, so a picture with nobody to be made out in it is refused here and not after a wait.
@@ -314,6 +316,7 @@ final class ImageCenter {
     func clearPose() {
         poseGuide = nil
         poseSketch = nil
+        poseSketchPNG = nil
         poseSketchID = nil
     }
 
@@ -323,11 +326,12 @@ final class ImageCenter {
         let words = words ?? (poseGuide?.described != nil ? poseGuide?.words : nil)
         poseGuide = ImagePose(described: described, words: words, strength: poseGuide?.strength ?? ImagePose.usualStrength)
         poseSketch = nil
+        poseSketchPNG = nil
         poseSketchID = nil
         lastError = nil
     }
 
-    @ObservationIgnored private var describedSketch: (pose: PoseDescription, width: Int, height: Int, image: NSImage)?
+    @ObservationIgnored private var describedSketch: (pose: PoseDescription, width: Int, height: Int, image: NSImage, png: Data)?
 
     /// The drawing of the pose to show beside the prompt: as it was read from its picture, or the described figure as it
     /// comes out in the shape the next picture would have with `model`.
@@ -343,9 +347,17 @@ final class ImageCenter {
         let scale = 240 / Double(max(size.width, size.height, 1))
         let width = max(16, Int(Double(size.width) * scale)), height = max(16, Int(Double(size.height) * scale))
         if let drawn = describedSketch, drawn.pose == described, drawn.width == width, drawn.height == height { return drawn.image }
-        guard let image = described.png(width: width, height: height).flatMap(NSImage.init(data:)) else { return nil }
-        describedSketch = (described, width, height, image)
+        guard let png = described.png(width: width, height: height), let image = NSImage(data: png) else { return nil }
+        describedSketch = (described, width, height, image, png)
         return image
+    }
+
+    /// The drawing of the pose as a PNG file, for the page a phone shows: the one `poseSketch(for:)` gives. `nil` while
+    /// a picture's pose is still being read, and when there is no pose.
+    func poseSketchFile(for model: InstalledImageModel?) -> Data? {
+        guard let described = poseGuide?.described else { return poseSketchPNG }
+        guard sketch(of: described, for: model) != nil, describedSketch?.pose == described else { return nil }
+        return describedSketch?.png
     }
 
     /// A pose that the chat model is setting from words.
@@ -394,6 +406,7 @@ final class ImageCenter {
     private func readPose(of picture: GeneratedImage) {
         guard poseSketchID != picture.id else { return }
         poseSketch = nil
+        poseSketchPNG = nil
         poseSketchID = picture.id
         let file = picture.startingFileURL
         // Small, in the picture's own proportions.
@@ -408,6 +421,7 @@ final class ImageCenter {
             switch result {
             case .success(let png):
                 poseSketch = NSImage(data: png)
+                poseSketchPNG = png
             case .failure(let error):
                 clearPose()
                 lastError = error.localizedDescription
@@ -772,30 +786,40 @@ final class ImageCenter {
         remoteRewriteTask?.cancel()
     }
 
-    @ObservationIgnored private var remoteRewriteTask: Task<String, Error>?
+    @ObservationIgnored private var remoteRewriteTask: Task<[String], Error>?
 
     /// Has the chosen chat model rewrite words that were typed somewhere other than the Images window, as the page for a
     /// phone has it do, for the chosen image model and the way the next picture would be made. The prompt being written in
     /// the window is left as it is. Throws when there is nothing to rewrite with, or the chat model's answer is no prompt.
     func rewritten(_ typed: String) async throws -> String {
+        try await rewritten(typed, versions: 1)[0]
+    }
+
+    /// The same in several versions to choose among, as `rewriteDraft(versions:)` offers them in the window. There may be
+    /// fewer than were asked for, and there is always one.
+    func rewritten(_ typed: String, versions: Int) async throws -> [String] {
         let app = AppState.shared
         guard let writer = app.selectedModel else { throw EngineError("Choose a chat model first: it is the one that rewrites the prompt.") }
         guard let model = app.selectedImageModel else { throw EngineError("Choose an image model first: the prompt is rewritten for it.") }
         guard canRewrite else { throw EngineError("\(writer.name) is busy with another prompt. Try again in a moment.") }
-        let turns = rewriteTurns(for: typed, with: model)
+        let versions = min(max(versions, 1), ImagePromptWriter.mostVersions)
+        let turns = rewriteTurns(for: typed, with: model, versions: versions)
         let reader = promptReader(for: model)
         let style = Self.promptStyle(of: reader.model), purpose = reader.purpose
         rewrite = Rewrite(writerName: writer.name)
-        let task = Task { () throws -> String in
+        let task = Task { () throws -> [String] in
             defer {
                 rewrite = nil
                 remoteRewriteTask = nil
             }
             let answer = try await answer(to: turns, from: writer)
-            let prompt = ImagePromptWriter.prompt(from: answer.text, style: style, purpose: purpose)
-            if answer.wasCutOff { throw EngineError("\(writer.name) went on writing without coming to an end. Try again, or choose another chat model.") }
-            guard !prompt.isEmpty else { throw EngineError("\(writer.name) gave an empty answer. Try again, or choose another chat model.") }
-            return prompt
+            let prompts = versions > 1 ? ImagePromptWriter.prompts(from: answer.text, style: style, purpose: purpose)
+                : [ImagePromptWriter.prompt(from: answer.text, style: style, purpose: purpose)].filter { !$0.isEmpty }
+            // A list that was cut off may still have whole versions in it. A single prompt that was is not one.
+            if answer.wasCutOff, prompts.count < 2 { throw EngineError("\(writer.name) went on writing without coming to an end. Try again, or choose another chat model.") }
+            guard !prompts.isEmpty else { throw EngineError("\(writer.name) gave an empty answer. Try again, or choose another chat model.") }
+            // The last of a list that was cut off is left out, as it may not be whole.
+            return answer.wasCutOff ? Array(prompts.dropLast()) : prompts
         }
         remoteRewriteTask = task
         return try await task.value
@@ -1276,12 +1300,13 @@ final class ImageCenter {
         }
     }
 
-    /// Puts a picture's prompt and settings back, to make it again or change it a little.
-    func reuseSettings(of picture: GeneratedImage) {
+    /// Puts a picture's prompt and settings back, to make it again or change it a little. Without `fillsDraft` the prompt
+    /// being written in the window is left alone, for a place that keeps a prompt of its own, as the page for a phone does.
+    func reuseSettings(of picture: GeneratedImage, fillsDraft: Bool = true) {
         // A picture that was added has none.
         guard !picture.isAdded else { return }
         let app = AppState.shared
-        draft = picture.request.prompt
+        if fillsDraft { draft = picture.request.prompt }
         app.settings.images.negativePrompt = picture.request.negativePrompt
         app.settings.images.steps = picture.request.steps
         app.settings.images.guidance = picture.request.shownGuidance
@@ -1294,6 +1319,7 @@ final class ImageCenter {
         if let pose = picture.request.pose, pose.described != nil {
             poseGuide = pose
             poseSketch = nil
+            poseSketchPNG = nil
             poseSketchID = nil
         } else if let pose = picture.request.pose, let from = pictures.first(where: { $0.id == pose.pictureID }) {
             poseGuide = pose

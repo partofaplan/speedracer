@@ -5,6 +5,8 @@ import SwiftUI
 struct SettingsView: View {
     var body: some View {
         TabView {
+            GeneralSettings()
+                .tabItem { Label("General", systemImage: "gearshape") }
             ChatSettings()
                 .tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }
             ModelSettings()
@@ -20,8 +22,8 @@ struct SettingsView: View {
             PhoneSettingsTab()
                 .tabItem { Label("Phone", systemImage: "iphone") }
         }
-        // Wide enough for seven tabs side by side.
-        .frame(width: 620, height: 500)
+        // Wide enough for eight tabs side by side.
+        .frame(width: 680, height: 500)
     }
 }
 
@@ -334,6 +336,10 @@ struct ImageEngineSettings: View {
                         Button("Gallery Only") { state.settings.images.saveFolder = "" }
                     }
                 }
+                Picker("While a picture is made", selection: $state.settings.images.previewLook) {
+                    ForEach(ImagePreviewLook.allCases) { Text($0.label).tag($0) }
+                }
+                .help("Whether the rough look at a picture is shown while it is drawn. A phone has a choice of its own, which starts as this one.")
             } header: {
                 Text("Pictures")
             } footer: {
@@ -454,7 +460,8 @@ enum IdleLabel {
     }
 }
 
-private struct AutomationSettings: View {
+/// How the app is there when its window is not: in the background, and at login.
+struct GeneralSettings: View {
     @Environment(AppState.self) private var state
     @ViewState private var opensAtLogin = SMAppService.mainApp.status == .enabled
     @ViewState private var loginError: String?
@@ -466,13 +473,11 @@ private struct AutomationSettings: View {
         @Bindable var state = state
         Form {
             Section {
-                Picker("Unload the model of an automation or a workflow", selection: $state.settings.automationIdleMinutes) {
-                    ForEach(AppSettings.idleChoices, id: \.self) { minutes in
-                        Text(IdleLabel.text(minutes)).tag(minutes)
-                    }
-                }
+                Toggle("Run in the background", isOn: $state.settings.background.isOn)
+                Toggle("Start without opening the window", isOn: $state.settings.background.startsHidden)
+                    .disabled(!state.settings.background.isOn)
             } footer: {
-                Text("When an automation or a workflow runs, its text model is loaded if it is not already. This is how long it then stays in memory with nothing to do. A model you are also chatting with is not unloaded, and image models have a setting of their own under Images.")
+                Text("In the background, SpeedRacer leaves the Dock when you close its window and stays in the menu bar as \(Image(systemName: "bolt.horizontal")). It goes on answering your phone, running automations and workflows, and downloading. Open it again from the menu bar, or as you open any app. Quit it from the menu bar.")
                     .foregroundStyle(.secondary)
             }
             Section {
@@ -482,7 +487,7 @@ private struct AutomationSettings: View {
                     Text(loginError).foregroundStyle(.orange).font(.callout)
                 }
             } footer: {
-                Text("Automations run while SpeedRacer is open. Closing its window leaves it running, with a menu bar item while any automation is on; quitting stops them.")
+                Text("With all three on, SpeedRacer is there after a restart without showing itself: the page for your phone and your automations are on as soon as you log in.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -497,5 +502,29 @@ private struct AutomationSettings: View {
             loginError = "macOS did not accept the change: \(error.localizedDescription)"
         }
         opensAtLogin = SMAppService.mainApp.status == .enabled
+    }
+}
+
+private struct AutomationSettings: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        @Bindable var state = state
+        Form {
+            Section {
+                Picker("Unload the model of an automation or a workflow", selection: $state.settings.automationIdleMinutes) {
+                    ForEach(AppSettings.idleChoices, id: \.self) { minutes in
+                        Text(IdleLabel.text(minutes)).tag(minutes)
+                    }
+                }
+            } footer: {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("When an automation or a workflow runs, its text model is loaded if it is not already. This is how long it then stays in memory with nothing to do. A model you are also chatting with is not unloaded, and image models have a setting of their own under Images.")
+                    Text("Automations run while SpeedRacer is open. Closing its window leaves it running, with a menu bar item while any automation is on; quitting stops them. To have them on after a restart, turn on Open SpeedRacer at login under General.")
+                }
+                .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
     }
 }

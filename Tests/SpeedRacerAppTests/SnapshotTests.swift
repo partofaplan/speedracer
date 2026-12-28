@@ -157,6 +157,42 @@ struct SnapshotTests {
         }
     }
 
+    /// Settings with the General tab in front, where running in the background is turned on.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderBackgroundSettings() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared
+        let before = state.settings.background
+        defer { state.settings.background = before }
+        state.settings.background = BackgroundSettings()
+        try await render(SettingsView(), width: 680, height: 500, name: "27-settings-general")
+        state.settings.background.isOn = true
+        try await render(SettingsView(), width: 680, height: 500, name: "27-settings-general-on")
+        try await render(SettingsView(), width: 680, height: 500, name: "27-settings-general-on-dark", appearance: .darkAqua)
+    }
+
+    /// A picture on its way, shown as it comes, blurred, and hidden.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SPEEDRACER_HOME"] != nil)) func renderPreviewLooks() async throws {
+        _ = NSApplication.shared
+        let state = AppState.shared, center = state.images
+        let before = state.settings.images.previewLook
+        defer {
+            state.settings.images.previewLook = before
+            center.showJob(nil)
+        }
+        let size = ImageShape.landscape.size(for: .sd1)
+        var job = ImageCenter.Job(
+            request: ImageRequest(prompt: "A harbor town at night, lanterns, rain", width: size.width, height: size.height, steps: 20, guidance: 7, seed: 7),
+            modelName: "DreamShaper 8")
+        job.progress = ImageProgress(stage: .drawing(step: 8, of: 20))
+        job.preview = try samplePicture(width: size.width / 8, height: size.height / 8, hue: 0.6)
+        center.showJob(job)
+        for look in ImagePreviewLook.allCases {
+            state.settings.images.previewLook = look
+            try await render(window(.images), width: 1120, height: 760, name: "26-images-preview-\(look.rawValue)")
+        }
+        try await render(window(.images), width: 1120, height: 760, name: "26-images-preview-hidden-dark", appearance: .darkAqua)
+    }
+
     /// Images and Image Models. The hub views fetch from the network, as they do in the app.
     @Test func renderImages() async throws {
         _ = NSApplication.shared
@@ -1129,7 +1165,7 @@ struct SnapshotTests {
         var formDraft = LoginDraft()
         formDraft.kind = .form
         try await render(LoginEditor(draft: formDraft), width: 500, height: 560, name: "15-add-login-form")
-        try await render(SettingsView(), width: 560, height: 500, name: "7-settings")
+        try await render(SettingsView(), width: 680, height: 500, name: "7-settings")
         try await render(ModelSettings(), width: 560, height: 1000, name: "7-settings-model")
         try await render(ImageEngineSettings(), width: 560, height: 900, name: "7-settings-images")
         try await render(PhoneSettingsTab(), width: 560, height: 500, name: "7-settings-phone-off")

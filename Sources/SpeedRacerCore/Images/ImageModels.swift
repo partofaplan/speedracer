@@ -230,6 +230,26 @@ public enum ImageShape: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// How the rough look at a picture is shown while the picture is being made.
+public enum ImagePreviewLook: String, Codable, CaseIterable, Identifiable, Sendable {
+    /// As it comes.
+    case shown
+    /// Too soft to make anything out but colors and that it is getting on.
+    case blurred
+    /// Not at all: only how far it has got.
+    case hidden
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .shown: return "Show It"
+        case .blurred: return "Blur It"
+        case .hidden: return "Hide It"
+        }
+    }
+}
+
 /// How pictures are made, as the user last set it.
 public struct ImageSettings: Codable, Equatable, Sendable {
     public var selectedModelPath: String?
@@ -252,6 +272,8 @@ public struct ImageSettings: Codable, Equatable, Sendable {
     public var saveFolder: String = ""
     /// How long a clip is, in seconds, for the models that make clips.
     public var clipSeconds: Int = ClipLength.usual
+    /// How a picture is shown in the window while it is being made. A phone has a choice of its own, which starts as this one.
+    public var previewLook: ImagePreviewLook = .shown
 
     public init() {}
 
@@ -268,6 +290,8 @@ public struct ImageSettings: Codable, Equatable, Sendable {
         addOns = try container.decodeIfPresent([String: [ImageAddOnUse]].self, forKey: .addOns) ?? [:]
         saveFolder = try container.decodeIfPresent(String.self, forKey: .saveFolder) ?? ""
         clipSeconds = try container.decodeIfPresent(Int.self, forKey: .clipSeconds) ?? ClipLength.usual
+        // A look written by a later version that this one does not know is shown as it comes.
+        previewLook = (try? container.decodeIfPresent(ImagePreviewLook.self, forKey: .previewLook)) ?? .shown
     }
 
     /// Seeds the engine takes. It reads a negative one as "pick at random".

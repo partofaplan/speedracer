@@ -47,6 +47,7 @@ enum PhonePage {
           <nav id="tabs">
             <button id="tab-chat" type="button" class="on">Chat</button>
             <button id="tab-pictures" type="button">Images</button>
+            <button id="tab-models" type="button">Models</button>
           </nav>
           <p id="offline" hidden>The Mac is not answering. It may be asleep, or SpeedRacer may be closed.</p>
         </header>
@@ -72,35 +73,123 @@ enum PhonePage {
               <select id="shape" aria-label="Shape"></select>
               <select id="length" aria-label="Length of the clip" hidden></select>
             </div>
-            <div id="start" hidden>
-              <div id="start-top">
+            <div id="start" class="card" hidden>
+              <div class="card-top">
                 <img id="start-picture" alt="">
                 <span id="start-use"></span>
                 <button id="clear-start" type="button">Clear</button>
               </div>
               <select id="start-way" aria-label="How the picture is used" hidden></select>
+              <div id="start-sliders"></div>
+              <label id="start-continues-row" class="check"><input id="start-continues" type="checkbox"> <span id="start-continues-label"></span></label>
+              <label id="start-editor-row" class="field" hidden><span>Edited by</span><select id="start-editor"></select></label>
+              <label id="start-keeper-row" class="field" hidden><span>Keep the person and scene with</span><select id="start-keeper"></select></label>
               <p id="start-note" class="quiet" hidden></p>
+              <div id="start-helper" class="helper" hidden></div>
+            </div>
+            <div id="pose" class="card" hidden>
+              <div class="card-top">
+                <img id="pose-sketch" class="sketch" alt="The pose to follow">
+                <span id="pose-title"></span>
+                <button id="pose-change" type="button">Change</button>
+                <button id="pose-clear" type="button">Clear</button>
+              </div>
+              <label id="pose-hold-row" class="slider"><span>Hold</span><input id="pose-hold" type="range" step="0.05"><output id="pose-hold-value"></output></label>
+              <p id="pose-note" class="quiet"></p>
+              <div id="pose-helper" class="helper" hidden></div>
+            </div>
+            <div id="versions" class="card" hidden>
+              <div class="card-top">
+                <span id="versions-title"></span>
+                <button id="versions-close" type="button">Keep Mine</button>
+              </div>
+              <div id="version-list" class="list"></div>
             </div>
             <form id="prompt-form">
               <textarea id="prompt" rows="3" placeholder="Describe the picture"></textarea>
-              <p id="rewrite-note" class="quiet" hidden><span id="rewrite-text"></span> <button id="rewrite-back" type="button" class="link">Put Back What I Typed</button></p>
+              <p id="rewrite-note" class="quiet" hidden><span id="rewrite-text"></span> <button id="rewrite-back" type="button" class="link">Put Back What I Typed</button> <button id="rewrite-others" type="button" class="link" hidden>Other Versions</button></p>
               <div class="row">
                 <button id="add-photo" type="button">Start From a Photo</button>
                 <button id="rewrite" type="button" hidden>Rewrite</button>
+                <button id="rewrite-several" type="button" hidden>Versions</button>
                 <button id="make" type="submit" class="main">Make Picture</button>
               </div>
               <input id="photo" type="file" accept="image/*" hidden>
             </form>
+            <div id="tools" class="row">
+              <button id="open-options" type="button">Options</button>
+              <button id="open-several" type="button">Several</button>
+              <button id="open-pose" type="button" hidden>Pose</button>
+              <button id="open-addons" type="button" hidden>Add-ons</button>
+            </div>
+            <p id="footer" class="quiet pad"></p>
             <p id="picture-problem" class="problem" hidden></p>
             <section id="job" hidden>
-              <img id="preview" alt="" hidden>
+              <div id="preview-box">
+                <img id="preview" alt="" hidden>
+                <p id="preview-hidden" hidden>Hidden while it is made</p>
+              </div>
               <progress id="job-progress"></progress>
               <p id="job-label"></p>
               <p id="job-prompt" class="quiet"></p>
-              <button id="stop-picture" type="button">Stop</button>
+              <div class="row">
+                <select id="preview-look" aria-label="How the picture is shown while it is made"></select>
+                <button id="stop-picture" type="button">Stop</button>
+              </div>
             </section>
             <p id="gallery-note" class="quiet"></p>
             <div id="gallery"></div>
+            <div id="engine" class="card-top pad">
+              <span id="engine-text" class="quiet"></span>
+              <button id="unload" type="button" hidden>Unload</button>
+            </div>
+          </div>
+        </main>
+
+        <main id="models" hidden>
+          <div class="bar">
+            <nav id="model-tabs" class="segments">
+              <button id="models-here" type="button" class="on">On the Mac</button>
+              <button id="models-coming" type="button">Downloads</button>
+              <button id="models-find" type="button">Find</button>
+            </nav>
+          </div>
+          <p id="model-problem" class="problem" hidden></p>
+          <div class="scroll">
+            <section id="here">
+              <p id="mac-facts" class="quiet pad"></p>
+              <h3>Chat models</h3>
+              <div id="chat-models" class="list pad"></div>
+              <h3>Image models</h3>
+              <div id="image-models" class="list pad"></div>
+            </section>
+            <section id="coming" hidden>
+              <p class="quiet pad">Downloads go to the Mac, not to this phone. They carry on when this page is closed.</p>
+              <div id="download-list" class="list pad"></div>
+              <h3 id="finished-title" hidden>Done since SpeedRacer was opened</h3>
+              <div id="finished-list" class="list pad"></div>
+            </section>
+            <section id="find" hidden>
+              <div class="bar">
+                <select id="find-hub" aria-label="Where to look"></select>
+                <select id="find-kind" aria-label="What to look for"></select>
+              </div>
+              <div id="find-purpose-row" class="bar" hidden>
+                <select id="find-purpose" aria-label="What the model is for">
+                  <option value="">Every kind</option>
+                  <option value="drawing">For making pictures</option>
+                  <option value="changing">For changing pictures</option>
+                  <option value="filming">For making clips</option>
+                </select>
+              </div>
+              <form id="find-form" class="bar">
+                <input id="find-text" type="search" placeholder="Search" enterkeyhint="search" autocapitalize="off" autocorrect="off">
+                <button type="submit" class="main">Search</button>
+              </form>
+              <label id="find-fits-row" class="check pad"><input id="find-fits" type="checkbox" checked> <span>Only models that fit the Mac</span></label>
+              <p id="find-note" class="quiet pad" hidden></p>
+              <div id="find-list" class="list pad"></div>
+            </section>
           </div>
         </main>
 
@@ -115,12 +204,84 @@ enum PhonePage {
           <video id="viewer-clip" controls playsinline loop muted autoplay hidden></video>
           <p id="viewer-prompt"></p>
           <p id="viewer-facts" class="quiet"></p>
-          <p id="viewer-save-note" class="quiet">Touch and hold the picture to save it to this phone.</p>
+          <button id="viewer-origin" type="button" class="link" hidden></button>
           <div class="row">
-            <a id="viewer-save" class="button" hidden>Save Clip</a>
+            <a id="viewer-save" class="button">Save to This Phone</a>
             <button id="viewer-start" type="button">Start From This</button>
+            <button id="viewer-pose" type="button">Use Its Pose</button>
             <button id="viewer-prompt-again" type="button">Use Its Prompt</button>
+            <button id="viewer-settings" type="button">Use Its Prompt and Settings</button>
+            <button id="viewer-delete" type="button" class="danger">Delete</button>
           </div>
+          <p id="viewer-save-note" class="quiet">Save puts the file with this phone's downloads. To put a picture in Photos, touch and hold it. Delete takes it out of the gallery on the Mac.</p>
+        </dialog>
+
+        <dialog id="options-sheet">
+          <div class="sheet-top"><h2>Options</h2><button id="close-options" type="button">Done</button></div>
+          <label class="slider"><span>Steps</span><input id="opt-steps" type="range" step="1"><output id="opt-steps-value"></output></label>
+          <label id="opt-guidance-row" class="slider"><span>Guidance</span><input id="opt-guidance" type="range" step="0.5"><output id="opt-guidance-value"></output></label>
+          <p id="opt-guidance-none" class="quiet" hidden>This model does not use guidance.</p>
+          <p id="opt-note" class="quiet"></p>
+          <button id="opt-own" type="button">Use the Model's</button>
+          <hr>
+          <label class="check"><input id="opt-seed-on" type="checkbox"> <span id="opt-seed-label">Make the same picture again</span></label>
+          <label id="opt-seed-row" class="field" hidden><span>Seed</span><input id="opt-seed" type="number" inputmode="numeric" min="0" step="1"></label>
+          <p class="quiet">Each one starts from random noise, chosen by a number called the seed. The same seed, prompt and settings give the same result, so you can change one thing and see what it does.</p>
+          <hr>
+          <label class="field column"><span>Leave out</span><textarea id="opt-leave-out" rows="2" placeholder="For example: blurry, text, extra fingers"></textarea></label>
+          <p id="opt-leave-out-note" class="quiet" hidden></p>
+        </dialog>
+
+        <dialog id="several-sheet">
+          <div class="sheet-top"><h2>Several</h2><button id="close-several" type="button">Done</button></div>
+          <select id="sev-kind" aria-label="How many the button makes"></select>
+          <div id="sev-lines-box" hidden>
+            <textarea id="sev-lines" rows="5" placeholder="standing by the window&#10;sitting on the floor" aria-label="What differs, one to a line"></textarea>
+            <p class="quiet">Each line is added to the prompt and makes one. With a starting picture, every one of them starts from it. With no prompt, each line is the whole prompt.</p>
+          </div>
+          <div id="sev-stepped-box" hidden>
+            <label class="field"><span>What changes</span><select id="sev-setting"></select></label>
+            <label class="field"><span>How many</span><select id="sev-count"></select></label>
+            <label id="sev-first-row" class="slider"><span>From</span><input id="sev-first" type="range"><output id="sev-first-value"></output></label>
+            <label id="sev-last-row" class="slider"><span>To</span><input id="sev-last" type="range"><output id="sev-last-value"></output></label>
+            <p id="sev-explanation" class="quiet"></p>
+          </div>
+          <p id="sev-summary" class="strong" hidden></p>
+        </dialog>
+
+        <dialog id="pose-sheet">
+          <div class="sheet-top"><h2>Pose</h2><button id="close-pose" type="button">Done</button></div>
+          <form id="pose-form">
+            <textarea id="pose-words" rows="2" placeholder="sitting on a chair, legs crossed, one hand at her chin" aria-label="The pose in words"></textarea>
+            <button id="pose-set" type="submit" class="main">Set the Pose</button>
+          </form>
+          <p id="pose-status" class="quiet"></p>
+          <hr>
+          <img id="pose-figure" class="sketch large" alt="The figure" hidden>
+          <div id="pose-parts"></div>
+          <p class="quiet">Right and left are the person's own. Say the pose in the prompt as well.</p>
+          <div class="row">
+            <button id="pose-use" type="button">Use This Pose</button>
+            <button id="pose-clear-set" type="button" hidden>Clear the Pose</button>
+          </div>
+        </dialog>
+
+        <dialog id="addons-sheet">
+          <div class="sheet-top"><h2>Add-ons</h2><button id="close-addons" type="button">Done</button></div>
+          <p class="quiet">An add-on changes how the model draws: a style, a subject, a look.</p>
+          <div id="addon-list" class="list"></div>
+          <p id="addon-none" class="quiet" hidden></p>
+          <div class="row"><button id="addon-find" type="button">Find Add-ons</button></div>
+        </dialog>
+
+        <dialog id="model-sheet">
+          <div class="sheet-top"><h2 id="model-name"></h2><button id="close-model" type="button">Done</button></div>
+          <p id="model-facts" class="quiet"></p>
+          <p id="model-note" hidden></p>
+          <div id="model-versions" class="list"></div>
+          <button id="model-all" type="button" class="link" hidden></button>
+          <div id="model-notes"></div>
+          <p class="quiet">What you choose here is downloaded to the Mac. <a id="model-page" target="_blank" rel="noopener noreferrer" hidden>Its page on the hub</a></p>
         </dialog>
         """#, script: true)
 
@@ -161,7 +322,7 @@ enum PhonePage {
           width: 100%; resize: none; border: 1px solid var(--line); background: var(--card); border-radius: 14px; padding: 9px 12px; font-size: 17px;
         }
         header { padding: calc(env(safe-area-inset-top) + 8px) 12px 8px; }
-        #tabs { display: flex; background: var(--line); border-radius: 11px; padding: 2px; gap: 2px; max-width: 420px; margin: 0 auto; }
+        #tabs { display: flex; background: var(--line); border-radius: 11px; padding: 2px; gap: 2px; max-width: 520px; margin: 0 auto; }
         #tabs button { flex: 1; border: 0; background: transparent; min-height: 34px; padding: 4px; border-radius: 9px; font-weight: 600; }
         #tabs button.on { background: var(--card); }
         #offline { margin: 8px 0 0; padding: 8px 12px; border-radius: 10px; background: var(--bad); color: #fff; font-size: 15px; }
@@ -188,15 +349,9 @@ enum PhonePage {
         #pictures .scroll { padding-bottom: calc(env(safe-area-inset-bottom) + 16px); }
         #prompt-form { display: flex; flex-direction: column; gap: 8px; padding: 0 12px 10px; }
         #prompt-form .row { margin-top: 0; }
-        #start { display: flex; flex-direction: column; gap: 8px; margin: 0 12px 8px; padding: 8px; border-radius: 12px; background: var(--card); font-size: 15px; }
-        #start-top { display: flex; align-items: center; gap: 10px; }
-        #start img { width: 48px; height: 48px; object-fit: cover; border-radius: 8px; }
-        #start span { flex: 1; }
-        #start .quiet { margin: 0; }
         #rewrite-note { margin: 0; }
-        button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--tint); font-size: 14px; }
+        button.link { min-height: 0; padding: 4px 0; border: 0; background: none; color: var(--tint); font-size: 14px; text-align: left; }
         #job { margin: 0 12px 12px; padding: 12px; border-radius: 14px; background: var(--card); display: flex; flex-direction: column; gap: 8px; }
-        #job img { width: 100%; border-radius: 10px; }
         #job p { margin: 0; }
         progress { width: 100%; height: 8px; accent-color: var(--tint); }
         #gallery-note { padding: 0 12px; }
@@ -218,637 +373,79 @@ enum PhonePage {
         #viewer-prompt { margin: 10px 0 4px; overflow-wrap: anywhere; }
         .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
         .row button { flex: 1; }
+        .card { display: flex; flex-direction: column; gap: 8px; margin: 0 12px 8px; padding: 8px; border-radius: 12px; background: var(--card); font-size: 15px; }
+        .card-top { display: flex; align-items: center; gap: 10px; }
+        .card-top img { width: 48px; height: 48px; object-fit: cover; border-radius: 8px; }
+        .card-top span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+        .card .quiet { margin: 0; }
+        img.sketch { background: #000; object-fit: contain; }
+        img.sketch.large { display: block; width: 150px; height: 150px; border-radius: 10px; margin: 0 auto 10px; }
+        .pad { padding-left: 12px; padding-right: 12px; }
+        .slider { display: flex; align-items: center; gap: 10px; margin: 4px 0; }
+        .slider span { flex: none; min-width: 64px; color: var(--quiet); }
+        .slider input { flex: 1; min-width: 0; accent-color: var(--tint); height: 32px; }
+        .slider output { flex: none; min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; color: var(--quiet); }
+        .check { display: flex; align-items: center; gap: 8px; min-height: 36px; }
+        .check input { width: 22px; height: 22px; flex: none; accent-color: var(--tint); }
+        .field { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+        .field span { flex: none; color: var(--quiet); }
+        .field.column { flex-direction: column; align-items: stretch; gap: 4px; }
+        input[type=number], input[type=search] {
+          flex: 1; min-width: 0; font: inherit; color: inherit; border: 1px solid var(--line); background: var(--card); border-radius: 10px; padding: 8px 10px; min-height: 40px;
+        }
+        hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+        h3 { margin: 14px 12px 6px; font-size: 15px; color: var(--quiet); font-weight: 600; }
+        .strong { font-weight: 600; margin: 10px 0 0; }
+        button.danger { color: var(--bad); }
+        button.danger.armed { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
+        .helper { display: flex; flex-direction: column; gap: 6px; }
+        .helper .row { margin-top: 0; }
+        #tools { margin: 0; padding: 0 12px 6px; }
+        #footer { margin: 0 0 8px; }
+        #preview-box { position: relative; overflow: hidden; border-radius: 10px; background: var(--back); width: 100%; }
+        #preview-box img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 0; }
+        #preview-box.blurred img { filter: blur(40px); transform: scale(1.4); }
+        #preview-hidden { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--quiet); }
+        #engine { margin-top: 14px; font-size: 14px; }
+        .segments { display: flex; flex: 1; background: var(--line); border-radius: 11px; padding: 2px; gap: 2px; }
+        .segments button { flex: 1; border: 0; background: transparent; min-height: 34px; padding: 4px; border-radius: 9px; font-size: 15px; }
+        .segments button.on { background: var(--card); font-weight: 600; }
+        #models .scroll { padding-bottom: calc(env(safe-area-inset-bottom) + 16px); }
+        .list { display: flex; flex-direction: column; gap: 6px; }
+        .item { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 12px; background: var(--card); text-align: left; }
+        button.item { border: 0; min-height: 0; }
+        .item .name { font-weight: 600; overflow-wrap: anywhere; }
+        .item .facts { color: var(--quiet); font-size: 14px; overflow-wrap: anywhere; }
+        .item .wrong { color: var(--bad); font-size: 14px; }
+        .item .row { margin-top: 4px; }
+        .item .row button { flex: none; }
+        .item .line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+        .item p { margin: 0; font-size: 14px; }
+        .item.on { outline: 2px solid var(--tint); }
+        .pill { display: inline-block; align-self: flex-start; padding: 2px 9px; border-radius: 999px; font-size: 13px; font-weight: 600; background: var(--back); color: var(--quiet); }
+        .pill.good { color: #1a8a3c; } .pill.warn { color: #b96a00; } .pill.bad { color: var(--bad); }
+        @media (prefers-color-scheme: dark) { .pill.good { color: #46d16d; } .pill.warn { color: #ffae42; } }
+        .star { color: #b98900; font-size: 13px; font-weight: 600; }
+        #version-list button { text-align: left; font-size: 15px; }
+        #pose-form { display: flex; flex-direction: column; gap: 8px; }
+        #pose-parts .field span { width: 84px; }
+        #model-notes p { color: var(--quiet); font-size: 14px; margin: 8px 0 0; }
+        #model-note { margin: 8px 0; }
+        dialog > select, dialog > button { width: 100%; }
+        dialog > button.link { width: auto; }
+        .wrong { color: var(--bad); font-size: 14px; }
+        .coming { display: flex; flex-direction: column; gap: 4px; }
+        .coming p { margin: 0; }
+        .problem.said { margin: 0 0 8px; }
+        #preview-box.covered { min-height: 72px; }
+        #mac-facts { white-space: pre-line; }
+        #viewer .row > * { flex: 1 1 40%; }
+        #prompt-form .row > * { flex: 1 1 auto; }
+        #tools button { padding: 8px 4px; font-size: 15px; white-space: nowrap; }
+        #job .row select { flex: 2; }
+        a.button { text-align: center; }
         .notice { margin: auto; padding: 24px; max-width: 420px; text-align: center; }
         .notice h1 { font-size: 26px; margin: 0 0 12px; }
         a { color: var(--tint); }
-        """#
-
-    static let script = #"""
-        'use strict';
-        const $ = id => document.getElementById(id);
-
-        // Talking to the Mac
-
-        let isOffline = false;
-        function setOffline(value) {
-          if (isOffline === value) return;
-          isOffline = value;
-          $('offline').hidden = !value;
-        }
-
-        async function call(path, body) {
-          const options = body === undefined ? {} : {
-            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-SpeedRacer': '1' }, body: JSON.stringify(body),
-          };
-          let response;
-          try {
-            response = await fetch(path, options);
-          } catch (error) {
-            setOffline(true);
-            throw error;
-          }
-          setOffline(false);
-          if (response.status === 401) {
-            location.reload();
-            throw new Error('This phone is no longer connected.');
-          }
-          const data = await response.json().catch(() => ({}));
-          if (!response.ok) throw new Error(data.error || 'That did not work.');
-          return data;
-        }
-
-        const pause = time => new Promise(done => setTimeout(done, time));
-
-        function fill(select, items, chosen, placeholder) {
-          const wanted = JSON.stringify([items, chosen]);
-          if (select.dataset.filled === wanted) return;
-          select.dataset.filled = wanted;
-          select.replaceChildren();
-          if (chosen === null) select.append(new Option(placeholder, '', true, true));
-          for (const item of items) select.append(new Option(item.name || item.label, item.id, false, item.id === chosen));
-        }
-
-        function show(element, text) {
-          element.hidden = !text;
-          element.textContent = text || '';
-        }
-
-        // Tabs
-
-        let tab = 'chat';
-        function showTab(name) {
-          tab = name;
-          $('chat').hidden = name !== 'chat';
-          $('pictures').hidden = name !== 'pictures';
-          $('tab-chat').classList.toggle('on', name === 'chat');
-          $('tab-pictures').classList.toggle('on', name === 'pictures');
-          try { localStorage.setItem('tab', name); } catch (error) {}
-          if (name === 'pictures') refreshPictures(); else refreshState();
-        }
-        $('tab-chat').onclick = () => showTab('chat');
-        $('tab-pictures').onclick = () => showTab('pictures');
-
-        // Chat
-
-        let frame = null;       // What the Mac last said about its models and chats.
-        let chat = null;        // The chat that is open, as far as the phone has it.
-        let chatID = null;
-        let following = 0;      // Goes up when another answer is followed, which ends the following of the one before.
-        let isFollowing = false;
-
-        function remember(id) {
-          chatID = id;
-          try { if (id) localStorage.setItem('chat', id); else localStorage.removeItem('chat'); } catch (error) {}
-        }
-
-        function words(element, text) {
-          // Text between lines of three backticks is code. Everything is put on the page as text, never as markup.
-          element.replaceChildren();
-          text.split(/^```.*$/m).forEach((part, index) => {
-            const piece = document.createElement(index % 2 ? 'pre' : 'div');
-            if (index % 2 === 0) piece.className = 'words';
-            piece.textContent = index % 2 ? part.replace(/^\n|\n$/g, '') : part.trim();
-            if (piece.textContent) element.append(piece);
-          });
-        }
-
-        function bubble(message) {
-          const box = document.createElement('div');
-          box.className = 'message ' + message.role;
-          box.dataset.id = message.id;
-          draw(box, message, null);
-          return box;
-        }
-
-        function draw(box, message, status) {
-          box.replaceChildren();
-          if (message.reasoning) {
-            const thinking = document.createElement('details');
-            const title = document.createElement('summary');
-            title.textContent = 'Thinking';
-            const text = document.createElement('div');
-            text.textContent = message.reasoning.trim();
-            thinking.append(title, text);
-            thinking.open = box.dataset.open === '1';
-            thinking.ontoggle = () => { box.dataset.open = thinking.open ? '1' : ''; };
-            box.append(thinking);
-          }
-          const body = document.createElement('div');
-          words(body, message.content);
-          box.append(body);
-          if (status || (message.role === 'assistant' && !message.content && !message.error && !message.reasoning)) {
-            const waiting = document.createElement('div');
-            waiting.className = 'waiting';
-            waiting.textContent = status || 'Thinking…';
-            box.append(waiting);
-          }
-          if (message.error) {
-            const wrong = document.createElement('div');
-            wrong.className = 'facts wrong';
-            wrong.textContent = message.error;
-            box.append(wrong);
-          }
-          if (message.role === 'assistant' && (message.model || message.cutOff)) {
-            const facts = document.createElement('div');
-            facts.className = 'facts';
-            const parts = [];
-            if (message.model) parts.push(message.model);
-            if (message.speed) parts.push(Math.round(message.speed) + ' tokens a second');
-            if (message.cutOff) parts.push('cut off at the length limit');
-            facts.textContent = parts.join(' · ');
-            box.append(facts);
-          }
-        }
-
-        function isAtBottom() {
-          const list = $('messages');
-          return list.scrollHeight - list.scrollTop - list.clientHeight < 80;
-        }
-        function toBottom() { $('messages').scrollTop = $('messages').scrollHeight; }
-
-        function drawChat() {
-          const list = $('messages');
-          list.replaceChildren();
-          if (!chat || !chat.messages.length) {
-            const empty = document.createElement('p');
-            empty.className = 'empty';
-            empty.textContent = 'Ask anything. The answer is written on ' + (frame ? frame.mac : 'your Mac') + '.';
-            list.append(empty);
-          } else {
-            for (const message of chat.messages) list.append(bubble(message));
-          }
-          toBottom();
-          drawControls();
-        }
-
-        function drawControls() {
-          const busy = frame && frame.generating;
-          const mine = isFollowing || (busy && busy === chatID);
-          const send = $('send');
-          send.textContent = mine ? 'Stop' : 'Send';
-          send.className = mine ? 'stop' : 'main';
-          send.disabled = !mine && (!frame || !!frame.problem || !!busy);
-          show($('chat-problem'), frame && (frame.problem || (busy && !mine ? 'The model is writing an answer in another chat.' : '')));
-        }
-
-        async function openChat(id) {
-          following += 1;
-          isFollowing = false;
-          remember(id);
-          if (!id) {
-            chat = null;
-            return drawChat();
-          }
-          try {
-            chat = await call('/api/chat?id=' + encodeURIComponent(id));
-          } catch (error) {
-            // A Mac that does not answer still has the chat. Otherwise it was deleted there.
-            if (isOffline) return;
-            remember(null);
-            chat = null;
-            return drawChat();
-          }
-          drawChat();
-          if (chat.generating) follow();
-        }
-
-        // Keeps the last message in step with the Mac while it is being written.
-        async function follow() {
-          following += 1;
-          const mine = following;
-          isFollowing = true;
-          drawControls();
-          let failures = 0;
-          while (mine === following && chat) {
-            const last = chat.messages[chat.messages.length - 1];
-            let tail;
-            try {
-              tail = await call('/api/chat/tail?id=' + encodeURIComponent(chat.id) + '&message=' + (last ? last.id : '')
-                + '&content=' + (last ? last.bytes || 0 : 0) + '&reasoning=' + (last ? last.reasoningBytes || 0 : 0));
-              failures = 0;
-            } catch (error) {
-              failures += 1;
-              if (failures > 20 || mine !== following) break;
-              await pause(1000);
-              continue;
-            }
-            if (mine !== following) return;
-            if (tail.count !== chat.messages.length || !last || tail.id !== last.id) {
-              // The chat is not what the phone thought it was: fetch it whole.
-              return openChat(chat.id);
-            }
-            const pinned = isAtBottom();
-            last.content = tail.fresh ? tail.content : last.content + tail.content;
-            last.reasoning = tail.fresh ? tail.reasoning : last.reasoning + tail.reasoning;
-            last.bytes = tail.bytes;
-            last.reasoningBytes = tail.reasoningBytes;
-            last.error = tail.error;
-            last.model = tail.model;
-            last.speed = tail.speed;
-            last.cutOff = tail.cutOff;
-            const box = $('messages').lastElementChild;
-            if (box && box.dataset.id === last.id) draw(box, last, tail.generating ? tail.status : null);
-            if (pinned) toBottom();
-            if (!tail.generating) break;
-          }
-          if (mine !== following) return;
-          isFollowing = false;
-          await refreshState();
-        }
-
-        async function refreshState() {
-          let next;
-          try { next = await call('/api/state'); } catch (error) { return; }
-          frame = next;
-          fill($('chat-model'), frame.models, frame.model, 'Choose a model');
-          $('chat-model').disabled = !frame.models.length;
-          const list = $('chat-list');
-          list.replaceChildren();
-          for (const item of frame.chats) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            button.textContent = item.title;
-            button.classList.toggle('on', item.id === chatID);
-            button.onclick = () => { $('chats-sheet').close(); openChat(item.id); };
-            list.append(button);
-          }
-          if (!frame.chats.length) {
-            const none = document.createElement('p');
-            none.className = 'quiet';
-            none.textContent = 'No chats yet.';
-            list.append(none);
-          }
-          if (!isFollowing && chatID) {
-            const known = frame.chats.find(item => item.id === chatID);
-            // Something was added to this chat on the Mac, or an answer was begun there.
-            if (frame.generating === chatID) openChat(chatID);
-            else if (known && chat && known.count !== chat.messages.length) openChat(chatID);
-          }
-          drawControls();
-        }
-
-        function grow() {
-          const field = $('message');
-          field.style.height = 'auto';
-          field.style.height = Math.min(field.scrollHeight + 2, 160) + 'px';
-        }
-        $('message').addEventListener('input', grow);
-
-        $('composer').onsubmit = async event => {
-          event.preventDefault();
-          if (isFollowing || (frame && frame.generating && frame.generating === chatID)) {
-            call('/api/chat/stop', {}).catch(() => {});
-            return;
-          }
-          const field = $('message');
-          const text = field.value.trim();
-          if (!text) return;
-          $('send').disabled = true;
-          try {
-            if (!chatID) remember((await call('/api/chats/new', {})).id);
-            await call('/api/chat/send', { id: chatID, text });
-            field.value = '';
-            grow();
-            await openChat(chatID);
-            if (!isFollowing) follow();
-          } catch (error) {
-            show($('chat-problem'), error.message);
-            $('send').disabled = false;
-          }
-        };
-
-        $('chat-model').onchange = async () => {
-          const id = $('chat-model').value;
-          if (id) await call('/api/chat/model', { id }).catch(error => show($('chat-problem'), error.message));
-          refreshState();
-        };
-        $('new-chat').onclick = () => { openChat(null); $('message').focus(); };
-        $('open-chats').onclick = () => { refreshState(); $('chats-sheet').showModal(); };
-        $('close-chats').onclick = () => $('chats-sheet').close();
-
-        // Pictures
-
-        let gallery = null;      // What the Mac last said about pictures.
-        let shown = '';          // The pictures the grid shows, to know when it has to be drawn again.
-        let viewed = null;
-        let previewShown = null;
-        let pictureTimer = null;
-        let asked = false;       // Whether this phone asked for the picture that is on its way.
-
-        function drawPictures() {
-          const g = gallery;
-          fill($('picture-model'), g.models, g.model, 'Choose a model');
-          $('picture-model').disabled = !g.models.length;
-          fill($('shape'), g.shapes, g.shape, 'Shape');
-          $('shape').disabled = g.shapeLocked;
-          $('length').hidden = !g.makesClips;
-          fill($('length'), g.lengths, g.length, 'Length');
-          $('prompt').placeholder = g.makesClips ? 'Describe the clip: what is in it and how it moves' : 'Describe the picture';
-          $('make').textContent = g.makesClips ? 'Make Clip' : 'Make Picture';
-          $('start').hidden = !g.start;
-          if (g.start) {
-            $('start-picture').src = '/picture?size=small&id=' + g.start.id;
-            $('start-use').textContent = g.start.use;
-            const ways = g.start.ways || [];
-            $('start-way').hidden = !ways.length;
-            if (ways.length) fill($('start-way'), ways, g.start.way, 'How it is used');
-            show($('start-note'), g.start.note);
-          }
-          show($('picture-problem'), g.problem || g.error || rewriteProblem);
-          $('make').disabled = !g.canMake;
-          // The chat model rewrites the prompt for the image model, when both are chosen on the Mac or here.
-          $('rewrite').hidden = !g.writer;
-          $('rewrite').textContent = rewriting ? 'Stop' : 'Rewrite';
-          $('rewrite').disabled = !rewriting && !g.canRewrite;
-          $('rewrite').title = g.writer ? g.writer + ' rewrites what you typed the way this image model reads best' : '';
-          $('job').hidden = !g.job;
-          if (g.job) {
-            const label = g.job.part ? g.job.part + ' · ' + g.job.label : g.job.label;
-            $('job-label').textContent = g.job.workflow ? label + ' (for the workflow ' + g.job.workflow + ')' : label;
-            $('job-prompt').textContent = g.job.prompt;
-            const bar = $('job-progress');
-            if (g.job.fraction === null) bar.removeAttribute('value'); else bar.value = g.job.fraction;
-            $('preview').hidden = !g.job.preview;
-            if (g.job.preview && g.job.preview !== previewShown) {
-              previewShown = g.job.preview;
-              $('preview').src = '/picture/preview?look=' + encodeURIComponent(g.job.preview);
-            }
-          } else {
-            previewShown = null;
-          }
-          $('gallery-note').textContent = !g.total ? 'Pictures and clips you make appear here and in SpeedRacer on the Mac.'
-            : g.total > g.pictures.length ? 'The newest ' + g.pictures.length + ' of ' + g.total + '.' : '';
-          const ids = g.pictures.map(picture => picture.id).join(' ');
-          if (ids === shown) return;
-          shown = ids;
-          const grid = $('gallery');
-          grid.replaceChildren();
-          for (const picture of g.pictures) {
-            const button = document.createElement('button');
-            button.type = 'button';
-            const image = document.createElement('img');
-            image.loading = 'lazy';
-            image.alt = picture.prompt;
-            image.src = '/picture?size=small&id=' + picture.id;
-            button.append(image);
-            if (picture.clip) {
-              const badge = document.createElement('span');
-              badge.className = 'clip';
-              badge.textContent = '▶ ' + Math.round(picture.clip) + ' s';
-              button.append(badge);
-            }
-            button.onclick = () => view(picture);
-            grid.append(button);
-          }
-        }
-
-        async function refreshPictures() {
-          clearTimeout(pictureTimer);
-          const before = gallery && gallery.job;
-          try {
-            gallery = await call('/api/pictures');
-            takeRewritten();
-            drawPictures();
-            if (rewriting) drawRewritten();
-            // The picture that was on its way is finished: show it.
-            if (asked && before && !gallery.job) {
-              asked = false;
-              if (!gallery.error && gallery.pictures.length) view(gallery.pictures[0]);
-            }
-          } catch (error) {}
-          if (tab === 'pictures' && !document.hidden) pictureTimer = setTimeout(refreshPictures, (gallery && gallery.job) || rewriting ? 700 : 5000);
-        }
-
-        function view(picture) {
-          viewed = picture;
-          const isClip = !!picture.clip;
-          $('viewer-title').textContent = isClip ? 'Clip' : 'Picture';
-          $('viewer-picture').hidden = isClip;
-          $('viewer-clip').hidden = !isClip;
-          $('viewer-save').hidden = !isClip;
-          $('viewer-save-note').hidden = isClip;
-          if (isClip) {
-            $('viewer-picture').removeAttribute('src');
-            // The first frame shows while the clip loads.
-            $('viewer-clip').poster = '/picture?id=' + picture.id;
-            $('viewer-clip').src = '/clip?id=' + picture.id;
-            $('viewer-save').href = '/clip?id=' + picture.id;
-            $('viewer-save').download = picture.name;
-          } else {
-            stopClip();
-            $('viewer-picture').src = '/picture?id=' + picture.id;
-          }
-          $('viewer-prompt').textContent = picture.prompt;
-          const facts = [picture.added ? 'A picture of your own' : picture.model, picture.width + ' × ' + picture.height];
-          $('viewer-prompt-again').hidden = !!picture.added;
-          if (isClip) facts.push(Math.round(picture.clip * 10) / 10 + ' s long');
-          if (picture.seconds) facts.push('made in ' + Math.round(picture.seconds) + ' seconds');
-          $('viewer-facts').textContent = facts.join(' · ');
-          if (!$('viewer').open) $('viewer').showModal();
-        }
-
-        // A clip left playing behind a closed sheet would go on using the phone.
-        function stopClip() {
-          const clip = $('viewer-clip');
-          clip.pause();
-          clip.removeAttribute('src');
-          clip.removeAttribute('poster');
-          clip.load();
-        }
-        $('viewer').addEventListener('close', stopClip);
-
-        async function act(path, body) {
-          try { await call(path, body); } catch (error) { show($('picture-problem'), error.message); return false; }
-          await refreshPictures();
-          return true;
-        }
-
-        $('prompt-form').onsubmit = async event => {
-          event.preventDefault();
-          const prompt = $('prompt').value.trim();
-          if (!prompt) return;
-          $('make').disabled = true;
-          rewriteProblem = '';
-          asked = await act('/api/pictures/make', { prompt });
-        };
-        $('stop-picture').onclick = () => act('/api/pictures/stop', {});
-
-        // Having the chat model rewrite the prompt
-
-        let rewriting = null;    // The number of this phone's request for a rewritten prompt, while it is waited for.
-        let rewriteProblem = ''; // Why the last prompt was not rewritten, until something else is asked for.
-        let typedBefore = null;  // What was typed, while the prompt in its place is one the chat model wrote.
-        let rewrittenTo = null;
-
-        function drawRewritten() {
-          const stands = typedBefore !== null && $('prompt').value === rewrittenTo;
-          // While the prompt is waited for, what was typed is kept: nothing stands in its place yet.
-          if (!stands && !rewriting) { typedBefore = null; rewrittenTo = null; }
-          $('rewrite-note').hidden = !stands && !rewriting;
-          $('rewrite-text').textContent = rewriting ? (gallery && gallery.writer || 'The chat model') + ': ' + (gallery && gallery.rewriting || 'Starting') + '…'
-            : stands ? 'Rewritten by ' + (gallery && gallery.writer || 'the chat model') + '.' : '';
-          $('rewrite-back').hidden = !stands;
-        }
-        $('prompt').addEventListener('input', drawRewritten);
-        $('rewrite-back').onclick = () => {
-          if (typedBefore !== null) $('prompt').value = typedBefore;
-          drawRewritten();
-        };
-        $('rewrite').onclick = async () => {
-          if (rewriting) { call('/api/pictures/rewrite/stop', {}).catch(() => {}); return; }
-          // What was typed is rewritten, also when a prompt the chat model wrote stands in its place.
-          const stands = typedBefore !== null && $('prompt').value === rewrittenTo;
-          const typed = (stands ? typedBefore : $('prompt').value).trim();
-          if (!typed) return;
-          $('prompt').value = typed;
-          rewriteProblem = '';
-          show($('picture-problem'), '');
-          try {
-            rewriting = (await call('/api/pictures/rewrite', { prompt: typed })).id;
-            typedBefore = typed;
-            rewrittenTo = null;
-            $('prompt').readOnly = true;
-          } catch (error) {
-            show($('picture-problem'), error.message);
-          }
-          drawRewritten();
-          refreshPictures();
-        };
-
-        // The Mac hands the prompt over with a look at the pictures, under the number of the request.
-        function takeRewritten() {
-          const done = gallery && gallery.rewrite;
-          if (!rewriting || !done || done.id !== rewriting) return;
-          rewriting = null;
-          $('prompt').readOnly = false;
-          if (done.prompt) {
-            rewrittenTo = done.prompt;
-            $('prompt').value = done.prompt;
-          } else {
-            typedBefore = null;
-            rewriteProblem = done.error || '';
-          }
-          drawRewritten();
-          $('rewrite').textContent = 'Rewrite';
-        }
-        $('start-way').onchange = () => { if ($('start-way').value) act('/api/pictures/use', { way: $('start-way').value }); };
-
-        // A photo of the phone's own to start from
-
-        const photoPixels = 1024 * 1024;   // As many as the Mac keeps of a picture.
-        const photoBytes = 900 * 1024;     // The Mac takes no more than a megabyte at a time.
-
-        // The photo as a JPEG file small enough to send: turned upright and made no larger than the Mac keeps.
-        async function shrunk(file) {
-          const address = URL.createObjectURL(file);
-          try {
-            const image = new Image();
-            image.src = address;
-            await image.decode();
-            const scale = Math.min(1, Math.sqrt(photoPixels / (image.naturalWidth * image.naturalHeight)));
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-            canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-            const paper = canvas.getContext('2d');
-            paper.fillStyle = '#fff';
-            paper.fillRect(0, 0, canvas.width, canvas.height);
-            paper.imageSmoothingQuality = 'high';
-            paper.drawImage(image, 0, 0, canvas.width, canvas.height);
-            for (const quality of [0.92, 0.8, 0.65, 0.5]) {
-              const made = await new Promise(done => canvas.toBlob(done, 'image/jpeg', quality));
-              if (made && made.size <= photoBytes) return made;
-            }
-            return null;
-          } finally {
-            URL.revokeObjectURL(address);
-          }
-        }
-
-        async function addPhoto(file) {
-          const button = $('add-photo');
-          const label = button.textContent;
-          button.disabled = true;
-          button.textContent = 'Adding…';
-          try {
-            // A browser that cannot read the picture sends it as it is, when it is small enough, for the Mac to read.
-            const ready = await shrunk(file).catch(() => null) || (file.size <= photoBytes ? file : null);
-            if (!ready) throw new Error('This phone could not make that picture small enough to send. Try another, or add it on the Mac.');
-            let response;
-            try {
-              response = await fetch('/api/pictures/add?name=' + encodeURIComponent(file.name || ''), {
-                method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-SpeedRacer': '1' }, body: ready,
-              });
-            } catch (error) {
-              setOffline(true);
-              throw new Error('The Mac did not answer.');
-            }
-            setOffline(false);
-            if (response.status === 401) { location.reload(); return; }
-            const data = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(data.error || 'That did not work.');
-            await refreshPictures();
-            $('pictures').querySelector('.scroll').scrollTop = 0;
-          } catch (error) {
-            show($('picture-problem'), error.message);
-          } finally {
-            button.disabled = false;
-            button.textContent = label;
-          }
-        }
-        $('add-photo').onclick = () => $('photo').click();
-        $('photo').onchange = () => {
-          const file = $('photo').files[0];
-          // So that choosing the same photo again is still a change.
-          $('photo').value = '';
-          if (file) addPhoto(file);
-        };
-        $('picture-model').onchange = () => { if ($('picture-model').value) act('/api/pictures/model', { id: $('picture-model').value }); };
-        $('shape').onchange = () => act('/api/pictures/shape', { shape: $('shape').value });
-        $('length').onchange = () => act('/api/pictures/length', { seconds: Number($('length').value) });
-        $('clear-start').onclick = () => act('/api/pictures/start', {});
-        $('close-viewer').onclick = () => $('viewer').close();
-        $('viewer-start').onclick = async () => {
-          if (viewed && await act('/api/pictures/start', { id: viewed.id })) {
-            $('viewer').close();
-            $('pictures').querySelector('.scroll').scrollTop = 0;
-          }
-        };
-        $('viewer-prompt-again').onclick = () => {
-          if (viewed) $('prompt').value = viewed.prompt;
-          $('viewer').close();
-          $('pictures').querySelector('.scroll').scrollTop = 0;
-        };
-
-        // Keeping up
-
-        // A phone's keyboard covers the bottom of the page. This keeps the message box above it.
-        if (window.visualViewport) {
-          const fit = () => {
-            document.body.style.height = visualViewport.height + 'px';
-            window.scrollTo(0, 0);
-          };
-          visualViewport.addEventListener('resize', fit);
-        }
-
-        function keepUp() {
-          if (document.hidden) return;
-          if (tab === 'chat') { if (!isFollowing) refreshState(); } else refreshPictures();
-        }
-        setInterval(keepUp, 4000);
-        document.addEventListener('visibilitychange', () => {
-          if (document.hidden) return;
-          // A phone that was put away may have missed the end of an answer.
-          if (tab === 'chat' && chatID) openChat(chatID);
-          keepUp();
-        });
-
-        (async () => {
-          let kept = null, keptTab = 'chat';
-          try { kept = localStorage.getItem('chat'); keptTab = localStorage.getItem('tab') || 'chat'; } catch (error) {}
-          await refreshState();
-          const known = frame && frame.chats.find(item => item.id === kept);
-          await openChat(known ? known.id : null);
-          if (keptTab === 'pictures') showTab('pictures');
-        })();
         """#
 }
