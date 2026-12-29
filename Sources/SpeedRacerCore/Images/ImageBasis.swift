@@ -166,7 +166,7 @@ extension ImageFamily {
     public var keepsPersonAndScene: Bool {
         switch self {
         case .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit: return true
-        case .sd1, .sd2, .sdxl, .zImage, .flux1, .wan22: return false
+        case .sd1, .sd2, .sdxl, .zImage, .flux1, .wan22, .mossImage: return false
         }
     }
 
@@ -175,7 +175,7 @@ extension ImageFamily {
     public var needsStartingPicture: Bool {
         switch self {
         case .qwenImageEdit: return true
-        case .sd1, .sd2, .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .wan22: return false
+        case .sd1, .sd2, .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .wan22, .mossImage: return false
         }
     }
 

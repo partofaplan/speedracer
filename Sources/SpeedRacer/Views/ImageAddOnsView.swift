@@ -128,7 +128,7 @@ struct ImageAddOnsPane: View {
             Section("On This Mac") {
                 if mine.isEmpty {
                     Text(model.spec.family.hasAddOns ? "No add-ons for \(model.spec.family.label) yet."
-                                                     : "SpeedRacer does not use add-ons with the models that make clips.")
+                                                     : "SpeedRacer does not use add-ons with \(model.spec.family.label) models.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(mine) { addOn in
@@ -204,7 +204,7 @@ struct ImageAddOnsPane: View {
     private func placeholder(_ model: InstalledImageModel) -> some View {
         if !model.spec.family.hasAddOns {
             ContentUnavailableView("No add-ons for this model", systemImage: "puzzlepiece.extension",
-                                   description: Text("An add-on changes how a model draws: a style, a subject, a look. SpeedRacer uses them with models that make pictures, and not with \(model.spec.family.label), which makes clips."))
+                                   description: Text("An add-on changes how a model draws: a style, a subject, a look. SpeedRacer does not use them with \(model.spec.family.label) models."))
         } else {
             addOnPlaceholder(model)
         }

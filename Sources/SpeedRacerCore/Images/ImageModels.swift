@@ -57,6 +57,9 @@ public struct ImageModelSpec: Codable, Hashable, Sendable {
         // Repackagings with a speed-up folded in say so in their names.
         case .qwenImageEdit: fewStep = lowered.contains("lightning") || lowered.contains("rapid")
         case .wan22: fewStep = true
+        // Both releases take the full number of steps. A model that someone taught to finish in a few holds the same
+        // layers, so its name has to say so: "4step", "Turbo", "DMD".
+        case .mossImage: fewStep = ImageRecipe.statedSteps(in: name) != nil || ImageRecipe.fewStepKind(in: name) != nil
         }
         self.init(bytes: bytes, family: family, precision: Quantization.parse(from: name)?.name ?? contents.precision,
                   isFewStep: fewStep, edge: Self.edge(for: family, name: name))
@@ -147,6 +150,15 @@ public struct ImageRecipe: Equatable, Sendable {
         case .wan22:
             // FastWan's three steps and the noise levels it was trained on, from the engine's guide.
             return ImageRecipe(steps: 3, guidance: 1, sampler: "lcm", sigmas: [1, 0.757, 0.522, 0], guidanceKind: .fixed)
+        case .mossImage:
+            // The publisher's guidance and sampler for both releases. The engine sets the schedule's shift (5) and leaves
+            // one layer out of the half of each step that is drawn without the prompt, as the model was made to be run.
+            // The publisher's 50 steps would take about 18 minutes on an M3 Pro, at 21 seconds a step, and were not tried:
+            // 20 drew finished pictures there, lettering included, in 7½.
+            // A few-step model runs without guidance, for the steps its name states.
+            return spec.isFewStep
+                ? ImageRecipe(steps: statedSteps(in: name) ?? 8, guidance: 1, sampler: "euler", guidanceKind: .fixed)
+                : ImageRecipe(steps: 20, guidance: 3, sampler: "euler")
         case .sd1, .sd2, .sdxl:
             break
         }
@@ -588,6 +600,7 @@ extension HuggingFaceRepository {
         if bases.contains(where: { $0.contains("flux.1-kontext") }) { return ListedFamily(.flux1Kontext) }
         if bases.contains(where: { $0.contains("flux.1-schnell") || $0.contains("flux.1-dev") }) { return ListedFamily(.flux1, label: "FLUX.1") }
         if bases.contains(where: { $0.contains("qwen-image-edit-2511") }) { return ListedFamily(.qwenImageEdit) }
+        if bases.contains(where: { $0.contains("/moss-image-base") || $0.contains("/moss-image-sft") }) { return ListedFamily(.mossImage) }
         // FastWan, the one model that makes clips here. The model it was made from is filed under its own name, and is not offered.
         if bases.contains(where: { $0.contains("fastwan2.2-ti2v-5b") }) { return ListedFamily(.wan22, label: Self.filmingLabel) }
         return nil

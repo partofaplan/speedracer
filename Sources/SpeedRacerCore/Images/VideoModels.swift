@@ -8,7 +8,7 @@ extension ImageFamily {
     public var makesVideo: Bool {
         switch self {
         case .wan22: return true
-        case .sd1, .sd2, .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit: return false
+        case .sd1, .sd2, .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit, .mossImage: return false
         }
     }
 
@@ -16,7 +16,7 @@ extension ImageFamily {
     public var clipRate: Int? {
         switch self {
         case .wan22: return 24
-        case .sd1, .sd2, .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit: return nil
+        case .sd1, .sd2, .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit, .mossImage: return nil
         }
     }
 

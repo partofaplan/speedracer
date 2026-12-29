@@ -611,6 +611,10 @@ private enum Bare {
     /// As in vantagewithai/LongCat-Image-Edit-Turbo-GGUF: FLUX.1's layers without the two that take its second prompt reader and guidance.
     static let longCat = ["double_blocks.0.img_attn.qkv.weight", "single_blocks.0.linear1.weight", "img_in.weight", "txt_in.weight",
                           "time_in.in_layer.weight", "norm_out.linear.weight", "final_layer.linear.weight"]
+    /// As in leejet/MOSS-Image-SFT-GGUF and Comfy-Org/MOSS-Image.
+    static let moss = ["layers.0.proj.qkv.weight", "layers.0.norm1.weight", "text_embedder.blocks.0.qkv.weight", "text_embedder.proj.weight",
+                       "time_embedding.0.weight", "shared_block_modulation.weight", "video_embedder.weight", "video_head_modulation.weight",
+                       "final_linear_video.weight", "final_norm_video.weight", "rope.bands"]
 }
 
 @Suite struct ImagePartsTests {
@@ -739,6 +743,54 @@ private enum Bare {
         #expect(CheckpointContents.parse(safetensors(prefixed, shapes: prefixedShapes))?.family == .qwenImageEdit)
     }
 
+    @Test func recognizesMOSSImageAndStartsItWithItsOwnWordList() throws {
+        let shapes: [String: [UInt64]] = ["text_embedder.proj.weight": [4096, 3072], "video_embedder.weight": [128, 3072]]
+        let moss = try #require(CheckpointContents.parse(gguf(Bare.moss, type: 12, shapes: shapes)))
+        #expect(moss.family == .mossImage)
+        #expect(moss.isRunnable && !moss.isComplete && moss.problem == nil)
+        #expect(CheckpointContents.parse(safetensors(Bare.moss, dtype: "BF16", shapes: ["text_embedder.proj.weight": [3072, 4096], "video_embedder.weight": [3072, 128]]))?.family == .mossImage)
+        // The same layers at other widths are some other model.
+        #expect(CheckpointContents.parse(gguf(Bare.moss, shapes: ["text_embedder.proj.weight": [2560, 3072], "video_embedder.weight": [128, 3072]]))?.family == nil)
+        #expect(CheckpointContents.parse(gguf(Bare.moss, shapes: ["text_embedder.proj.weight": [4096, 3072], "video_embedder.weight": [64, 3072]]))?.family == nil)
+        // Z-Image has blocks of the same name, and is still itself.
+        #expect(CheckpointContents.parse(gguf(Bare.zImage, shapes: ["cap_embedder.1.weight": [2560, 3840]]))?.family == .zImage)
+
+        // Both releases take the full number of steps, with the publisher's guidance.
+        for name in ["MOSS-Image-SFT-Q4_K.gguf", "MOSS-Image-Base-Q8_0.gguf"] {
+            let spec = try #require(ImageModelSpec(contents: moss, name: name, bytes: 4))
+            #expect(spec.family == .mossImage && !spec.isFewStep && spec.nativeEdge == 1024)
+            #expect(ImageRecipe.suggested(for: spec, name: name) == ImageRecipe(steps: 20, guidance: 3, sampler: "euler"))
+        }
+        // One taught to finish in a few steps says so in its name, and runs without guidance.
+        let quick = try #require(ImageModelSpec(contents: moss, name: "MOSS-Image-SFT-4step-v2.0-merged-Q4_0.gguf", bytes: 4))
+        #expect(quick.isFewStep && quick.precision == "Q4_0")
+        #expect(ImageRecipe.suggested(for: quick, name: "MOSS-Image-SFT-4step-v2.0-merged-Q4_0.gguf") == ImageRecipe(steps: 4, guidance: 1, sampler: "euler", guidanceKind: .fixed))
+        let turbo = try #require(ImageModelSpec(contents: moss, name: "moss-image-turbo-bf16.safetensors", bytes: 4))
+        #expect(ImageRecipe.suggested(for: turbo, name: "moss-image-turbo-bf16.safetensors").steps == 8)
+        // A packing made for another program is not offered.
+        #expect(ImageModelSpec(contents: moss, name: "moss_image_sft_int8_convrot.safetensors", bytes: 4) == nil)
+        // Every side of every shape is a multiple of 16, which the model needs.
+        for shape in ImageShape.allCases {
+            let size = shape.size(for: .mossImage)
+            #expect(size.width % 16 == 0 && size.height % 16 == 0)
+        }
+
+        let started = ImageModelFiles(model: URL(fileURLWithPath: "/models/MOSS-Image-SFT-Q4_K.gguf"), family: .mossImage).arguments
+        #expect(started.starts(with: ["--diffusion-model", "/models/MOSS-Image-SFT-Q4_K.gguf"]))
+        func value(_ flag: String) -> String? { started.firstIndex(of: flag).map { started[$0 + 1] } }
+        #expect(value("--llm")?.hasSuffix("Qwen3.5-9B-Q4_K_M.gguf") == true)
+        #expect(value("--tokenizer")?.hasSuffix("OpenMOSS-Team - MOSS-Image-Base/tokenizer.json") == true)
+        // The decoder is the one FLUX.2 klein uses, so a Mac with both keeps one copy.
+        #expect(value("--vae") == ImageCompanion.flux2Decoder.localURL.path)
+        #expect(ImageFamily.mossImage.companions.contains(.flux2Decoder))
+        #expect(!started.contains("--model-args") && !started.contains("--llm_vision"))
+
+        // It draws from a prompt and draws over a picture. Add-ons for it were not tried.
+        #expect(!ImageFamily.mossImage.keepsPersonAndScene && !ImageFamily.mossImage.needsStartingPicture && !ImageFamily.mossImage.makesVideo)
+        #expect(!ImageFamily.mossImage.hasAddOns)
+        #expect(ImagePromptWriter.style(family: .mossImage, name: "MOSS-Image-SFT") == .sentences)
+    }
+
     @Test func anEditingModelIsStartedWithThePartsItLooksAtPicturesWith() {
         let qwen = ImageModelFiles(model: URL(fileURLWithPath: "/models/qwen-image-edit-2511-Q4_K_M.gguf"), family: .qwenImageEdit).arguments
         #expect(qwen.starts(with: ["--diffusion-model", "/models/qwen-image-edit-2511-Q4_K_M.gguf"]))
@@ -849,15 +901,15 @@ private enum Bare {
         for family in ImageFamily.allCases {
             for part in family.companions {
                 #expect(part.revision.count == 40)
-                // The small decoders for clips are a fraction of the size of any other part.
-                #expect(part.bytes > (part.role == .quickDecoder ? 20_000_000 : 100_000_000))
+                // The small decoders for clips are a fraction of the size of any other part, and so is a list of word pieces.
+                #expect(part.bytes > (part.role == .quickDecoder ? 20_000_000 : part.role == .wordList ? 10_000_000 : 100_000_000))
                 ids.insert(part.id)
             }
         }
         // Z-Image and FLUX.2 klein read prompts with the same file; Z-Image and FLUX.1 share a decoder. The
         // editing families add three prompt readers, a picture reader and a decoder between them, and the family
-        // that makes clips a prompt reader and a small decoder.
-        #expect(ids.count == 12)
+        // that makes clips a prompt reader and a small decoder. MOSS-Image adds a prompt reader and its list of word pieces.
+        #expect(ids.count == 14)
         #expect(Set(ImageFamily.zImage.companions).intersection(ImageFamily.flux2Klein4B.companions) == [.qwen3])
         #expect(Set(ImageFamily.zImage.companions).intersection(ImageFamily.flux1.companions) == [.fluxDecoder])
     }
@@ -873,6 +925,8 @@ private enum Bare {
         #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:quantized:black-forest-labs/FLUX.1-Kontext-dev"])?.label == "FLUX.1 Kontext")
         #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:quantized:Qwen/Qwen-Image-Edit-2511"])?.label == "Qwen Image Edit")
         #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:Qwen/Qwen-Image"]) == nil)
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["gguf", "base_model:quantized:OpenMOSS-Team/MOSS-Image-SFT"])?.label == "MOSS-Image")
+        #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:finetune:OpenMOSS-Team/MOSS-Image-Base"])?.family == .mossImage)
         #expect(HuggingFaceRepository.family(fromBaseModels: ["base_model:finetune:black-forest-labs/flux-3-image-klein-pup"]) == nil)
     }
 

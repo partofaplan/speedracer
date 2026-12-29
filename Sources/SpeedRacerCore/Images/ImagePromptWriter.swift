@@ -49,7 +49,7 @@ public enum ImagePromptWriter {
             if ["pony", "pdxl"].contains(where: names.contains) { return .ponyTags }
             if ["illustrious", "noobai", "animagine"].contains(where: names.contains) { return .boardTags }
             return .phrases
-        case .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit, .wan22: return .sentences
+        case .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit, .wan22, .mossImage: return .sentences
         }
     }
 

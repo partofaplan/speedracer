@@ -63,7 +63,8 @@ public struct ImageEstimator: Sendable {
     /// 1024 pixels square the peak was 3.0 GB over that for FLUX.1 Kontext (19.6 GB against 16.7 GB of
     /// files), and FLUX.1 has the same layers and parts. It was no more than 0.2 GB over the files for
     /// Z-Image, FLUX.2 klein 4B and 9B and FLUX.3 Klein, which are given the smallest allowance all the same.
-    /// Qwen Image Edit peaked 0.6 GB over its files and add-on (20.1 GB against 19.5 GB).
+    /// Qwen Image Edit peaked 0.6 GB over its files and add-on (20.1 GB against 19.5 GB), and MOSS-Image 0.7 GB over
+    /// its files (10.0 GB against 9.4 GB).
     ///
     /// A model that makes clips holds every frame of one at once, so for those `megapixels` is the pixels of all
     /// the frames it holds (`ImageRequest.workload`). FastWan 2.2 5B with its parts (9.6 GB of files) peaked at
@@ -74,7 +75,7 @@ public struct ImageEstimator: Sendable {
         case .sdxl: base = 1_300_000_000
         case .flux1, .flux1Kontext: base = 3_000_000_000
         case .sd1, .sd2, .zImage, .flux2Klein4B, .flux2Klein9B, .flux3Klein: base = 300_000_000
-        case .qwenImageEdit: base = 500_000_000
+        case .qwenImageEdit, .mossImage: base = 500_000_000
         case .wan22: base = 2_000_000_000
         }
         return Int64(base + 250_000_000 * max(megapixels, 0.1))

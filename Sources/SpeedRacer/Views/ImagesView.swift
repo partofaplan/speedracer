@@ -903,7 +903,8 @@ private struct ImageComposer: View {
                 if let model = state.selectedImageModel { ImageAddOnsPopover(model: model) }
             }
             .disabled(state.selectedImageModel?.spec.family.hasAddOns != true)
-            .help(makesClips ? "There are no add-ons for the models that make clips" : "Styles and looks to draw with, from the add-ons that fit this model")
+            .help(state.selectedImageModel?.spec.family.hasAddOns == false ? "SpeedRacer does not use add-ons with this model"
+                  : "Styles and looks to draw with, from the add-ons that fit this model")
         }
         .fixedSize()
     }

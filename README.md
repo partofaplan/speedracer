@@ -367,10 +367,13 @@ SpeedRacer runs two kinds of image model:
 - **Models that come as one file**: Stable Diffusion 1.5, Stable Diffusion 2 and SDXL, and the many
   models built on them.
 - **Newer models that come in parts**: Z-Image Turbo, FLUX.1, FLUX.2 klein, FLUX.3 Klein, FLUX.1
-  Kontext and Qwen Image Edit. These draw much better pictures, lettering included. SpeedRacer
+  Kontext, Qwen Image Edit and MOSS-Image. These draw much better pictures, lettering included. SpeedRacer
   downloads the shared parts they need along with the model, keeps one copy for every model that
   uses them, and removes them with the last one. The window says what a download includes before you
   start it.
+
+  MOSS-Image's own two models, Base and SFT, are slow on a laptop: about seven minutes a picture
+  on an M3 Pro. A MOSS-Image model with `4step` in its name takes about one.
 
 One more model, which comes in parts too, makes short video clips in place of pictures: see
 [Make a clip](#make-a-clip).

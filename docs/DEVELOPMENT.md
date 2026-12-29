@@ -505,13 +505,15 @@ the app is not running is not made up later.
 - **Models that come as one file**: Stable Diffusion 1.5, Stable Diffusion 2 and SDXL, and the
   models built on them, including the few-step kinds (Turbo, Lightning, LCM).
 - **Models that come in parts**: Z-Image Turbo, FLUX.1 (schnell and dev), FLUX.2 klein 4B and 9B
-  (and their base editions), FLUX.3 Klein, and two made for changing a picture: FLUX.1 Kontext and
+  (and their base editions), FLUX.3 Klein, MOSS-Image (Base and SFT, and the few-step models made
+  from them), and two made for changing a picture: FLUX.1 Kontext and
   Qwen Image Edit. Each is published as the network that forms the picture alone; the model that
   reads the prompt and the one that turns the result into pixels are separate files, the same for
   every model of a family and partly shared between families. SpeedRacer downloads those **shared
   parts** with the first model that needs them (2.8 GB for Z-Image and FLUX.2 klein 4B, which use
   the same prompt reader; 4.0 GB for FLUX.1 and Kontext; 5.4 GB for FLUX.2 klein 9B; 2.8 GB for
-  FLUX.3 Klein; 5.8 GB for Qwen Image Edit), keeps one copy, and deletes a part along with the last
+  FLUX.3 Klein; 5.8 GB for Qwen Image Edit; 6.0 GB for MOSS-Image, less the decoder when FLUX.2
+  klein is here, which uses the same one), keeps one copy, and deletes a part along with the last
   model that uses it. The window says what a download includes before you start it. The parts are
   fixed revisions of files that need no account, from the sources the image engine's documentation
   names.
@@ -545,10 +547,21 @@ The few-step models of the newer families are the practical ones on a laptop. Th
 take 20 steps: FLUX.1 dev at 16 seconds a step and FLUX.2 klein base at 15 (it draws each step
 twice), so a 1024 × 1024 picture takes about five minutes with either.
 
+MOSS-Image is slower still. Its two releases, Base and SFT, draw each step twice at about 21
+seconds a step on the M3 Pro: 3½ minutes for 10 steps, 7½ for 20. The publisher's own setting is
+50 steps, which would take about 18 minutes and was not tried; the app starts at 20, where the
+pictures tried came out finished, lettering included. A model with the 4-step speed-up folded in
+(a file whose name says `4step`, `Turbo` or `DMD`) runs without guidance and drew the same
+subjects in 34 seconds, a minute with loading. Memory at peak was 10.0 GB for a 3.3 GB file with
+its 6.0 GB of parts. MOSS-Image reads prompts with Qwen3.5 9B and needs the list of word pieces it
+was trained with, which is not the one in that model's file: the app downloads it as a part and
+starts the engine with `--tokenizer`.
+
 **Making a picture.** Each shape keeps about the number of pixels the model was trained on, which
 is where it draws best. Steps and guidance start at what suits the model: a few-step model gets the
 steps it was made for (4 for most; 9 for Z-Image Turbo, 16 for the few-step FLUX.3 Klein, 6 for
-LCM-type models, or the number a file's name states, as in `Lightning_8step`) and almost no
+LCM-type models, 8 for a few-step MOSS-Image model, or the number a file's name states, as in
+`Lightning_8step`) and almost no
 guidance without your setting them, and choosing a model of another kind puts both back to what
 suits it. Most few-step models of the newer families are made to run without
 guidance and cannot be told what to leave out; for those the two settings are switched off, with
@@ -1126,7 +1139,7 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
 - The add-on list a page opens with leaves out repositories the hub marks as not for all
   audiences. A search shows whatever matches.
 - Of the image model families that come in parts, the app runs Z-Image, FLUX.1 and Kontext,
-  FLUX.2 klein 4B and 9B, FLUX.3 Klein and Qwen Image Edit. Others (Stable Diffusion 3, Qwen Image,
+  FLUX.2 klein 4B and 9B, FLUX.3 Klein, Qwen Image Edit and MOSS-Image. Others (Stable Diffusion 3, Qwen Image,
   FLUX.2 dev, Chroma and more) are left out: the image engine can run them, but the app does not
   know their parts yet. One prompt reader and one pixel decoder is used per family, at a fixed
   precision; you cannot choose another.
@@ -1136,6 +1149,14 @@ Everything lives in `~/Library/Application Support/SpeedRacer`:
   layers as Turbo's, so the name decides: a Z-Image file is offered when its name says `turbo`.
   FLUX.2 klein and FLUX.3 Klein and their base editions are told apart the same way, by `base` in
   the name, and FLUX.1 Kontext from FLUX.1 dev by `kontext`.
+- MOSS-Image was tried with two files on the M3 Pro: leejet's GGUF of the SFT release (Q4_K), at
+  10 and 20 steps, and a GGUF with the 4-step speed-up folded in (Q4_0), which also drew over an
+  earlier picture. The Base release, the other precisions and the publisher's 16-bit safetensors
+  files are offered untried. A few-step model is known by its name alone, since it holds the same
+  layers; one whose name does not say so starts at the full model's settings, and Steps and
+  Guidance have to be set by hand. It only draws from a prompt or over a picture here: the engine
+  changes a picture with this family through an add-on and a part that looks at the picture, and
+  neither that nor any other add-on for it is offered.
 - Files packed for other programs' hardware (names with `nvfp4`, `convrot`, `svdq`, `nunchaku`)
   and FLUX.1's model for painting over part of a picture (Fill) are not offered.
 - A repository that keeps each release in a folder of its own (`v21`, `v22`, `v23`) has the files

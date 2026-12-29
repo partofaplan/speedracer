@@ -257,9 +257,9 @@ private func addOnFile(_ tensors: [String: [Int]], metadata: [String: String]? =
     }
 
     @Test func everyFamilyHasModelsToSearchBy() {
-        // The families that make clips take no add-ons here.
-        for family in ImageFamily.allCases where !family.makesVideo {
-            #expect(family.hasAddOns)
+        // The families that make clips take no add-ons here, nor does MOSS-Image, whose add-ons were not tried.
+        #expect(ImageFamily.allCases.filter { !$0.hasAddOns } == [.wan22, .mossImage])
+        for family in ImageFamily.allCases where family.hasAddOns {
             #expect(ImageFamily.ofAddOn(tags: ["base_model:adapter:" + family.baseModelIDs[0]]) == family)
         }
         // No model is claimed by two families, or an add-on would be offered with the wrong one.

@@ -23,6 +23,9 @@ extension ImageFamily {
         case .qwenImageEdit: return ["Qwen/Qwen-Image-Edit-2511", "Qwen/Qwen-Image-Edit-2509"]
         // Add-ons for the models that make clips have not been tried, so none are offered.
         case .wan22: return []
+        // Nor have those for MOSS-Image. The ones published so far are for changing a picture, which the engine does
+        // with this family only through such an add-on and a part that looks at the picture.
+        case .mossImage: return []
         }
     }
 

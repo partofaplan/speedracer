@@ -7,12 +7,13 @@ import Foundation
 /// fetches those once and keeps them beside the models. See `ImageCompanion`.
 ///
 /// The third row are models made for changing a picture they are shown. See `keepsPersonAndScene`.
-/// The last row make short clips instead of pictures. See `makesVideo`.
+/// The fourth row make short clips instead of pictures. See `makesVideo`. The last was added after those.
 public enum ImageFamily: String, Codable, CaseIterable, Sendable {
     case sd1, sd2, sdxl
     case zImage, flux1, flux2Klein4B
     case flux2Klein9B, flux3Klein, flux1Kontext, qwenImageEdit
     case wan22
+    case mossImage
 
     public var label: String {
         switch self {
@@ -27,6 +28,7 @@ public enum ImageFamily: String, Codable, CaseIterable, Sendable {
         case .flux1Kontext: return "FLUX.1 Kontext"
         case .qwenImageEdit: return "Qwen Image Edit"
         case .wan22: return "Wan 2.2 (5B)"
+        case .mossImage: return "MOSS-Image"
         }
     }
 
@@ -34,7 +36,7 @@ public enum ImageFamily: String, Codable, CaseIterable, Sendable {
     public var nativeEdge: Int {
         switch self {
         case .sd1, .sd2: return 512
-        case .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit: return 1024
+        case .sdxl, .zImage, .flux1, .flux2Klein4B, .flux2Klein9B, .flux3Klein, .flux1Kontext, .qwenImageEdit, .mossImage: return 1024
         // A clip's frames are far smaller than a picture. See `ImageShape.size(for:)`.
         case .wan22: return 640
         }
@@ -54,6 +56,7 @@ public enum ImageFamily: String, Codable, CaseIterable, Sendable {
         case .flux3Klein: return [.qwen3Sighted, .flux2Decoder]
         case .qwenImageEdit: return [.qwenSighted, .qwenSightedEyes, .qwenDecoder]
         case .wan22: return [.umt5, .wan22Decoder]
+        case .mossImage: return [.qwen35, .mossWords, .flux2Decoder]
         }
     }
 
@@ -68,6 +71,9 @@ public enum ImagePartRole: String, Codable, CaseIterable, Sendable {
     case clipL, t5xxl
     /// The half of a language model that looks at pictures. Some editing models show it the picture they are to change.
     case llmVision
+    /// The list of word pieces a language model reads a prompt as (its tokenizer), for a family whose list is not
+    /// the one in the language model's own file.
+    case wordList
     /// Turns the finished result into pixels.
     case vae
     /// A small stand-in for that part, which does the same job many times sooner and a little less finely.
@@ -86,6 +92,7 @@ public enum ImagePartRole: String, Codable, CaseIterable, Sendable {
         case .clipL: return "--clip_l"
         case .t5xxl: return "--t5xxl"
         case .llmVision: return "--llm_vision"
+        case .wordList: return "--tokenizer"
         case .vae: return "--vae"
         case .quickDecoder: return "--tae"
         case .pictureEncoder, .likenessAdapter, .poseGuide: return nil
@@ -97,6 +104,7 @@ public enum ImagePartRole: String, Codable, CaseIterable, Sendable {
         case .vae, .quickDecoder: return "pixel decoder"
         case .llmVision, .pictureEncoder: return "picture reader"
         case .llm, .clipL, .t5xxl: return "prompt reader"
+        case .wordList: return "word list"
         case .likenessAdapter: return "likeness adapter"
         case .poseGuide: return "pose guide"
         }
@@ -168,6 +176,15 @@ public struct ImageCompanion: Identifiable, Hashable, Sendable {
     static let qwenDecoder = ImageCompanion(
         role: .vae, repository: "Comfy-Org/Qwen-Image", revision: "1f12b17be14c89b026c51a91d67c32f84bb047bc",
         path: "split_files/vae/qwen_image_vae.safetensors", bytes: 253_806_246)
+    /// Qwen3.5 9B, which MOSS-Image reads prompts with.
+    static let qwen35 = ImageCompanion(
+        role: .llm, repository: "unsloth/Qwen3.5-9B-GGUF", revision: "3885219b6810b007914f3a7950a8d1b469d598a5",
+        path: "Qwen3.5-9B-Q4_K_M.gguf", bytes: 5_680_522_464)
+    /// The word pieces MOSS-Image was trained to read prompts as, from the model's own repository. The engine's guide
+    /// has it passed beside the language model, whose file holds another list.
+    static let mossWords = ImageCompanion(
+        role: .wordList, repository: "OpenMOSS-Team/MOSS-Image-Base", revision: "85975793d8b3d432f1b6e27f352abaa4c2a4c0d3",
+        path: "tokenizer/tokenizer.json", bytes: 19_989_325)
     /// UMT5-XXL, which the Wan models read prompts with.
     static let umt5 = ImageCompanion(
         role: .t5xxl, repository: "city96/umt5-xxl-encoder-gguf", revision: "b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7",
@@ -388,6 +405,9 @@ public struct CheckpointContents: Equatable, Sendable {
         var doubleBlocks = false, singleBlocks = false, pooledPrompt = false, guidance = false
         var captions = false, refiner = false, hasOtherParts = false
         var plainBlocks = false, promptNorm = false, modeBlocks = false, editsFromClean = false
+        /// A MOSS-Image network: the layer every block takes its timing from, and those that take in the prompt and the picture.
+        var sharedTiming = false
+        var mossPromptWidths: [Int] = [], mossPictureWidths: [Int] = []
         var promptWidths: [Int] = [], pictureWidths: [Int] = [], captionWidths: [Int] = []
         /// A Wan video network: its blocks, and the layers that take in the prompt and the frames and hand the result back.
         var videoBlocks = false, videoExtras = false
@@ -407,6 +427,9 @@ public struct CheckpointContents: Equatable, Sendable {
             else if name.hasPrefix("content_mode_blocks.") || name.hasPrefix("txt_mode_blocks.") { modeBlocks = true }
             else if name == "txt_in.weight" { promptWidths = shape ?? [] }
             else if name == "img_in.weight" { pictureWidths = shape ?? [] }
+            else if name.hasPrefix("shared_block_modulation.") { sharedTiming = true }
+            else if name == "text_embedder.proj.weight" { mossPromptWidths = shape ?? [] }
+            else if name == "video_embedder.weight" { mossPictureWidths = shape ?? [] }
             else if name.hasPrefix("blocks.") { if name.contains(".self_attn.") { videoBlocks = true } }
             else if name.hasPrefix("time_embedding.") || name.hasPrefix("time_projection.") {}
             else if name == "text_embedding.0.weight" { videoPromptWidths = shape ?? [] }
@@ -445,6 +468,9 @@ public struct CheckpointContents: Equatable, Sendable {
             // carry an empty marker that says how the picture to change is to be shown to them. That release is the
             // one that was tried, so the marker is what is looked for.
             if plainBlocks, promptNorm, editsFromClean, promptWidths.contains(3584), pictureWidths.contains(64) { return (.qwenImageEdit, nil) }
+            // MOSS-Image, which reads prompts with Qwen3.5 9B (4096 wide) and draws what the FLUX.2 decoder turns into
+            // pixels (128 numbers a patch). Its layers are named for video, though it makes pictures.
+            if sharedTiming, mossPromptWidths.contains(4096), mossPictureWidths.contains(128) { return (.mossImage, nil) }
             // Z-Image, which also reads prompts with Qwen3 4B. Lumina 2 has the same layers at another width.
             if captions, refiner, captionWidths.contains(2560) { return (.zImage, nil) }
             // Wan, which reads prompts with UMT5 (4096 wide). Its models differ in how wide their own layers are, and the

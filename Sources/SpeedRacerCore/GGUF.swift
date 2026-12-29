@@ -25,6 +25,7 @@ public struct GGUFMetadata: Sendable, Equatable {
     static let shapeSuffix = "token_embedding.weight"
     /// The layers where a picture network takes in the prompt and the picture. Their widths tell the newer families apart.
     static let inputLayers = ["txt_in.weight", "img_in.weight", "cap_embedder.1.weight",
+                              "text_embedder.proj.weight", "video_embedder.weight",
                               // The same for a video network, with the layer the result leaves by.
                               "text_embedding.0.weight", "patch_embedding.weight", "head.head.weight"]
 
